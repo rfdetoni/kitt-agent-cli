@@ -217,7 +217,9 @@ class LLMClient:
         profile = self.profile
         backend = (profile.backend or "").strip().lower()
         protocol = (profile.protocol or "").strip().lower()
-        text_only = backend in _EXTERNAL_TEXT_ONLY or protocol in _EXTERNAL_TEXT_ONLY
+        external = backend in _EXTERNAL_TEXT_ONLY or protocol in _EXTERNAL_TEXT_ONLY
+        plan_tools = backend == "chatgpt-plan" and protocol in {"", backend} and profile.supports_tools
+        text_only = external and not plan_tools
         is_local = profile_processing_is_local(self.profile)
         tier = "small" if profile.context_window <= 8192 else "large"
         return ModelCapabilities(
@@ -225,7 +227,7 @@ class LLMClient:
             tier=tier,
             input_context_limit=max(1, int(profile.context_window)),
             max_output_tokens=max(1, int(profile.max_output_tokens)),
-            supports_json=bool(profile.supports_json) and not text_only,
+            supports_json=bool(profile.supports_json) and not external,
             supports_native_tools=not text_only,
             tool_call_reliability=0.0 if text_only else 0.8 if profile.supports_tools else 0.6,
             code_edit_score=0.75 if tier == "small" else 0.9,

@@ -35,12 +35,12 @@ def test_plan_exact_endpoint_and_completed_stream():
     assert body["input"][0]["role"] == "developer"
 
 
-def test_plan_rejects_wrong_origin_and_tools():
+def test_plan_rejects_wrong_origin_and_structured_context():
     with patch("kitt.llm.providers.chatgpt_plan.access_token") as token:
         with pytest.raises(ProviderAuthError):
             list(ChatGPTPlanAdapter().stream(LLMRequest(model="m", messages=[], base_url="https://example.com")))
         with pytest.raises(ProviderCapabilityError):
-            list(ChatGPTPlanAdapter().stream(LLMRequest(model="m", messages=[], tool_definitions=[{"name":"shell"}])))
+            list(ChatGPTPlanAdapter().stream(LLMRequest(model="m", messages=[], context_envelope={"segments": []})))
         token.assert_not_called()
 
 
@@ -55,3 +55,34 @@ def test_codex_requires_existing_login_and_no_native_tools():
         with pytest.raises(ProviderCapabilityError):
             list(adapter.stream(LLMRequest(model="default", messages=[], tool_definitions=[{"name":"shell"}])))
         start.assert_not_called()
+
+
+def test_plan_host_function_roundtrip():
+    definition = {"name": "lookup", "args": {"key": "string"}}
+    events = [
+        {"type": "response.output_text.delta", "delta": "not a tool result"},
+        {"type": "response.completed", "response": {"status": "completed", "output": [
+            {"type": "function_call", "namespace": "kitt_host", "call_id": "c1",
+             "name": "lookup", "arguments": '{"key":"x"}'}
+        ]}},
+    ]
+    response = Mock()
+    response.__enter__ = Mock(return_value=[b"data: " + json.dumps(x).encode() for x in events])
+    response.__exit__ = Mock(return_value=False)
+    with patch("kitt.llm.providers.chatgpt_plan.access_token", return_value="oauth"), patch(
+            "kitt.llm.providers.chatgpt_plan.secure_urlopen", return_value=response) as send:
+        result = list(ChatGPTPlanAdapter().stream(LLMRequest(
+            model="m", messages=[{"role": "user", "content": "look up x"}],
+            tool_definitions=[definition])))
+    assert len(result) == 1 and result[0].startswith("<kitt-tool>")
+    assert json.loads(result[0][11:-12]) == {"id": "c1", "name": "lookup", "arguments": {"key": "x"}}
+    body = json.loads(send.call_args.args[0].data)
+    assert body["tools"][0]["type"] == "namespace"
+    assert body["parallel_tool_calls"] is False
+
+
+def test_plan_rejects_foreign_tool():
+    from kitt.llm.providers.chatgpt_plan import _bridge
+    with pytest.raises(ProviderProtocolError):
+        _bridge([{"type": "function_call", "name": "unknown", "namespace": "kitt_host",
+                  "call_id": "c1", "arguments": "{}"}], {"lookup"})

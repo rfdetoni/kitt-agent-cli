@@ -83,7 +83,7 @@ def test_external_profiles_advertise_no_native_tools():
     from kitt.domain.entities import ModelProfile
     from kitt.llm.client import LLMClient
     from kitt.llm.providers.acp_agent import ACP_PROVIDERS
-    for backend in [*ACP_PROVIDERS, "codex-cli", "chatgpt-plan", "opencode-agent", "google-vertex-adc"]:
+    for backend in [*ACP_PROVIDERS, "codex-cli", "codex-app-server", "opencode-agent", "google-vertex-adc"]:
         with LLMClient(ModelProfile(backend=backend, model="default", supports_tools=True, supports_json=True)) as client:
             assert not client.capabilities.supports_native_tools
             assert not client.capabilities.supports_json

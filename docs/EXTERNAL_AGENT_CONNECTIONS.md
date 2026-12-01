@@ -140,3 +140,17 @@ absolute executable path and KITT_CUSTOM_ACP_ARGS to a JSON string array.
 Only the local operator environment determines executable and arguments.
 Do not expose these settings to remote clients or untrusted workspaces.
 Both transports require trusted agents and account-level validation.
+
+
+### Direct ChatGPT function calls
+
+When the selected model supports them, explicitly set supports_tools=true
+on the chatgpt-plan profile. Functions are grouped in the kitt_host
+namespace, with one call per response, and validated against the host's
+tool definitions before returning the existing KITT tool bridge. KITT
+executes approved tools, not Codex. Function history and matching results
+are sent on subsequent stateless calls. Text is buffered when tools are
+available to avoid mixing a partial action with visible text. This is
+not support for hosted tools, tool search, arbitrary JSON schema or
+multimodal inputs. Real-account entitlement and protocol tests remain
+required.

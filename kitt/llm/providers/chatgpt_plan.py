@@ -1,5 +1,6 @@
-"""Official ChatGPT plan Responses transport, text-only preview."""
+"""Official ChatGPT plan Responses transport, including host-owned function calls."""
 import json
+import re
 import time
 import urllib.error
 from urllib.request import Request
@@ -10,6 +11,8 @@ from kitt.llm.domain import (
     ProviderDiscoveryStatus, ProviderHealth, ProviderProtocolError, ProviderRateLimitError,
 )
 from kitt.llm.http_security import secure_urlopen
+from kitt.llm.providers.kitt_reverse_proxy import normalize_native_tool_messages, openai_tools_from_definitions
+from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES
 
 
 def _check(base, api_key):
@@ -38,19 +41,114 @@ def _error(exc):
     return ProviderProtocolError(f"ChatGPT plan HTTP {status}; request not replayed")
 
 
+_CALL_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_NAMESPACE = "kitt_host"
+
+
+def _inputs(messages, tools):
+    inputs = []
+    pending = set()
+    source = normalize_native_tool_messages(messages) if tools else messages
+    for item in source:
+        if not isinstance(item, dict):
+            raise ProviderCapabilityError("Unsupported ChatGPT plan message")
+        role = item.get("role")
+        content = item.get("content")
+        if role == "tool" and tools:
+            call_id = item.get("tool_call_id")
+            if not isinstance(call_id, str) or call_id not in pending or not isinstance(content, str):
+                raise ProviderCapabilityError("Unmatched ChatGPT plan tool result")
+            pending.remove(call_id)
+            inputs.append({"type": "function_call_output", "call_id": call_id, "output": content})
+            continue
+        if role not in {"system", "developer", "user", "assistant"}:
+            raise ProviderCapabilityError("Unsupported ChatGPT plan role")
+        calls = item.get("tool_calls")
+        if calls:
+            if not tools or role != "assistant" or not isinstance(calls, list) or len(calls) != 1:
+                raise ProviderCapabilityError("Unsupported ChatGPT plan tool history")
+            call = calls[0]
+            function = call.get("function", {}) if isinstance(call, dict) else {}
+            call_id = call.get("id") if isinstance(call, dict) else None
+            name, arguments = function.get("name"), function.get("arguments")
+            if (not isinstance(call_id, str) or not _CALL_ID.fullmatch(call_id)
+                    or call_id in pending or not isinstance(name, str) or not _NAME.fullmatch(name)
+                    or not isinstance(arguments, str) or len(arguments.encode()) > MAX_TOOL_ARGUMENT_BYTES):
+                raise ProviderCapabilityError("Invalid ChatGPT plan tool history")
+            try:
+                parsed = json.loads(arguments)
+            except ValueError:
+                raise ProviderCapabilityError("Invalid ChatGPT plan historical arguments") from None
+            if not isinstance(parsed, dict):
+                raise ProviderCapabilityError("Invalid ChatGPT plan historical arguments")
+            if isinstance(content, str) and content:
+                inputs.append({"role": "assistant", "content": content})
+            inputs.append({"type": "function_call", "call_id": call_id, "name": name,
+                           "namespace": _NAMESPACE, "arguments": arguments})
+            pending.add(call_id)
+            continue
+        if not isinstance(content, str):
+            raise ProviderCapabilityError("Unsupported ChatGPT plan message")
+        inputs.append({"role": "developer" if role == "system" else role, "content": content})
+    if pending:
+        raise ProviderCapabilityError("Incomplete ChatGPT plan tool history")
+    return inputs
+
+
+def _bridge(output, allowed):
+    if not isinstance(output, list):
+        raise ProviderProtocolError("Invalid ChatGPT plan output")
+    calls = []
+    for item in output:
+        if not isinstance(item, dict):
+            raise ProviderProtocolError("Invalid ChatGPT plan output item")
+        if item.get("type") == "function_call":
+            calls.append(item)
+        elif item.get("type") not in {"message", "reasoning"}:
+            raise ProviderProtocolError("Unexpected ChatGPT plan output action")
+    if not calls:
+        return None
+    if len(calls) != 1:
+        raise ProviderProtocolError("Multiple ChatGPT plan tool calls rejected")
+    call = calls[0]
+    name, call_id, arguments = call.get("name"), call.get("call_id"), call.get("arguments")
+    if (call.get("namespace") != _NAMESPACE or call.get("status") not in (None, "completed")
+            or not isinstance(name, str) or name not in allowed
+            or not isinstance(call_id, str) or not _CALL_ID.fullmatch(call_id)
+            or not isinstance(arguments, str) or len(arguments.encode()) > MAX_TOOL_ARGUMENT_BYTES):
+        raise ProviderProtocolError("Unapproved or invalid ChatGPT plan tool call")
+    try:
+        args = json.loads(arguments)
+    except ValueError:
+        raise ProviderProtocolError("Invalid ChatGPT plan tool arguments") from None
+    if not isinstance(args, dict):
+        raise ProviderProtocolError("Invalid ChatGPT plan tool arguments")
+    return "<kitt-tool>" + json.dumps({"id": call_id, "name": name, "arguments": args},
+                                    ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e") + "</kitt-tool>"
+
+
 class ChatGPTPlanAdapter:
     def stream(self, request):
         _check(request.base_url, request.api_key)
-        if request.tool_definitions or request.response_format or request.context_envelope:
-            raise ProviderCapabilityError("ChatGPT plan preview supports plain text requests only")
-        inputs = []
-        for item in request.messages:
-            if (not isinstance(item, dict) or item.get("role") not in {"system", "developer", "user", "assistant"}
-                    or not isinstance(item.get("content"), str) or item.get("tool_calls")):
-                raise ProviderCapabilityError("Unsupported ChatGPT plan message")
-            role = "developer" if item["role"] == "system" else item["role"]
-            inputs.append({"role": role, "content": item["content"]})
+        if request.response_format or request.context_envelope:
+            raise ProviderCapabilityError("ChatGPT plan preview does not support this structured request")
+        definitions = openai_tools_from_definitions(request.tool_definitions)
+        tools = []
+        for entry in definitions:
+            fn = entry["function"]
+            if not _NAME.fullmatch(fn["name"]):
+                raise ProviderCapabilityError("Tool name is not supported by Responses API")
+            tools.append({"type": "function", **fn, "strict": False})
+        if request.tool_definitions and not tools:
+            raise ProviderCapabilityError("No valid ChatGPT plan tools")
+        inputs = _inputs(request.messages, tools)
         payload = {"model": request.model, "input": inputs, "store": False, "stream": True}
+        if tools:
+            payload["tools"] = [{"type": "namespace", "name": _NAMESPACE,
+                                  "description": "Host-owned KITT tools", "tools": tools}]
+            payload["parallel_tool_calls"] = False
+        buffered = []
         if request.system_prompt:
             payload["instructions"] = request.system_prompt
         try:
@@ -64,7 +162,10 @@ class ChatGPTPlanAdapter:
                     event = json.loads(raw)
                     kind = event.get("type")
                     if kind == "response.output_text.delta" and isinstance(event.get("delta"), str):
-                        yield event["delta"]
+                        if tools:
+                            buffered.append(event["delta"])
+                        else:
+                            yield event["delta"]
                     elif kind == "response.completed":
                         result = event.get("response", {})
                         if result.get("status") != "completed":
@@ -77,6 +178,11 @@ class ChatGPTPlanAdapter:
                                     mapped[dest] = usage[source]
                             if mapped:
                                 request.usage_callback(mapped)
+                        bridge = _bridge(result.get("output", []), {tool["name"] for tool in tools})
+                        if bridge:
+                            yield bridge
+                        elif tools and buffered:
+                            yield "".join(buffered)
                         return
                     elif kind in {"response.failed", "response.incomplete", "error"}:
                         error = event.get("response", {}).get("error") or event.get("error") or {}
@@ -98,7 +204,7 @@ class ChatGPTPlanAdapter:
             if not isinstance(rows, list):
                 return ModelDiscoveryResult(ProviderDiscoveryStatus.INVALID_RESPONSE)
             models = [ModelDescriptor(provider_id="chatgpt-plan", id=row["slug"],
-                       name=row.get("display_name") or row["slug"], supports_tools=False,
+                       name=row.get("display_name") or row["slug"], supports_tools=True,
                        supports_temperature=False, context_window=None, max_output_tokens=None)
                       for row in rows[:4096] if isinstance(row, dict) and row.get("visibility") == "list"
                       and isinstance(row.get("slug"), str) and row["slug"]]
