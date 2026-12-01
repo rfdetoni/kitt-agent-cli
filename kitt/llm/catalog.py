@@ -67,6 +67,18 @@ BUILTIN_PROVIDERS: List[ProviderDescriptor] = [
         source="builtin",
     ),
     ProviderDescriptor(
+        id="opencode-agent",
+        name="OpenCode Agent (V2)",
+        protocol="opencode-agent",
+        base_url="http://127.0.0.1:4096",
+        env_vars=("KITT_OPENCODE_SERVER_PASSWORD",),
+        auth_methods=("api_key", "env", "session"),
+        local=False,
+        supports_model_discovery=True,
+        supports_custom_base_url=True,
+        source="builtin",
+    ),
+    ProviderDescriptor(
         id="openai",
         name="OpenAI",
         protocol="openai-chat-completions",

@@ -176,7 +176,10 @@ class LLMClient:
         else:
             backend = (profile.backend or "").strip().lower()
             protocol = (profile.protocol or "").strip().lower()
-            if backend == "freellmapi":
+            if backend == "opencode-agent" or protocol == "opencode-agent":
+                # A dispatched generation may already have incurred cost.
+                self.retry_policy = RetryPolicy(RetryConfig(max_retries=0, retry_timeouts=False))
+            elif backend == "freellmapi":
                 # The gateway already tries many upstream routes. Retry only
                 # an explicit 429, once the advertised cooldown has elapsed.
                 # Do not replay mixed 502/provider_bad_request failures.

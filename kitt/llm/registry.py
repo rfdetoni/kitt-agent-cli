@@ -7,6 +7,7 @@ import urllib.parse
 from typing import Dict, List, Optional, Set
 
 from kitt.llm.auth import ProviderAuthService
+from kitt.llm.providers.opencode_agent import OpenCodeAgentAdapter
 from kitt.llm.catalog import ProviderCatalogService
 from kitt.llm.endpoint_security import ProviderEndpointTrustStore, resolve_endpoint_credential
 from kitt.llm.domain import (
@@ -51,6 +52,7 @@ class ProviderRegistry:
 
         self._adapters_by_protocol: Dict[str, ProviderAdapter] = {
             "ollama-chat": OllamaAdapter(),
+            "opencode-agent": OpenCodeAgentAdapter(),
             "openai-chat-completions": OpenAIChatAdapter(),
             "openai-compatible": OpenAICompatibleAdapter(),
             "openai-responses": OpenAIResponsesAdapter(),
@@ -172,7 +174,7 @@ class ProviderRegistry:
             )
 
         api_key = None
-        if provider.id == "freellmapi" or not self._is_local_discovery_endpoint(
+        if provider.id in {"freellmapi", "opencode-agent"} or not self._is_local_discovery_endpoint(
             provider.id,
             target_base,
             local=bool(getattr(provider, "local", False)),

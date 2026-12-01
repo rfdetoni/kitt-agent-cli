@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 PROVIDER_DEFAULT_ENV_VARS: Dict[str, str] = {
     "openai": "OPENAI_API_KEY",
+    "opencode-agent": "KITT_OPENCODE_SERVER_PASSWORD",
     "freellmapi": "FREELLMAPI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
