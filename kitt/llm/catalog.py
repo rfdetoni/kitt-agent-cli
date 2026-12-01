@@ -105,6 +105,16 @@ BUILTIN_PROVIDERS: List[ProviderDescriptor] = [
         source="builtin",
     ),
     ProviderDescriptor(
+        id="codex-app-server", name="Codex App Server", protocol="codex-app-server",
+        base_url="http://127.0.0.1", auth_methods=(),
+        supports_model_discovery=True, supports_custom_base_url=False, source="builtin",
+    ),
+    ProviderDescriptor(
+        id="custom-acp", name="Custom local ACP agent", protocol="custom-acp",
+        base_url="http://127.0.0.1", auth_methods=(),
+        supports_model_discovery=True, supports_custom_base_url=False, source="builtin",
+    ),
+    ProviderDescriptor(
         id="codex-cli",
         name="Codex CLI (signed-in agent)",
         protocol="codex-cli",

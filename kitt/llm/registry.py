@@ -10,6 +10,7 @@ from kitt.llm.auth import ProviderAuthService
 from kitt.llm.providers.opencode_agent import OpenCodeAgentAdapter
 from kitt.llm.providers.chatgpt_plan import ChatGPTPlanAdapter
 from kitt.llm.providers.codex_cli import CodexCliAdapter
+from kitt.llm.providers.codex_app_server import CodexAppServerAdapter
 from kitt.llm.providers.acp_agent import ACPAgentAdapter, ACP_PROVIDERS
 from kitt.llm.providers.google_vertex_adc import GoogleVertexADCAdapter
 from kitt.llm.catalog import ProviderCatalogService
@@ -60,6 +61,7 @@ class ProviderRegistry:
             "opencode-agent": OpenCodeAgentAdapter(),
             "chatgpt-plan": ChatGPTPlanAdapter(),
             "codex-cli": CodexCliAdapter(),
+            "codex-app-server": CodexAppServerAdapter(),
             "google-vertex-adc": GoogleVertexADCAdapter(),
             "openai-chat-completions": OpenAIChatAdapter(),
             "openai-compatible": OpenAICompatibleAdapter(),
@@ -182,7 +184,7 @@ class ProviderRegistry:
             )
 
         api_key = None
-        if provider.id not in {"chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS} and (provider.id in {"freellmapi", "opencode-agent"} or not self._is_local_discovery_endpoint(
+        if provider.id not in {"chatgpt-plan", "codex-cli", "codex-app-server", "google-vertex-adc", *ACP_PROVIDERS} and (provider.id in {"freellmapi", "opencode-agent"} or not self._is_local_discovery_endpoint(
             provider.id,
             target_base,
             local=bool(getattr(provider, "local", False)),
@@ -273,7 +275,7 @@ class ProviderRegistry:
         except UnsupportedProviderProtocol:
             return ProviderHealth(status="unsupported", error_code="UNSUPPORTED_PROTOCOL")
         try:
-            api_key = None if provider.id in {"chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS} else resolve_endpoint_credential(
+            api_key = None if provider.id in {"chatgpt-plan", "codex-cli", "codex-app-server", "google-vertex-adc", *ACP_PROVIDERS} else resolve_endpoint_credential(
                 self.auth_service,
                 provider.id,
                 target_base,

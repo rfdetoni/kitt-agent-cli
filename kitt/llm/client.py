@@ -53,7 +53,7 @@ from kitt.router.models import ModelCapabilities
 logger = logging.getLogger(__name__)
 
 _FREE_LLM_API_COOLDOWNS = ProviderCooldowns()
-_EXTERNAL_TEXT_ONLY = frozenset({"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS})
+_EXTERNAL_TEXT_ONLY = frozenset({"opencode-agent", "chatgpt-plan", "codex-cli", "codex-app-server", "google-vertex-adc", *ACP_PROVIDERS})
 _EXTERNAL_OWN_AUTH = _EXTERNAL_TEXT_ONLY - {"opencode-agent"}
 
 

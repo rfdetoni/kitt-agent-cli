@@ -124,3 +124,19 @@ Codex CLI also requires explicit operator opt-in: include `codex-cli`
 in `KITT_EXTERNAL_AGENT_DELEGATION`. ACP and Codex use a limited
 environment; they are still local agents, not OS-level sandboxes.
 Session negotiation does not prove authenticated inference.
+
+
+## Codex App Server and custom ACP
+
+Enable `codex-app-server` in KITT_EXTERNAL_AGENT_DELEGATION and select that
+backend/protocol with base URL http://127.0.0.1 and no KITT credential.
+Uses Codex-managed ChatGPT login, model/list, ephemeral read-only threads
+and incremental agentMessage deltas via documented stdio. Rejects server
+requests and observed tool events, without claiming OS tool isolation.
+Catalog entries do not prove model entitlement. The earlier codex-cli
+transport remains independently selectable; no silent fallback.
+For custom-acp, opt in locally and set KITT_CUSTOM_ACP_EXECUTABLE to an
+absolute executable path and KITT_CUSTOM_ACP_ARGS to a JSON string array.
+Only the local operator environment determines executable and arguments.
+Do not expose these settings to remote clients or untrusted workspaces.
+Both transports require trusted agents and account-level validation.

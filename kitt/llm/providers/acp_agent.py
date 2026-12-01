@@ -22,6 +22,7 @@ ACP_PROVIDERS = {
     "antigravity-acp": ("agy", "acp"),
     "gemini-cli-acp": ("gemini", "--acp"),
     "copilot-acp": ("copilot", "--acp"),
+    "custom-acp": (),
 }
 _MAX_FRAME = 1024 * 1024
 _MAX_TOTAL = 8 * 1024 * 1024
@@ -32,8 +33,20 @@ def _command(provider_id):
     enabled = os.environ.get("KITT_EXTERNAL_AGENT_DELEGATION", "").split(",")
     if provider_id not in {item.strip() for item in enabled}:
         raise ProviderAuthError("ACP delegation requires explicit operator authorization")
-    binary, *args = ACP_PROVIDERS[provider_id]
-    path = shutil.which(binary)
+    if provider_id == "custom-acp":
+        path = os.environ.get("KITT_CUSTOM_ACP_EXECUTABLE", "")
+        if not os.path.isabs(path) or not os.path.isfile(path) or not os.access(path, os.X_OK):
+            raise ProviderAuthError("Configure an absolute executable path locally for custom ACP")
+        try:
+            args = json.loads(os.environ.get("KITT_CUSTOM_ACP_ARGS", "[]"))
+        except ValueError:
+            raise ProviderAuthError("Invalid custom ACP argument array") from None
+        if (not isinstance(args, list) or len(args) > 32
+                or any(not isinstance(arg, str) or len(arg) > 4096 or "\0" in arg for arg in args)):
+            raise ProviderAuthError("Invalid custom ACP argument array")
+    else:
+        binary, *args = ACP_PROVIDERS[provider_id]
+        path = shutil.which(binary)
     if not path:
         raise ProviderAuthError("Install and authenticate the selected ACP agent")
     if os.name == "nt" and Path(path).suffix.lower() != ".exe":
@@ -55,7 +68,8 @@ def _environment():
 
 
 class _Connection:
-    def __init__(self, command, cwd, timeout):
+    def __init__(self, command, cwd, timeout, *, rpc_version=True):
+        self.rpc_version = rpc_version
         self.cwd = cwd
         self.deadline = time.monotonic() + max(1, timeout)
         self.cancel = _ACTIVE_CANCELLATION.get()
@@ -88,6 +102,8 @@ class _Connection:
             self.stop.set()
 
     def _send(self, data):
+        if not self.rpc_version:
+            data = {key: value for key, value in data.items() if key != "jsonrpc"}
         raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
         if len(raw) > _MAX_FRAME:
             raise ProviderCapabilityError("ACP frame exceeds limit")
@@ -130,7 +146,7 @@ class _Connection:
                 event = json.loads(raw)
             except (ValueError, UnicodeError):
                 raise ProviderProtocolError("Invalid ACP event") from None
-            if not isinstance(event, dict) or event.get("jsonrpc") != "2.0":
+            if not isinstance(event, dict) or (self.rpc_version and event.get("jsonrpc") != "2.0"):
                 raise ProviderProtocolError("Invalid ACP frame")
             return event
 
@@ -187,12 +203,17 @@ class _Connection:
 
 @contextmanager
 def _open(provider_id, timeout):
-    command = _command(provider_id)
+    with _open_command(_command(provider_id), timeout) as conn:
+        yield conn
+
+
+@contextmanager
+def _open_command(command, timeout, *, rpc_version=True):
     if not _SLOTS.acquire(blocking=False):
         raise ProviderProtocolError("ACP delegation capacity reached")
     try:
         with tempfile.TemporaryDirectory(prefix="kitt-acp-") as cwd:
-            conn = _Connection(command, cwd, timeout)
+            conn = _Connection(command, cwd, timeout, rpc_version=rpc_version)
             try:
                 yield conn
             finally:
