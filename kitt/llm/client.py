@@ -176,7 +176,7 @@ class LLMClient:
         else:
             backend = (profile.backend or "").strip().lower()
             protocol = (profile.protocol or "").strip().lower()
-            if backend == "opencode-agent" or protocol == "opencode-agent":
+            if backend in {"opencode-agent", "chatgpt-plan", "codex-cli"} or protocol in {"opencode-agent", "chatgpt-plan", "codex-cli"}:
                 # A dispatched generation may already have incurred cost.
                 self.retry_policy = RetryPolicy(RetryConfig(max_retries=0, retry_timeouts=False))
             elif backend == "freellmapi":
@@ -448,14 +448,20 @@ class LLMClient:
         backend = (self.profile.backend or "").strip().lower()
         base_url = (self.profile.base_url or "").strip()
 
-        api_key = resolve_endpoint_credential(
-            self.auth_service,
-            backend,
-            base_url,
-            credential_ref=self.profile.credential_ref,
-            raw_secret=self.profile.api_key,
-            policy=self.endpoint_policy,
-        )
+        protocol = (self.profile.protocol or "").strip().lower()
+        if backend in {"chatgpt-plan", "codex-cli"} or protocol in {"chatgpt-plan", "codex-cli"}:
+            if backend != (protocol or backend) or self.profile.api_key or self.profile.credential_ref:
+                raise ProviderProtocolError("External account connections require their own authentication")
+            api_key = None
+        else:
+            api_key = resolve_endpoint_credential(
+                self.auth_service,
+                backend,
+                base_url,
+                credential_ref=self.profile.credential_ref,
+                raw_secret=self.profile.api_key,
+                policy=self.endpoint_policy,
+            )
         base_url_lower = base_url.lower()
         if self.profile.protocol:
             adapter = self.registry.get_adapter_for_protocol(self.profile.protocol)

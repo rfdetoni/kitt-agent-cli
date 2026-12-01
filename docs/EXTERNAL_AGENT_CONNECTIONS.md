@@ -41,3 +41,41 @@ required before deployment.
 Codex, Antigravity, Claude Code, Gemini CLI, Copilot and ACP delegation are
 not implemented by this adapter. Full agent execution is a distinct trust
 boundary and must not be advertised as raw model inference.
+
+
+## ChatGPT plan — direct authorization
+
+For eligible open-source/local use, install the optional `chatgpt-plan`
+extra and run `python -m kitt.llm.chatgpt_plan_auth login` in the same local
+user context as KITT. Authorize the requested plan scope in the browser.
+This creates a KITT-owned registration, validates the ID token and renews
+its own OAuth credentials. The current implementation supports one local
+account, not multi-account selection. Use the same command with `status`
+or `logout`. Removing local credentials does not revoke the remote grant;
+manage that and plan usage in ChatGPT settings.
+
+Profile: backend and protocol `chatgpt-plan`, base URL
+`https://api.openai.com`, model selected from discovery, empty API key,
+no credential_ref, supports_tools and supports_json false. Native text SSE
+uses the public Responses API, store=false. Preview limits prevent enforcing
+temperature or maximum output tokens. Never use Codex auth files as tokens.
+See https://developers.openai.com/siwc/token-sharing-open-source and
+https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations.
+Paid or remotely hosted integrations require separate access authorization.
+
+## Codex CLI — existing login
+
+Install the official CLI and run `codex login`. Explicitly select backend
+and protocol `codex-cli`, base URL `http://127.0.0.1` (a placeholder, no HTTP
+connection), model `default` or a known model ID, no KITT credential,
+supports_tools and supports_json false. The adapter checks ChatGPT login
+and starts an ephemeral read-only `codex exec --json` process in a fresh
+temporary directory, passing the prompt on stdin. It ignores user config,
+disables web search, refuses native tool requests and does not retry.
+It returns the completed text rather than pretending CLI events are token
+streaming. This is an opt-in agent delegation, not a tool-free sandbox:
+Codex can still read files or execute read-only actions under its sandbox.
+Rejecting non-text action events is not prevention of those actions.
+Do not select for untrusted prompts or sensitive workloads needing
+enforced tool isolation. Use direct ChatGPT plan transport instead.
+No automatic CLI model entitlement or catalog is claimed.
