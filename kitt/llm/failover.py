@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 
 from kitt.llm.client import LLMClient
+from kitt.llm.external_policy import external_connection
 from kitt.llm.domain import ProviderRecoverableError
 from kitt.llm.retry import RetryPolicy
 
@@ -154,7 +155,7 @@ class FailoverLLMClient:
                 return result
             except Exception as exc:
                 last = exc
-                if not self.pool.retryable(exc):
+                if external_connection(profile) or not self.pool.retryable(exc):
                     raise
                 self.pool.mark_failure(profile, exc)
         if last is not None:
@@ -173,7 +174,7 @@ class FailoverLLMClient:
                 return
             except Exception as exc:
                 last = exc
-                if emitted or not self.pool.retryable(exc):
+                if emitted or external_connection(profile) or not self.pool.retryable(exc):
                     raise
                 self.pool.mark_failure(profile, exc)
         if last is not None:
@@ -200,7 +201,7 @@ class FailoverLLMClient:
                 return
             except Exception as exc:
                 last = exc
-                if emitted or not self.pool.retryable(exc):
+                if emitted or external_connection(profile) or not self.pool.retryable(exc):
                     raise
                 self.pool.mark_failure(profile, exc)
         if last is not None:

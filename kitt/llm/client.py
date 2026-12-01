@@ -25,6 +25,7 @@ from kitt_protocol import (
 )
 from kitt.llm.agent_contract import normalize_agent_route
 from kitt.llm.auth import ProviderAuthService
+from kitt.llm.external_policy import EXTERNAL_CONNECTIONS, external_connection, host_tools_supported
 from kitt.llm.browser_gateway import KittProxyBrowserGateway
 from kitt.llm.endpoint_security import (
     ProviderEndpointTrustStore,
@@ -52,6 +53,7 @@ from kitt.router.models import ModelCapabilities
 logger = logging.getLogger(__name__)
 
 _FREE_LLM_API_COOLDOWNS = ProviderCooldowns()
+_EXTERNAL_OWN_AUTH = EXTERNAL_CONNECTIONS - {"opencode-agent"}
 
 
 def _wait_for_local_kitt_proxy(
@@ -171,7 +173,10 @@ class LLMClient:
         self._last_kitt_proxy_capabilities: Optional[KittProxyCapabilities] = None
         self._external_executor = executor is not None
         self._executor = executor or _SHARED_LLM_EXECUTOR
-        if retry_policy is not None:
+        if external_connection(profile):
+            # Caller-supplied retry policies cannot override the no-replay boundary.
+            self.retry_policy = RetryPolicy(RetryConfig(max_retries=0, retry_timeouts=False))
+        elif retry_policy is not None:
             self.retry_policy = retry_policy
         else:
             backend = (profile.backend or "").strip().lower()
@@ -209,7 +214,9 @@ class LLMClient:
     def capabilities(self) -> ModelCapabilities:
         """Expose the existing routing capability contract to runtime selectors."""
         profile = self.profile
-        backend = (profile.backend or "").lower()
+        backend = (profile.backend or "").strip().lower()
+        external = external_connection(profile)
+        text_only = external and not host_tools_supported(profile)
         is_local = profile_processing_is_local(self.profile)
         tier = "small" if profile.context_window <= 8192 else "large"
         return ModelCapabilities(
@@ -217,9 +224,9 @@ class LLMClient:
             tier=tier,
             input_context_limit=max(1, int(profile.context_window)),
             max_output_tokens=max(1, int(profile.max_output_tokens)),
-            supports_json=bool(profile.supports_json),
-            supports_native_tools=True,
-            tool_call_reliability=0.8 if profile.supports_tools else 0.6,
+            supports_json=bool(profile.supports_json) and not external,
+            supports_native_tools=not text_only,
+            tool_call_reliability=0.0 if text_only else 0.8 if profile.supports_tools else 0.6,
             code_edit_score=0.75 if tier == "small" else 0.9,
             reasoning_score=0.75 if tier == "small" else 0.9,
             languages=(),
@@ -445,16 +452,28 @@ class LLMClient:
         backend = (self.profile.backend or "").strip().lower()
         base_url = (self.profile.base_url or "").strip()
 
-        api_key = resolve_endpoint_credential(
-            self.auth_service,
-            backend,
-            base_url,
-            credential_ref=self.profile.credential_ref,
-            raw_secret=self.profile.api_key,
-            policy=self.endpoint_policy,
-        )
+        protocol = (self.profile.protocol or "").strip().lower()
+        if backend in _EXTERNAL_OWN_AUTH or protocol in _EXTERNAL_OWN_AUTH:
+            if backend != (protocol or backend) or self.profile.api_key or self.profile.credential_ref:
+                raise ProviderProtocolError("External account connections require their own authentication")
+            api_key = None
+        else:
+            api_key = resolve_endpoint_credential(
+                self.auth_service,
+                backend,
+                base_url,
+                credential_ref=self.profile.credential_ref,
+                raw_secret=self.profile.api_key,
+                policy=self.endpoint_policy,
+            )
         base_url_lower = base_url.lower()
-        if self.profile.protocol:
+        if backend in EXTERNAL_CONNECTIONS:
+            if protocol and protocol != backend:
+                raise ProviderProtocolError("External connection protocol must match its provider identity")
+            adapter = self.registry.get_adapter_for_protocol(backend)
+        elif protocol in EXTERNAL_CONNECTIONS:
+            raise ProviderProtocolError("External connection protocol requires its matching provider identity")
+        elif self.profile.protocol:
             adapter = self.registry.get_adapter_for_protocol(self.profile.protocol)
         elif (
             ":11434" in base_url_lower

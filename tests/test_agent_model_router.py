@@ -163,3 +163,19 @@ def test_child_worker_revalidates_persisted_egress_and_credential_refs():
                                       "credential_ref": "plain-text-secret"}}
     with pytest.raises(ValueError, match="invalid credential reference"):
         apply_child_model_route(runtime, {"lineage": {"model_route": unsafe}})
+
+
+def test_external_delegation_requires_explicit_route_and_effective_tools():
+    profiles = _models()
+    profiles["coding-external"] = ModelProfile(
+        backend="antigravity-acp", protocol="antigravity-acp",
+        model="default", base_url="http://127.0.0.1",
+        supports_tools=True, context_window=100000,
+    )
+    router = AgentModelRouter(SimpleNamespace(config=SimpleNamespace(profiles=profiles)))
+    auto = router.resolve("IMPLEMENT", AgentLLMPolicy(), privacy_mode="hybrid_redacted")
+    assert "coding-external" not in [auto["primary"], *[x["name"] for x in auto["fallbacks"]]]
+    fixed = AgentLLMPolicy(mode="fixed", primary="coding-external")
+    assert router.resolve("IMPLEMENT", fixed, privacy_mode="hybrid_redacted")["primary"] == "coding-external"
+    with pytest.raises(PermissionError):
+        router.resolve("IMPLEMENT", replace(fixed, require_tools=True), privacy_mode="hybrid_redacted")
