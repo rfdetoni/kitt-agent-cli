@@ -118,3 +118,9 @@ trusted prompts. New config-option-only ACP servers may require default
 model selection. Windows requires native executable. No account tests
 yet. See https://antigravity.google/docs/cli/acp and
 https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server.
+
+
+Codex CLI also requires explicit operator opt-in: include `codex-cli`
+in `KITT_EXTERNAL_AGENT_DELEGATION`. ACP and Codex use a limited
+environment; they are still local agents, not OS-level sandboxes.
+Session negotiation does not prove authenticated inference.

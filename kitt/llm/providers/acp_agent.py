@@ -68,6 +68,7 @@ class _Connection:
                                         stderr=subprocess.DEVNULL)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
+        self.writer = None
 
     def _read(self):
         try:
@@ -90,8 +91,25 @@ class _Connection:
         raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
         if len(raw) > _MAX_FRAME:
             raise ProviderCapabilityError("ACP frame exceeds limit")
-        self.process.stdin.write(raw)
-        self.process.stdin.flush()
+        done = threading.Event()
+        failed = []
+        def write_frame():
+            try:
+                self.process.stdin.write(raw)
+                self.process.stdin.flush()
+            except (OSError, ValueError):
+                failed.append(True)
+            finally:
+                done.set()
+        self.writer = threading.Thread(target=write_frame, daemon=True)
+        self.writer.start()
+        while not done.wait(0.05):
+            if self.cancel:
+                self.cancel.check()
+            if time.monotonic() >= self.deadline:
+                raise ProviderProtocolError("ACP write deadline exceeded; not replayed")
+        if failed:
+            raise ProviderProtocolError("ACP write failed; not replayed")
 
     def _next(self):
         while True:
@@ -158,7 +176,10 @@ class _Connection:
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait(timeout=5)
-        self.process.stdin.close()
+        if self.writer is not None:
+            self.writer.join(timeout=1)
+        if self.writer is None or not self.writer.is_alive():
+            self.process.stdin.close()
         self.reader.join(timeout=1)
         if not self.reader.is_alive():
             self.process.stdout.close()
@@ -272,6 +293,6 @@ class ACPAgentAdapter:
         result = self.list_models(base_url, api_key, timeout)
         ok = result.status in {ProviderDiscoveryStatus.SUCCESS, ProviderDiscoveryStatus.NO_MODELS}
         return ProviderHealth(status="degraded" if ok else "unhealthy",
-                              authenticated=True if ok else False if result.status == ProviderDiscoveryStatus.AUTH_REQUIRED else None,
+                              authenticated=False if result.status == ProviderDiscoveryStatus.AUTH_REQUIRED else None,
                               models_available=len(result.models) if ok else None,
                               error_code="INFERENCE_UNVERIFIED" if ok else result.status.value)

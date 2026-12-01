@@ -15,23 +15,26 @@ from kitt.llm.domain import (
     ProviderCapabilityError, ProviderProtocolError,
 )
 from kitt.llm.http_security import _ACTIVE_CANCELLATION
+from kitt.llm.providers.acp_agent import _environment as _agent_environment
 
 _MAX_OUTPUT = 4 * 1024 * 1024
 
 
 def _binary():
+    enabled = os.environ.get("KITT_EXTERNAL_AGENT_DELEGATION", "").split(",")
+    if "codex-cli" not in {item.strip() for item in enabled}:
+        raise ProviderAuthError("Codex delegation requires explicit operator authorization")
     binary = shutil.which("codex")
     if not binary:
         raise ProviderAuthError("Install Codex CLI and run codex login")
+    if os.name == "nt" and Path(binary).suffix.lower() != ".exe":
+        raise ProviderAuthError("Codex on Windows requires a native executable")
     return os.path.abspath(binary)
 
 
 def _environment():
     # Do not forward an ambient provider API key or accept a request-selected executable.
-    env = dict(os.environ)
-    for name in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"):
-        env.pop(name, None)
-    return env
+    return _agent_environment()
 
 
 def _check(base, api_key):

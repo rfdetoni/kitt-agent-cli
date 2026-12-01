@@ -53,6 +53,8 @@ from kitt.router.models import ModelCapabilities
 logger = logging.getLogger(__name__)
 
 _FREE_LLM_API_COOLDOWNS = ProviderCooldowns()
+_EXTERNAL_TEXT_ONLY = frozenset({"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS})
+_EXTERNAL_OWN_AUTH = _EXTERNAL_TEXT_ONLY - {"opencode-agent"}
 
 
 def _wait_for_local_kitt_proxy(
@@ -177,7 +179,7 @@ class LLMClient:
         else:
             backend = (profile.backend or "").strip().lower()
             protocol = (profile.protocol or "").strip().lower()
-            if backend in {"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS} or protocol in {"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS}:
+            if backend in _EXTERNAL_TEXT_ONLY or protocol in _EXTERNAL_TEXT_ONLY:
                 # A dispatched generation may already have incurred cost.
                 self.retry_policy = RetryPolicy(RetryConfig(max_retries=0, retry_timeouts=False))
             elif backend == "freellmapi":
@@ -213,7 +215,9 @@ class LLMClient:
     def capabilities(self) -> ModelCapabilities:
         """Expose the existing routing capability contract to runtime selectors."""
         profile = self.profile
-        backend = (profile.backend or "").lower()
+        backend = (profile.backend or "").strip().lower()
+        protocol = (profile.protocol or "").strip().lower()
+        text_only = backend in _EXTERNAL_TEXT_ONLY or protocol in _EXTERNAL_TEXT_ONLY
         is_local = profile_processing_is_local(self.profile)
         tier = "small" if profile.context_window <= 8192 else "large"
         return ModelCapabilities(
@@ -221,9 +225,9 @@ class LLMClient:
             tier=tier,
             input_context_limit=max(1, int(profile.context_window)),
             max_output_tokens=max(1, int(profile.max_output_tokens)),
-            supports_json=bool(profile.supports_json),
-            supports_native_tools=True,
-            tool_call_reliability=0.8 if profile.supports_tools else 0.6,
+            supports_json=bool(profile.supports_json) and not text_only,
+            supports_native_tools=not text_only,
+            tool_call_reliability=0.0 if text_only else 0.8 if profile.supports_tools else 0.6,
             code_edit_score=0.75 if tier == "small" else 0.9,
             reasoning_score=0.75 if tier == "small" else 0.9,
             languages=(),
@@ -450,7 +454,7 @@ class LLMClient:
         base_url = (self.profile.base_url or "").strip()
 
         protocol = (self.profile.protocol or "").strip().lower()
-        if backend in {"chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS} or protocol in {"chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS}:
+        if backend in _EXTERNAL_OWN_AUTH or protocol in _EXTERNAL_OWN_AUTH:
             if backend != (protocol or backend) or self.profile.api_key or self.profile.credential_ref:
                 raise ProviderProtocolError("External account connections require their own authentication")
             api_key = None
@@ -464,7 +468,13 @@ class LLMClient:
                 policy=self.endpoint_policy,
             )
         base_url_lower = base_url.lower()
-        if self.profile.protocol:
+        if backend in _EXTERNAL_TEXT_ONLY:
+            if protocol and protocol != backend:
+                raise ProviderProtocolError("External connection protocol must match its provider identity")
+            adapter = self.registry.get_adapter_for_protocol(backend)
+        elif protocol in _EXTERNAL_TEXT_ONLY:
+            raise ProviderProtocolError("External connection protocol requires its matching provider identity")
+        elif self.profile.protocol:
             adapter = self.registry.get_adapter_for_protocol(self.profile.protocol)
         elif (
             ":11434" in base_url_lower
