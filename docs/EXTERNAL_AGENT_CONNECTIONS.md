@@ -97,3 +97,24 @@ and JSON schema are not exposed in this preview. Authentication is owned
 by the Google ADC library. Only the fixed official API origin is accepted.
 No automatic retry after dispatch is enabled by default.
 See https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/openai.
+
+
+## Local ACP delegation
+
+Install and authenticate the official CLI as the same local OS user.
+Antigravity uses `agy acp` (interactive login or `agy acp --login`),
+Gemini CLI uses `gemini --acp`, Copilot CLI uses `copilot --acp`.
+Explicitly enable the permitted IDs in KITT_EXTERNAL_AGENT_DELEGATION:
+antigravity-acp, gemini-cli-acp, copilot-acp (comma separated).
+Select the same backend and protocol, base URL http://127.0.0.1
+(placeholder), model default or an advertised model, no KITT credential.
+Fresh temporary workspace, no client tools, permission requests denied,
+text updates streamed and session/stop reason checked. Direct child is
+terminated on cancellation; two concurrent processes maximum.
+This is agent delegation, not raw inference or an OS sandbox. Internal
+actions, extensions, host file access and descendants are controlled by
+the installed agent, not ACP. Use only trusted, restricted agents and
+trusted prompts. New config-option-only ACP servers may require default
+model selection. Windows requires native executable. No account tests
+yet. See https://antigravity.google/docs/cli/acp and
+https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server.

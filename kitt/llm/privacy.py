@@ -8,7 +8,8 @@ LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "local", "localai", "vllm"})
 def profile_processing_is_local(profile) -> bool:
     backend = str(getattr(profile, "backend", "") or "").strip().lower()
     protocol = str(getattr(profile, "protocol", "") or "").strip().lower()
-    if protocol in {"opencode-agent", "codex-cli", "chatgpt-plan", "google-vertex-adc"}:
+    if protocol in {"opencode-agent", "codex-cli", "chatgpt-plan", "google-vertex-adc",
+                    "antigravity-acp", "gemini-cli-acp", "copilot-acp"}:
         return False
     if "kitt" in protocol and "proxy" in protocol:
         return False

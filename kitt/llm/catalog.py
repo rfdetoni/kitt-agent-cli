@@ -67,6 +67,24 @@ BUILTIN_PROVIDERS: List[ProviderDescriptor] = [
         source="builtin",
     ),
     ProviderDescriptor(
+        id="antigravity-acp", name="Antigravity (ACP)", protocol="antigravity-acp",
+        base_url="http://127.0.0.1", auth_methods=(),
+        supports_model_discovery=True, supports_custom_base_url=False,
+        source="builtin",
+    ),
+    ProviderDescriptor(
+        id="gemini-cli-acp", name="Gemini CLI (ACP)", protocol="gemini-cli-acp",
+        base_url="http://127.0.0.1", auth_methods=(),
+        supports_model_discovery=True, supports_custom_base_url=False,
+        source="builtin",
+    ),
+    ProviderDescriptor(
+        id="copilot-acp", name="GitHub Copilot (ACP)", protocol="copilot-acp",
+        base_url="http://127.0.0.1", auth_methods=(),
+        supports_model_discovery=True, supports_custom_base_url=False,
+        source="builtin",
+    ),
+    ProviderDescriptor(
         id="google-vertex-adc",
         name="Google Vertex AI (ADC)",
         protocol="google-vertex-adc",

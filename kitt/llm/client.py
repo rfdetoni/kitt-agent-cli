@@ -25,6 +25,7 @@ from kitt_protocol import (
 )
 from kitt.llm.agent_contract import normalize_agent_route
 from kitt.llm.auth import ProviderAuthService
+from kitt.llm.providers.acp_agent import ACP_PROVIDERS
 from kitt.llm.browser_gateway import KittProxyBrowserGateway
 from kitt.llm.endpoint_security import (
     ProviderEndpointTrustStore,
@@ -176,7 +177,7 @@ class LLMClient:
         else:
             backend = (profile.backend or "").strip().lower()
             protocol = (profile.protocol or "").strip().lower()
-            if backend in {"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc"} or protocol in {"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc"}:
+            if backend in {"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS} or protocol in {"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS}:
                 # A dispatched generation may already have incurred cost.
                 self.retry_policy = RetryPolicy(RetryConfig(max_retries=0, retry_timeouts=False))
             elif backend == "freellmapi":
@@ -449,7 +450,7 @@ class LLMClient:
         base_url = (self.profile.base_url or "").strip()
 
         protocol = (self.profile.protocol or "").strip().lower()
-        if backend in {"chatgpt-plan", "codex-cli", "google-vertex-adc"} or protocol in {"chatgpt-plan", "codex-cli", "google-vertex-adc"}:
+        if backend in {"chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS} or protocol in {"chatgpt-plan", "codex-cli", "google-vertex-adc", *ACP_PROVIDERS}:
             if backend != (protocol or backend) or self.profile.api_key or self.profile.credential_ref:
                 raise ProviderProtocolError("External account connections require their own authentication")
             api_key = None
