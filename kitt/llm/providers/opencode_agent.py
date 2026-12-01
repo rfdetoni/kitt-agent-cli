@@ -62,6 +62,8 @@ def _request(base_url, password, path, timeout, payload=None):
             raise ProviderAuthError("OpenCode server authentication failed") from None
         if code == 404:
             raise ProviderModelNotFoundError("OpenCode V2 endpoint or selected model unavailable") from None
+        if code == 422:
+            raise ProviderCapabilityError("OpenCode selected model does not support this generation") from None
         if code == 429:
             raise ProviderRateLimitError("OpenCode provider rate limited") from None
         raise ProviderProtocolError(f"OpenCode request failed (HTTP {code}); not replayed") from None

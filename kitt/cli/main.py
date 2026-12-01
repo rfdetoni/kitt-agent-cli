@@ -258,6 +258,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow an explicitly configured remote HTTPS gateway",
     )
 
+    connections = subparsers.add_parser(
+        "connections", parents=[common], help="Inspect and verify external model connections",
+    )
+    connection_actions = connections.add_subparsers(dest="connection_action", required=True)
+    connection_actions.add_parser("list", help="List connections without network or subprocesses")
+    for action in ("models", "status", "verify"):
+        action_parser = connection_actions.add_parser(action)
+        action_parser.add_argument("provider")
+        action_parser.add_argument("--timeout", type=int, default=15)
+        if action == "verify":
+            action_parser.add_argument("--model", required=True)
+            action_parser.add_argument("--confirm-usage", action="store_true")
+    for action in ("login", "logout"):
+        action_parser = connection_actions.add_parser(action)
+        action_parser.add_argument("provider", choices=["chatgpt-plan"])
+
     models_parser = subparsers.add_parser(
         "models",
         parents=[common],
@@ -1062,7 +1078,7 @@ def main(argv=None) -> int:
     _configure_debug_log(args)
     _log_runtime_identity()
     # Workspace recommendations must not trigger network update checks.
-    if args.subcommand not in {"setup", "acp"}:
+    if args.subcommand not in {"setup", "acp", "connections"}:
         notify_if_update_available(component="agent-cli")
 
     if args.subcommand == "memory":
@@ -1135,6 +1151,10 @@ def main(argv=None) -> int:
             "memory": "Use KITT memoryd; no second memory daemon required",
         }, ensure_ascii=False, indent=2))
         return 0
+
+    if args.subcommand == "connections":
+        from kitt.cli.connections import run_connections
+        return run_connections(args)
 
     if args.subcommand == "models":
         from kitt.cli.commands import handle_models_command

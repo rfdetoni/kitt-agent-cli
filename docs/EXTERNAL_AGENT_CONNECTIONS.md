@@ -167,3 +167,20 @@ if no text has arrived; the outcome may already have incurred usage.
 For Claude models use the existing anthropic-messages provider with an
 authorized Anthropic API key or supported cloud connection. No Claude
 subscription OAuth credentials are collected or proxied.
+
+
+## Local connection management and acceptance checks
+
+The `kitt connections` command provides JSON diagnostics to local operators
+and future Rune consumers. `list` is passive (no agent launches or network),
+`status PROVIDER` and `models PROVIDER` explicitly probe the configured
+connection, and `verify PROVIDER --model MODEL --confirm-usage` sends a
+single fixed synthetic prompt which may consume usage. It reports whether
+the expected sentinel was returned, not the model response or tokens.
+A successful probe or inventory entry alone never implies inference access.
+Use `kitt connections login chatgpt-plan` and `logout chatgpt-plan` for the
+separate OAuth connection. Vendor logins remain in the vendor application.
+Only the local operator should invoke these commands; a remote API must
+not expose login or process launch without an authorization boundary.
+OpenCode V2's published one-shot endpoint is buffered, not token streaming.
+See https://opencode.ai/docs/api and https://opencode.ai/docs/migrate-v1.
