@@ -25,7 +25,7 @@ from kitt_protocol import (
 )
 from kitt.llm.agent_contract import normalize_agent_route
 from kitt.llm.auth import ProviderAuthService
-from kitt.llm.providers.acp_agent import ACP_PROVIDERS
+from kitt.llm.external_policy import EXTERNAL_CONNECTIONS, external_connection, host_tools_supported
 from kitt.llm.browser_gateway import KittProxyBrowserGateway
 from kitt.llm.endpoint_security import (
     ProviderEndpointTrustStore,
@@ -53,8 +53,7 @@ from kitt.router.models import ModelCapabilities
 logger = logging.getLogger(__name__)
 
 _FREE_LLM_API_COOLDOWNS = ProviderCooldowns()
-_EXTERNAL_TEXT_ONLY = frozenset({"opencode-agent", "chatgpt-plan", "codex-cli", "codex-app-server", "google-vertex-adc", *ACP_PROVIDERS})
-_EXTERNAL_OWN_AUTH = _EXTERNAL_TEXT_ONLY - {"opencode-agent"}
+_EXTERNAL_OWN_AUTH = EXTERNAL_CONNECTIONS - {"opencode-agent"}
 
 
 def _wait_for_local_kitt_proxy(
@@ -174,15 +173,15 @@ class LLMClient:
         self._last_kitt_proxy_capabilities: Optional[KittProxyCapabilities] = None
         self._external_executor = executor is not None
         self._executor = executor or _SHARED_LLM_EXECUTOR
-        if retry_policy is not None:
+        if external_connection(profile):
+            # Caller-supplied retry policies cannot override the no-replay boundary.
+            self.retry_policy = RetryPolicy(RetryConfig(max_retries=0, retry_timeouts=False))
+        elif retry_policy is not None:
             self.retry_policy = retry_policy
         else:
             backend = (profile.backend or "").strip().lower()
             protocol = (profile.protocol or "").strip().lower()
-            if backend in _EXTERNAL_TEXT_ONLY or protocol in _EXTERNAL_TEXT_ONLY:
-                # A dispatched generation may already have incurred cost.
-                self.retry_policy = RetryPolicy(RetryConfig(max_retries=0, retry_timeouts=False))
-            elif backend == "freellmapi":
+            if backend == "freellmapi":
                 # The gateway already tries many upstream routes. Retry only
                 # an explicit 429, once the advertised cooldown has elapsed.
                 # Do not replay mixed 502/provider_bad_request failures.
@@ -216,10 +215,8 @@ class LLMClient:
         """Expose the existing routing capability contract to runtime selectors."""
         profile = self.profile
         backend = (profile.backend or "").strip().lower()
-        protocol = (profile.protocol or "").strip().lower()
-        external = backend in _EXTERNAL_TEXT_ONLY or protocol in _EXTERNAL_TEXT_ONLY
-        plan_tools = backend == "chatgpt-plan" and protocol in {"", backend} and profile.supports_tools
-        text_only = external and not plan_tools
+        external = external_connection(profile)
+        text_only = external and not host_tools_supported(profile)
         is_local = profile_processing_is_local(self.profile)
         tier = "small" if profile.context_window <= 8192 else "large"
         return ModelCapabilities(
@@ -470,11 +467,11 @@ class LLMClient:
                 policy=self.endpoint_policy,
             )
         base_url_lower = base_url.lower()
-        if backend in _EXTERNAL_TEXT_ONLY:
+        if backend in EXTERNAL_CONNECTIONS:
             if protocol and protocol != backend:
                 raise ProviderProtocolError("External connection protocol must match its provider identity")
             adapter = self.registry.get_adapter_for_protocol(backend)
-        elif protocol in _EXTERNAL_TEXT_ONLY:
+        elif protocol in EXTERNAL_CONNECTIONS:
             raise ProviderProtocolError("External connection protocol requires its matching provider identity")
         elif self.profile.protocol:
             adapter = self.registry.get_adapter_for_protocol(self.profile.protocol)

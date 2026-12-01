@@ -13,6 +13,7 @@ from typing import Any
 
 from kitt.domain.entities import ModelProfile
 from kitt.llm.privacy import profile_processing_is_local
+from kitt.llm.external_policy import delegated_connection, host_tools_supported
 from kitt.router.router import TaskRouter
 from kitt.security.workspace_fs import WorkspaceFileSystem
 
@@ -139,7 +140,7 @@ def _safe(profile: ModelProfile, policy: AgentLLMPolicy, privacy_mode: str) -> b
     local = profile_processing_is_local(profile)
     if (privacy_mode in {"offline", "local_only"} or policy.remote_egress == "deny") and not local:
         return False
-    if policy.require_tools and not profile.supports_tools:
+    if policy.require_tools and not host_tools_supported(profile):
         return False
     return True
 
@@ -161,7 +162,10 @@ class AgentModelRouter:
         # References are only to already configured TaskRouter profiles. No
         # plugin is allowed to install a new endpoint or inline a credential.
         hints = _ROLE_HINTS[role]
-        eligible = [k for k, p in configured.items() if _safe(p, policy, privacy_mode)]
+        explicit = {policy.primary, *policy.fallbacks}
+        eligible = [k for k, p in configured.items()
+                    if _safe(p, policy, privacy_mode)
+                    and (k in explicit or not delegated_connection(p))]
         if not eligible:
             raise PermissionError("No agent model satisfies privacy/capability policy")
         if policy.primary and policy.primary not in eligible:
@@ -232,7 +236,7 @@ def apply_child_model_route(runtime, request: dict) -> None:
     deny_remote = privacy in {"offline", "local_only"} or remote_egress == "deny"
     if deny_remote and not profile_processing_is_local(selected):
         raise PermissionError("Remote child route forbidden by privacy policy")
-    if route.get("require_tools") and not selected.supports_tools:
+    if route.get("require_tools") and not host_tools_supported(selected):
         raise PermissionError("Child route requires tool-capable provider")
     fallbacks = []
     for item in route.get("fallbacks", []):
@@ -250,7 +254,7 @@ def apply_child_model_route(runtime, request: dict) -> None:
         alternate = ModelProfile(**values)
         if deny_remote and not profile_processing_is_local(alternate):
             raise PermissionError("Remote child fallback forbidden")
-        if route.get("require_tools") and not alternate.supports_tools:
+        if route.get("require_tools") and not host_tools_supported(alternate):
             raise PermissionError("Child fallback lacks required tools")
         fallbacks.append(alternate)
     runtime.processor._specialist_execution = (name, selected)

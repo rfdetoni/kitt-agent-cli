@@ -154,3 +154,16 @@ available to avoid mixing a partial action with visible text. This is
 not support for hosted tools, tool search, arbitrary JSON schema or
 multimodal inputs. Real-account entitlement and protocol tests remain
 required.
+
+
+### Routing and failover
+
+Existing specialist profile routing remains the control plane. Local agent
+delegation profiles are excluded from automatic ranking unless explicitly
+named as the primary or an allowed fallback. Effective tool capabilities
+are checked regardless of profile flags. Once an external connection is
+attempted, KITT never retries or switches providers on that failure, even
+if no text has arrived; the outcome may already have incurred usage.
+For Claude models use the existing anthropic-messages provider with an
+authorized Anthropic API key or supported cloud connection. No Claude
+subscription OAuth credentials are collected or proxied.
