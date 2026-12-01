@@ -10,6 +10,7 @@ from kitt.llm.auth import ProviderAuthService
 from kitt.llm.providers.opencode_agent import OpenCodeAgentAdapter
 from kitt.llm.providers.chatgpt_plan import ChatGPTPlanAdapter
 from kitt.llm.providers.codex_cli import CodexCliAdapter
+from kitt.llm.providers.google_vertex_adc import GoogleVertexADCAdapter
 from kitt.llm.catalog import ProviderCatalogService
 from kitt.llm.endpoint_security import ProviderEndpointTrustStore, resolve_endpoint_credential
 from kitt.llm.domain import (
@@ -57,6 +58,7 @@ class ProviderRegistry:
             "opencode-agent": OpenCodeAgentAdapter(),
             "chatgpt-plan": ChatGPTPlanAdapter(),
             "codex-cli": CodexCliAdapter(),
+            "google-vertex-adc": GoogleVertexADCAdapter(),
             "openai-chat-completions": OpenAIChatAdapter(),
             "openai-compatible": OpenAICompatibleAdapter(),
             "openai-responses": OpenAIResponsesAdapter(),
@@ -178,7 +180,7 @@ class ProviderRegistry:
             )
 
         api_key = None
-        if provider.id not in {"chatgpt-plan", "codex-cli"} and (provider.id in {"freellmapi", "opencode-agent"} or not self._is_local_discovery_endpoint(
+        if provider.id not in {"chatgpt-plan", "codex-cli", "google-vertex-adc"} and (provider.id in {"freellmapi", "opencode-agent"} or not self._is_local_discovery_endpoint(
             provider.id,
             target_base,
             local=bool(getattr(provider, "local", False)),
@@ -269,7 +271,7 @@ class ProviderRegistry:
         except UnsupportedProviderProtocol:
             return ProviderHealth(status="unsupported", error_code="UNSUPPORTED_PROTOCOL")
         try:
-            api_key = None if provider.id in {"chatgpt-plan", "codex-cli"} else resolve_endpoint_credential(
+            api_key = None if provider.id in {"chatgpt-plan", "codex-cli", "google-vertex-adc"} else resolve_endpoint_credential(
                 self.auth_service,
                 provider.id,
                 target_base,

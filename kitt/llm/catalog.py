@@ -67,6 +67,16 @@ BUILTIN_PROVIDERS: List[ProviderDescriptor] = [
         source="builtin",
     ),
     ProviderDescriptor(
+        id="google-vertex-adc",
+        name="Google Vertex AI (ADC)",
+        protocol="google-vertex-adc",
+        base_url="https://aiplatform.googleapis.com",
+        auth_methods=(),
+        supports_model_discovery=False,
+        supports_custom_base_url=False,
+        source="builtin",
+    ),
+    ProviderDescriptor(
         id="chatgpt-plan",
         name="ChatGPT plan (Sign in with ChatGPT)",
         protocol="chatgpt-plan",

@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+vertex-adc = ["google-auth[requests]>=2.38,<3"]
 chatgpt-plan = ["PyJWT[crypto]>=2.10,<3"]
 tui = [
     "prompt-toolkit>=3.0.52,<4",

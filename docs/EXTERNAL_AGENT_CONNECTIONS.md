@@ -79,3 +79,21 @@ Rejecting non-text action events is not prevention of those actions.
 Do not select for untrusted prompts or sensitive workloads needing
 enforced tool isolation. Use direct ChatGPT plan transport instead.
 No automatic CLI model entitlement or catalog is claimed.
+
+
+## Google Vertex AI — direct ADC connection
+
+For a Google Cloud project authorized for inference, install the optional
+`vertex-adc` extra, configure ADC with the official Google Cloud CLI
+(`gcloud auth application-default login`), and set the local operator
+environment variables `KITT_VERTEX_PROJECT` and `KITT_VERTEX_LOCATION`.
+Use backend/protocol `google-vertex-adc`, base URL
+`https://aiplatform.googleapis.com`, and an entitled model such as
+`google/<model-id>`. No KITT API key or credential reference is needed.
+This is direct Vertex inference, **not** sharing an Antigravity subscription.
+Google Cloud permissions, billing and quotas apply. Text streaming reuses
+the existing OpenAI-compatible transport. Model discovery, native tools
+and JSON schema are not exposed in this preview. Authentication is owned
+by the Google ADC library. Only the fixed official API origin is accepted.
+No automatic retry after dispatch is enabled by default.
+See https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/openai.

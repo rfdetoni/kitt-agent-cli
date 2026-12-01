@@ -176,7 +176,7 @@ class LLMClient:
         else:
             backend = (profile.backend or "").strip().lower()
             protocol = (profile.protocol or "").strip().lower()
-            if backend in {"opencode-agent", "chatgpt-plan", "codex-cli"} or protocol in {"opencode-agent", "chatgpt-plan", "codex-cli"}:
+            if backend in {"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc"} or protocol in {"opencode-agent", "chatgpt-plan", "codex-cli", "google-vertex-adc"}:
                 # A dispatched generation may already have incurred cost.
                 self.retry_policy = RetryPolicy(RetryConfig(max_retries=0, retry_timeouts=False))
             elif backend == "freellmapi":
@@ -449,7 +449,7 @@ class LLMClient:
         base_url = (self.profile.base_url or "").strip()
 
         protocol = (self.profile.protocol or "").strip().lower()
-        if backend in {"chatgpt-plan", "codex-cli"} or protocol in {"chatgpt-plan", "codex-cli"}:
+        if backend in {"chatgpt-plan", "codex-cli", "google-vertex-adc"} or protocol in {"chatgpt-plan", "codex-cli", "google-vertex-adc"}:
             if backend != (protocol or backend) or self.profile.api_key or self.profile.credential_ref:
                 raise ProviderProtocolError("External account connections require their own authentication")
             api_key = None
