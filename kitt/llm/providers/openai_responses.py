@@ -27,6 +27,9 @@ DEFAULT_OPENAI_URL = "https://api.openai.com"
 class OpenAIResponsesAdapter:
     """Adapter for OpenAI Responses API (/v1/responses)."""
 
+    def __init__(self, *, chatgpt_plan: bool = False):
+        self.chatgpt_plan = chatgpt_plan
+
     def stream(self, request: LLMRequest) -> Iterator[str]:
         base = (request.base_url or DEFAULT_OPENAI_URL).rstrip("/")
         if base.endswith("/responses"):
@@ -36,22 +39,31 @@ class OpenAIResponsesAdapter:
         else:
             url = f"{base}/v1/responses"
 
+        if self.chatgpt_plan and (base not in {DEFAULT_OPENAI_URL, DEFAULT_OPENAI_URL + "/v1"} or not request.api_key):
+            raise ProviderProtocolError("ChatGPT plan requires official endpoint and authorized credential")
+
         formatted_messages = []
         if request.system_prompt:
-            formatted_messages.append({"role": "system", "content": request.system_prompt})
-        formatted_messages.extend(request.messages)
+            formatted_messages.append({"role": "developer" if self.chatgpt_plan else "system",
+                                       "content": request.system_prompt})
+        for message in request.messages:
+            item = dict(message)
+            if self.chatgpt_plan and item.get("role") == "system":
+                item["role"] = "developer"
+            formatted_messages.append(item)
 
         payload = {
             "model": request.model,
             "input": formatted_messages,
             "stream": True,
             "store": False,
-            "max_output_tokens": request.max_output_tokens,
         }
-        # Reasoning models may reject temperature. The default 0 means no
-        # explicit sampling override on this protocol.
-        if request.temperature != 0:
-            payload["temperature"] = request.temperature
+        # ChatGPT-plan admission rejects max_output_tokens and temperature.
+        # Preserve conventional API controls outside this explicit mode.
+        if not self.chatgpt_plan:
+            payload["max_output_tokens"] = request.max_output_tokens
+            if request.temperature != 0:
+                payload["temperature"] = request.temperature
 
         headers = {"Content-Type": "application/json"}
         if request.api_key:
@@ -74,14 +86,17 @@ class OpenAIResponsesAdapter:
                         continue
                     data_content = line_str[6:]
                     if data_content == "[DONE]":
-                        stream_complete = True
+                        if not self.chatgpt_plan:
+                            stream_complete = True
                         break
                     try:
                         chunk = json.loads(data_content)
                     except json.JSONDecodeError:
                         continue
                     event_type = str(chunk.get("type") or "")
-                    if event_type in {"response.completed", "response.done"}:
+                    if event_type == "response.completed" or (
+                        event_type == "response.done" and not self.chatgpt_plan
+                    ):
                         stream_complete = True
                         response = chunk.get("response")
                         if isinstance(response, dict):
@@ -92,15 +107,21 @@ class OpenAIResponsesAdapter:
                                 and str(reason or "").lower() in {"max_output_tokens", "max_tokens"}
                             )
                     elif event_type == "response.incomplete":
+                        if self.chatgpt_plan:
+                            raise ProviderProtocolError("ChatGPT plan response incomplete")
                         stream_complete = True
                         response = chunk.get("response")
                         details = response.get("incomplete_details") if isinstance(response, dict) else None
                         reason = details.get("reason") if isinstance(details, dict) else None
                         output_limited = str(reason or "").lower() in {"max_output_tokens", "max_tokens"}
                     elif event_type in {"response.failed", "error"}:
-                        raise ProviderProtocolError(
-                            f"OpenAI Responses stream reported {event_type}"
-                        )
+                        response = chunk.get("response")
+                        error = response.get("error") if isinstance(response, dict) else chunk.get("error")
+                        code = error.get("code") if isinstance(error, dict) else chunk.get("code")
+                        safe = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 96 else event_type
+                        raise ProviderProtocolError(f"OpenAI Responses stream reported {safe}")
+                    if self.chatgpt_plan and event_type != "response.output_text.delta":
+                        continue
                     delta = chunk.get("output_text_delta", "")
                     if not isinstance(delta, str) or not delta:
                         raw_delta = chunk.get("delta")
@@ -131,6 +152,8 @@ class OpenAIResponsesAdapter:
         self, base_url: Optional[str] = None, api_key: Optional[str] = None, timeout: float = 5.0
     ) -> ModelDiscoveryResult:
         base = (base_url or DEFAULT_OPENAI_URL).rstrip("/")
+        if self.chatgpt_plan and (base not in {DEFAULT_OPENAI_URL, DEFAULT_OPENAI_URL + "/v1"} or not api_key):
+            return ModelDiscoveryResult(status=ProviderDiscoveryStatus.AUTH_REQUIRED)
         url = f"{base}/v1/models" if not base.endswith("/v1") else f"{base}/models"
         headers = {"User-Agent": "Kitt-Agent-CLI"}
         if api_key:
