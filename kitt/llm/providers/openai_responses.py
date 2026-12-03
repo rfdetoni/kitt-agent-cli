@@ -45,9 +45,13 @@ class OpenAIResponsesAdapter:
             "model": request.model,
             "input": formatted_messages,
             "stream": True,
-            "temperature": request.temperature,
+            "store": False,
             "max_output_tokens": request.max_output_tokens,
         }
+        # Reasoning models may reject temperature. The default 0 means no
+        # explicit sampling override on this protocol.
+        if request.temperature != 0:
+            payload["temperature"] = request.temperature
 
         headers = {"Content-Type": "application/json"}
         if request.api_key:
@@ -136,25 +140,45 @@ class OpenAIResponsesAdapter:
         try:
             with secure_urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                raw_data = data.get("data", []) if isinstance(data, dict) else data
+                plan_catalog = isinstance(data, dict) and isinstance(data.get("models"), list)
+                raw_data = data["models"] if plan_catalog else (
+                    data.get("data", []) if isinstance(data, dict) else data
+                )
                 models: List[ModelDescriptor] = []
                 if isinstance(raw_data, list):
                     for item in raw_data:
-                        if isinstance(item, dict) and (item.get("id") or item.get("name")):
+                        if not isinstance(item, dict):
+                            continue
+                        if plan_catalog:
+                            if item.get("visibility") != "list":
+                                continue
+                            mid = item.get("slug")
+                            name = item.get("display_name") or mid
+                        else:
                             mid = item.get("id") or item.get("name")
+                            name = mid
+                        if isinstance(mid, str) and mid:
                             models.append(
                                 ModelDescriptor(
                                     provider_id="openai",
                                     id=mid,
-                                    name=mid,
+                                    name=name if isinstance(name, str) else mid,
                                     raw_metadata=item,
                                 )
                             )
                 if not models:
                     return ModelDiscoveryResult(status=ProviderDiscoveryStatus.NO_MODELS, models=[])
                 return ModelDiscoveryResult(status=ProviderDiscoveryStatus.SUCCESS, models=models)
-        except Exception as e:
-            return ModelDiscoveryResult(status=ProviderDiscoveryStatus.UNREACHABLE, message=str(e))
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                return ModelDiscoveryResult(status=ProviderDiscoveryStatus.AUTH_INVALID)
+            if e.code == 429:
+                return ModelDiscoveryResult(status=ProviderDiscoveryStatus.RATE_LIMITED)
+            return ModelDiscoveryResult(status=ProviderDiscoveryStatus.UNREACHABLE)
+        except (socket.timeout, TimeoutError):
+            return ModelDiscoveryResult(status=ProviderDiscoveryStatus.TIMEOUT)
+        except Exception:
+            return ModelDiscoveryResult(status=ProviderDiscoveryStatus.UNREACHABLE)
 
     def health(
         self, base_url: Optional[str] = None, api_key: Optional[str] = None, timeout: float = 5.0
