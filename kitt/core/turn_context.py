@@ -266,7 +266,11 @@ class TurnContextMixin:
             filter_res = replace(filter_res, task=task, plan=plan,
                                  fallback_reason="workspace_file_llm_first")
             role_policy = resolve_agent_role(cmd, task)
-            self._agent_role_policies[cmd.turn_id] = role_policy
+            roles = getattr(self, "_agent_role_policies", None)
+            if roles is None:
+                roles = {}
+                self._agent_role_policies = roles
+            roles[cmd.turn_id] = role_policy
             self.session_state.last_task = task
             self.session_state.last_plan = plan
             return task, plan, filter_res, None, ctx_profile, agent_addressed

@@ -23,6 +23,9 @@ def test_explicit_edit_mode_requires_write():
 def test_mobile_tools_not_removed_by_semantic_classifier():
     processor = MagicMock()
     processor.config.workspace_file_tools_only = True
+    processor._specialist_execution = None
+    processor.execution_client = None
+    processor._addresses_kitt.return_value = False
     processor.router.resolve_profile_for_task.return_value = ("mobile", SimpleNamespace(backend="openai", protocol="openai-chatgpt-plan", base_url="https://api.openai.com"))
     processor._agent_role_policies = {}
     for mode, expected in (("auto", ["list_files", "read_file", "write_file"]),
