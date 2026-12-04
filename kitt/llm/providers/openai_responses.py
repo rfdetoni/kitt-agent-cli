@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -17,11 +18,77 @@ from kitt.llm.domain import (
     ProviderConnectionError,
     ProviderProtocolError,
     ProviderOutputLimitError,
+    ProviderRecoverableError,
 )
 from kitt.llm.http_security import secure_urlopen
 from kitt.llm.providers.base import LLMRequest, handle_http_error
 
+from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES
+
 DEFAULT_OPENAI_URL = "https://api.openai.com"
+
+
+def _invalid_call(reason: str):
+    return ProviderRecoverableError(
+        reason + " No host action was executed. Use one declared native function call.",
+        code="native_tool_call_invalid",
+    )
+
+
+def _responses_input(messages, tools, plan):
+    """Convert completed KITT call/receipt pairs to stateless Responses items."""
+    from kitt.llm.providers.kitt_reverse_proxy import normalize_native_tool_messages
+    normalized = normalize_native_tool_messages(messages) if tools else messages
+    result = []
+    pending = None
+    for message in normalized:
+        role = message.get("role", "user")
+        if pending is not None and role != "tool":
+            # A truncated/compacted history cannot contain an orphan call.
+            result.pop()
+            pending = None
+        if role == "tool":
+            if pending is not None and message.get("tool_call_id") == pending:
+                result.append({"type": "function_call_output", "call_id": pending,
+                               "output": str(message.get("content") or "")})
+                pending = None
+            continue
+        calls = message.get("tool_calls")
+        if role == "assistant" and calls:
+            if len(calls) != 1:
+                raise _invalid_call("Invalid tool history.")
+            call = calls[0]
+            function = call["function"]
+            pending = call["id"]
+            result.append({"type": "function_call", "call_id": pending,
+                           "name": function["name"], "arguments": function["arguments"]})
+            continue
+        content = message.get("content")
+        if content is not None:
+            result.append({"role": "developer" if plan and role == "system" else role,
+                           "content": content})
+    if pending is not None:
+        result.pop()
+    return result
+
+
+def _native_call(item, names):
+    call_id = item.get("call_id")
+    name = item.get("name")
+    raw = item.get("arguments")
+    if (not isinstance(call_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", call_id)
+            or name not in names or not isinstance(raw, str)
+            or len(raw.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES):
+        raise _invalid_call("Invalid or unauthorized function call.")
+    try:
+        args = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise _invalid_call("Invalid function arguments.") from exc
+    if not isinstance(args, dict):
+        raise _invalid_call("Function arguments must be an object.")
+    return "<kitt-tool>" + json.dumps(
+        {"id": call_id, "name": name, "arguments": args}, ensure_ascii=False
+    ).replace("<", "\\u003c").replace(">", "\\u003e") + "</kitt-tool>"
 
 
 class OpenAIResponsesAdapter:
@@ -46,11 +113,11 @@ class OpenAIResponsesAdapter:
         if request.system_prompt:
             formatted_messages.append({"role": "developer" if self.chatgpt_plan else "system",
                                        "content": request.system_prompt})
-        for message in request.messages:
-            item = dict(message)
-            if self.chatgpt_plan and item.get("role") == "system":
-                item["role"] = "developer"
-            formatted_messages.append(item)
+        from kitt.llm.providers.kitt_reverse_proxy import openai_tools_from_definitions
+        tools = [{"type": "function", **tool["function"], "strict": False}
+                 for tool in openai_tools_from_definitions(request.tool_definitions)]
+        names = {tool["name"] for tool in tools}
+        formatted_messages.extend(_responses_input(request.messages, tools, self.chatgpt_plan))
 
         payload = {
             "model": request.model,
@@ -58,6 +125,8 @@ class OpenAIResponsesAdapter:
             "stream": True,
             "store": False,
         }
+        if tools:
+            payload.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
         # ChatGPT-plan admission rejects max_output_tokens and temperature.
         # Preserve conventional API controls outside this explicit mode.
         if not self.chatgpt_plan:
@@ -78,6 +147,10 @@ class OpenAIResponsesAdapter:
 
         stream_complete = False
         output_limited = False
+        text_parts = []
+        calls = []
+        started_call = False
+        completed_output = None
         try:
             with secure_urlopen(req, timeout=request.timeout_seconds) as resp:
                 for line in resp:
@@ -93,13 +166,30 @@ class OpenAIResponsesAdapter:
                         chunk = json.loads(data_content)
                     except json.JSONDecodeError:
                         continue
+                    if not isinstance(chunk, dict):
+                        raise ProviderProtocolError("Invalid Responses event")
                     event_type = str(chunk.get("type") or "")
+                    if event_type in {"response.output_item.added", "response.output_item.done"}:
+                        item = chunk.get("item")
+                        if isinstance(item, dict) and item.get("type") == "function_call":
+                            started_call = True
+                            if not tools:
+                                raise _invalid_call("Unexpected function call.")
+                            if event_type == "response.output_item.done":
+                                calls.append(item)
+                                if len(calls) > 1:
+                                    raise _invalid_call("Multiple function calls rejected.")
+                        continue
+                    if event_type.startswith("response.function_call_arguments."):
+                        started_call = True
+                        continue
                     if event_type == "response.completed" or (
                         event_type == "response.done" and not self.chatgpt_plan
                     ):
                         stream_complete = True
                         response = chunk.get("response")
                         if isinstance(response, dict):
+                            completed_output = response.get("output")
                             details = response.get("incomplete_details")
                             reason = details.get("reason") if isinstance(details, dict) else None
                             output_limited = (
@@ -120,7 +210,7 @@ class OpenAIResponsesAdapter:
                         code = error.get("code") if isinstance(error, dict) else chunk.get("code")
                         safe = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 96 else event_type
                         raise ProviderProtocolError(f"OpenAI Responses stream reported {safe}")
-                    if self.chatgpt_plan and event_type != "response.output_text.delta":
+                    if (self.chatgpt_plan or tools) and event_type != "response.output_text.delta":
                         continue
                     delta = chunk.get("output_text_delta", "")
                     if not isinstance(delta, str) or not delta:
@@ -130,7 +220,14 @@ class OpenAIResponsesAdapter:
                         elif isinstance(raw_delta, dict):
                             delta = raw_delta.get("text", "")
                     if isinstance(delta, str) and delta:
-                        yield delta
+                        # Buffer tool-capable rounds: never leak an apparent
+                        # action or dispatch before the terminal event.
+                        if tools:
+                            text_parts.append(delta)
+                            if sum(map(len, text_parts)) > 1024 * 1024:
+                                raise ProviderProtocolError("Responses text exceeds limit")
+                        else:
+                            yield delta
             if output_limited:
                 raise ProviderOutputLimitError(
                     "OpenAI Responses output stopped because the configured token limit was reached"
@@ -139,6 +236,27 @@ class OpenAIResponsesAdapter:
                 raise ProviderProtocolError(
                     "OpenAI Responses stream ended before a completion marker"
                 )
+            if isinstance(completed_output, list):
+                terminal_calls = [item for item in completed_output if isinstance(item, dict)
+                                  and item.get("type") == "function_call"]
+                if calls and terminal_calls != calls:
+                    # Compare the authoritative fields, not optional event metadata.
+                    def identity(items):
+                        return [(i.get("call_id"), i.get("name"), i.get("arguments")) for i in items]
+                    if identity(calls) != identity(terminal_calls):
+                        raise _invalid_call("Inconsistent terminal function call.")
+                calls = terminal_calls
+            if started_call or calls:
+                if not tools or len(calls) != 1:
+                    raise _invalid_call("Missing or multiple completed function calls.")
+                yield _native_call(calls[0], names)
+            elif tools:
+                text = "".join(text_parts)
+                # Reject malformed protocol-like text; never parse it into actions.
+                if re.search(r"(?i)(?:\\bto\\s*=\\s*kitt_runtime\\b|</?kitt-tool\\b|</?kitt-python-compute\\b)", text):
+                    raise _invalid_call("Model emitted textual tool syntax.")
+                if text:
+                    yield text
         except socket.timeout as exc:
             raise ProviderTimeoutError(f"OpenAI Responses request timed out after {request.timeout_seconds}s") from exc
         except urllib.error.HTTPError as e:
