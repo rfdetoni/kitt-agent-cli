@@ -11,6 +11,7 @@ _WORKSPACE_CREATION_NOUNS = (
     "projeto", "project", "site", "app", "aplicação", "aplicacao",
     "pasta", "folder", "diretório", "diretorio", "directory",
     "arquivo", "file", "archivo", "fichero", "prueba", "backend", "frontend", "front end",
+    "html", "página", "pagina", "webpage",
 )
 _WORKSPACE_MUTATION_VERBS = (
     *_WORKSPACE_CREATION_VERBS,

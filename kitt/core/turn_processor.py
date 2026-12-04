@@ -734,6 +734,8 @@ class TurnProcessor(
             return (
                 "Use only declared host tools with workspace-relative paths. "
                 "Call the tools structurally, never print tool syntax or pretend to execute. "
+                "For file creation or editing, use the write operation instead of printing code. "
+                "If no filename is specified, choose one suitable for the requested artifact. "
                 "Use repo.list once to inspect, repo.read for a file, and repo.write_file "
                 "with path and complete content to request an approved write. "
                 "Wait for the host result. Report only verified effects. "
@@ -1214,7 +1216,7 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             contract_planning = str(getattr(cmd.security_context, "principal_type", "")).upper() == "CONTRACT_PLANNER"
             execution_slice = None
             architect_handoff = None
-            if llm_first_proxy or contract_planning:
+            if llm_first_proxy or contract_planning or getattr(self.config, "workspace_file_tools_only", False):
                 trace_event(
                     logger,
                     "architect.skipped",
@@ -1305,6 +1307,9 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             )
             if browser_authorities:
                 exposed_tools = ["kitt_runtime"]
+            if getattr(self.config, "workspace_file_tools_only", False):
+                planned_authorities = list(plan.enabled_tools)
+                exposed_tools = ["kitt_runtime"] if planned_authorities else []
             if contract_planning:
                 planned_authorities = []
                 exposed_tools = []
@@ -1351,6 +1356,11 @@ Use read_file/search/repository_map for project data and pass only selected JSON
                 if llm_first_proxy
                 else self._agent_route_for_task(task, cmd.mode, cmd.prompt)
             )
+            if getattr(self.config, "workspace_file_tools_only", False):
+                from kitt.core.completion_guard import requires_workspace_mutation
+                # Do not route restricted native file turns through the
+                # browser-only agent-contract completion bypass.
+                agent_route = "code-generation" if requires_workspace_mutation(self, cmd) else "chat"
             request = replace(request, agent_route=agent_route)
             for ev, resp, msgs in self._execute_tool_loop(
                 cmd, request, exe_profile, exe_client, workspace_id, security_context,

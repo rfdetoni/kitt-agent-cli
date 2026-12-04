@@ -104,7 +104,15 @@ class ACPServer:
             raise ValueError("prompt must contain 1..65536 UTF-8 bytes")
         if session_id in self._active:
             raise RuntimeError("ACP session already has an active prompt")
-        cmd = TurnCommand(conversation_id=session_id, prompt=prompt)
+        mode = "auto"
+        if getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
+            meta = params.get("_meta")
+            if isinstance(meta, dict):
+                requested = meta.get("kittMode", "auto")
+                if requested not in ("auto", "ask", "code"):
+                    raise ValueError("Invalid mobile turn mode")
+                mode = requested
+        cmd = TurnCommand(conversation_id=session_id, prompt=prompt, mode=mode)
         self._active[session_id] = cmd
         streamed = ""
         stopped = "end_turn"

@@ -253,6 +253,24 @@ class TurnContextMixin:
         )
         agent_addressed = self._addresses_kitt(cmd.prompt)
 
+        if getattr(self.config, "workspace_file_tools_only", False):
+            # The selected model interprets the original request. An auxiliary
+            # classifier must not turn a file-creation request into text-only chat.
+            filter_res = llm_first_filter_result(cmd.prompt)
+            task = replace(filter_res.task, paths=sorted(cmd.explicit_files))
+            tools = ["list_files", "read_file"]
+            if cmd.mode not in {"ask", "plan"}:
+                tools.append("write_file")
+            plan = replace(filter_res.plan, enabled_tools=tools,
+                           preferred_paths=sorted(cmd.explicit_files))
+            filter_res = replace(filter_res, task=task, plan=plan,
+                                 fallback_reason="workspace_file_llm_first")
+            role_policy = resolve_agent_role(cmd, task)
+            self._agent_role_policies[cmd.turn_id] = role_policy
+            self.session_state.last_task = task
+            self.session_state.last_plan = plan
+            return task, plan, filter_res, None, ctx_profile, agent_addressed
+
         if llm_first_reverse_proxy:
             filter_res = llm_first_filter_result(cmd.prompt)
             task, plan = filter_res.task, filter_res.plan
@@ -721,6 +739,25 @@ class TurnContextMixin:
             if execution_slice is not None
             else ""
         )
+        if getattr(self.config, "workspace_file_tools_only", False):
+            from kitt.core.completion_guard import requires_workspace_mutation
+            if cmd.mode in {"ask", "plan"}:
+                execution_instruction = "Read-only mode. Answer in chat. Never request a write."
+            elif requires_workspace_mutation(self, cmd):
+                execution_instruction = (
+                    "This turn requires an actual workspace file write. Choose a suitable relative "
+                    "filename when the user did not specify one (for a standalone HTML page use "
+                    "index.html unless the existing project suggests another path). "
+                    "Call the declared write tool with the complete content and await host approval. "
+                    "Do not paste the implementation into chat or claim success without a host receipt."
+                )
+            else:
+                execution_instruction = (
+                    "For requests to generate, create or modify files, perform the work through "
+                    "the declared workspace tools. Choose sensible filenames when omitted. "
+                    "For explanation-only requests, answer normally. Never claim a write without a host receipt."
+                )
+
         planning_instruction = (
             "Planning Mode is active. Inspect with read-only tools only. "
             "Return an actionable implementation plan with architecture context, "

@@ -410,7 +410,7 @@ class TurnToolLoopMixin:
                         {"role": "user", "content": f"The host tool call is invalid ({exc}). Return one valid complete tool envelope, or answer directly."},
                     ])
                     continue
-                if general_call is None and effective_agent_route != "agent-loop":
+                if general_call is None and effective_agent_route != "agent-loop" and not getattr(self.config, "workspace_file_tools_only", False):
                     # Fallback 1: check if user asked to edit a specific file and model returned a markdown code block
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
                     if not candidate_files:
@@ -433,7 +433,7 @@ class TurnToolLoopMixin:
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
                     if not candidate_files:
                         candidate_files = re.findall(r'\b([a-zA-Z0-9_\-./\\]+\.(?:html|htm|py|js|ts|jsx|tsx|css|json|md|txt|sh|bash|toml|yaml|yml|rs|go|sql))\b', cmd.prompt)
-                    if effective_agent_route != "agent-loop" and tool_calls == 0 and malformed_calls == 0 and candidate_files and cmd.mode == "code" and ("write_file" in request.enabled_tools or "apply_patch" in request.enabled_tools):
+                    if not getattr(self.config, "workspace_file_tools_only", False) and effective_agent_route != "agent-loop" and tool_calls == 0 and malformed_calls == 0 and candidate_files and cmd.mode == "code" and ("write_file" in request.enabled_tools or "apply_patch" in request.enabled_tools):
                         malformed_calls += 1
                         execution_messages.extend([
                             {"role": "assistant", "content": full_response},
