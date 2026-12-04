@@ -112,6 +112,7 @@ class RuntimeConfig:
 
     tool_runtime_mode: str = "auto"
     safe_runtime_enabled: bool = True
+    workspace_file_tools_only: bool = False
     architect_enabled: bool = True
     daemon_enabled: bool = True
     daemon_auto_start: bool = True

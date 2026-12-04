@@ -52,17 +52,20 @@ class ACPServer:
         self._pending_permissions[request_id] = future
         self._permission_sessions[request_id] = session_id
         try:
+            tool_call = {
+                "toolCallId": event.turn_id, "title": event.tool_name,
+                "kind": "other", "status": "pending",
+            }
+            if getattr(self.runtime.config, "workspace_file_tools_only", False) and event.tool_name == "write_file":
+                tool_call.update(kind="edit", rawInput={
+                    "path": event.args.get("path"), "content": event.args.get("content"),
+                })
             await self._send({
                 "jsonrpc": "2.0", "id": request_id,
                 "method": "session/request_permission",
                 "params": {
                     "sessionId": session_id,
-                    "toolCall": {
-                        "toolCallId": event.turn_id,
-                        "title": event.tool_name,
-                        "kind": "other",
-                        "status": "pending",
-                    },
+                    "toolCall": tool_call,
                     "options": [
                         {"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
                         {"optionId": "reject-once", "name": "Deny", "kind": "reject_once"},
@@ -125,7 +128,8 @@ class ACPServer:
                 elif isinstance(event, ToolStarted):
                     await self._notification(session_id, {
                         "sessionUpdate": "tool_call", "toolCallId": event.call_id or event.tool_name,
-                        "title": event.tool_name, "kind": "other", "status": "in_progress",
+                        "title": (str(event.args.get("operation") or event.tool_name) if event.tool_name == "kitt_runtime" else event.tool_name),
+                        "kind": "other", "status": "in_progress",
                     })
                 elif isinstance(event, ToolCompleted):
                     await self._notification(session_id, {
@@ -166,8 +170,21 @@ class ACPServer:
                                         "sessionUpdate": "agent_message_chunk",
                                         "content": {"type": "text", "text": suffix},
                                     })
+                        elif isinstance(resumed, ToolCompleted):
+                            receipt = resumed.metadata.get("workspace_write")
+                            await self._notification(session_id, {
+                                "sessionUpdate": "tool_call_update",
+                                "toolCallId": resumed.call_id or resumed.tool_name,
+                                "status": "completed" if resumed.success else "failed",
+                                **({"rawOutput": {"workspace_write": receipt}} if receipt else {}),
+                            })
                         elif isinstance(resumed, (TurnBlocked, TurnFailed)):
                             stopped = "refusal"
+                            await self._notification(session_id, {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "Operação não concluída: " +
+                                    (resumed.reason if isinstance(resumed, TurnBlocked) else resumed.error)},
+                            })
                         elif isinstance(resumed, TurnCancelled):
                             stopped = "cancelled"
                     break
@@ -176,6 +193,11 @@ class ACPServer:
                     break
                 elif isinstance(event, (TurnBlocked, TurnFailed)):
                     stopped = "refusal"
+                    await self._notification(session_id, {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Operação não concluída: " +
+                            (event.reason if isinstance(event, TurnBlocked) else event.error)},
+                    })
                     break
             await self._send({"jsonrpc": "2.0", "id": request_id,
                               "result": {"stopReason": stopped}})

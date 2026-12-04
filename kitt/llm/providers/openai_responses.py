@@ -43,7 +43,7 @@ def _responses_input(messages, tools, plan):
     pending = None
     for message in normalized:
         role = message.get("role", "user")
-        if pending is not None and role != "tool":
+        if pending is not None and (role != "tool" or message.get("tool_call_id") != pending):
             # A truncated/compacted history cannot contain an orphan call.
             result.pop()
             pending = None
@@ -148,6 +148,7 @@ class OpenAIResponsesAdapter:
         stream_complete = False
         output_limited = False
         text_parts = []
+        text_size = 0
         calls = []
         started_call = False
         completed_output = None
@@ -222,9 +223,10 @@ class OpenAIResponsesAdapter:
                     if isinstance(delta, str) and delta:
                         # Buffer tool-capable rounds: never leak an apparent
                         # action or dispatch before the terminal event.
-                        if tools:
+                        if tools or self.chatgpt_plan:
                             text_parts.append(delta)
-                            if sum(map(len, text_parts)) > 1024 * 1024:
+                            text_size += len(delta)
+                            if text_size > 1024 * 1024:
                                 raise ProviderProtocolError("Responses text exceeds limit")
                         else:
                             yield delta
@@ -250,7 +252,7 @@ class OpenAIResponsesAdapter:
                 if not tools or len(calls) != 1:
                     raise _invalid_call("Missing or multiple completed function calls.")
                 yield _native_call(calls[0], names)
-            elif tools:
+            elif tools or self.chatgpt_plan:
                 text = "".join(text_parts)
                 # Reject malformed protocol-like text; never parse it into actions.
                 if re.search(r"(?i)(?:\\bto\\s*=\\s*kitt_runtime\\b|</?kitt-tool\\b|</?kitt-python-compute\\b)", text):

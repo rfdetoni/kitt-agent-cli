@@ -262,6 +262,14 @@ class PolicyEngine:
         executable_identity: str | None = None,
     ) -> Permission:
         args = args or {}
+        if getattr(self, "workspace_file_tools_only", False):
+            from kitt.security.workspace_file_surface import validate_tool
+            try:
+                validate_tool(self.root_path, tool_name, args)
+            except (ValueError, OSError, TypeError):
+                return "DENY"
+            if tool_name == "write_file":
+                return "ASK"
         if getattr(self.autonomy, "level", "supervised") == "read_only":
             if tool_name in {"apply_patch", "write_file", "create_directory", "run_command", "child_spawn", "child"}:
                 return "DENY"

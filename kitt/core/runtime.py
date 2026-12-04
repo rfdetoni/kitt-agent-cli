@@ -232,6 +232,8 @@ class KittRuntime:
             approval_manager=approval,
         )
 
+        policy.workspace_file_tools_only = config.workspace_file_tools_only
+
         repository_index = RepositoryIndex(
             canonical_root,
             in_memory=in_memory,

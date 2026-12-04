@@ -706,6 +706,9 @@ class TurnProcessor(
             planned_tools or enabled_tools,
             edit_strategy=edit_strategy,
         )
+        from kitt.security.workspace_file_surface import enabled, OPERATIONS
+        if enabled(self.config):
+            operations = tuple(op for op in operations if op in OPERATIONS)
         runtime_definition = dict(definitions[0])
         runtime_args = dict(runtime_definition.get("args") or {})
         runtime_args["operation"] = {
@@ -713,6 +716,11 @@ class TurnProcessor(
             "enum": list(operations),
         }
         runtime_definition["args"] = runtime_args
+        if enabled(self.config):
+            runtime_definition["description"] = (
+                "Read and list workspace files, or write complete UTF-8 file content "
+                "with user approval. No commands, deletion, hidden paths or external files."
+            )
         return [runtime_definition]
 
     def _tool_instructions(
@@ -721,6 +729,16 @@ class TurnProcessor(
     ) -> str:
         if not enabled_tools:
             return "No host tools are enabled. Answer directly."
+        from kitt.security.workspace_file_surface import enabled
+        if enabled(self.config):
+            return (
+                "Use only declared host tools with workspace-relative paths. "
+                "Call the tools structurally, never print tool syntax or pretend to execute. "
+                "Use repo.list once to inspect, repo.read for a file, and repo.write_file "
+                "with path and complete content to request an approved write. "
+                "Wait for the host result. Report only verified effects. "
+                "Commands and other operations are unavailable in this profile."
+            )
 
         if agent_envelope and "kitt_runtime" in enabled_tools and len(enabled_tools) == 1:
             # The gateway already receives the exact tool schema separately.
@@ -1629,6 +1647,23 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             return
 
         if res is not None and res.success:
+            from kitt.security.workspace_file_surface import enabled, verify_write
+            if enabled(self.config) and pa.tool_name == "write_file":
+                from kitt.core.turn_events import ToolCompleted
+                try:
+                    receipt = verify_write(self.root_path, pa.normalized_args)
+                except (ValueError, OSError) as exc:
+                    self.pending_actions.pop(turn_id, None)
+                    yield TurnFailed(error=f"Write verification failed: {exc}")
+                    return
+                self.pending_actions.pop(turn_id, None)
+                yield ToolCompleted(tool_name="write_file", success=True,
+                    output="Verified workspace write", call_id=pa.approval_request_id,
+                    metadata={"workspace_write": receipt})
+                yield TurnCompleted(
+                    response=f"Arquivo gravado e verificado: {receipt['path']} ({receipt['bytes']} bytes).",
+                    edit_result=None)
+                return
             if pa.tool_name == "apply_patch":
                 if edit_result:
                     yield EditApplied(

@@ -152,6 +152,7 @@ class TurnToolLoopMixin:
         malformed_calls = 0
         policy_denials = 0
         denied_calls: set[str] = set()
+        mobile_read_repetitions: dict[str, int] = {}
         blocked_environment_calls: dict[str, str] = {}
         model_rounds = 0
         discovery_streak = 0
@@ -534,6 +535,16 @@ class TurnToolLoopMixin:
             # Once the host denies an exact action, never ask the host to run
             # that same action again in this turn.
             denied_identity = _canonical_tool_args({"name": tool_name, "arguments": tool_args})
+            if getattr(self.config, "workspace_file_tools_only", False):
+                operation = _runtime_operation_name(tool_name, tool_args)
+                if operation in {"repo.list", "repo.read", "list_files", "read_file"}:
+                    repeats = mobile_read_repetitions.get(denied_identity, 0) + 1
+                    mobile_read_repetitions[denied_identity] = repeats
+                    if repeats > 2:
+                        yield TurnBlocked(reason="Repeated identical workspace read without progress."), None, None
+                        return
+                else:
+                    mobile_read_repetitions.clear()
             if denied_identity in denied_calls:
                 yield TurnBlocked(reason="Host policy already denied this exact tool action."), None, None
                 return

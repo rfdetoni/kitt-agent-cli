@@ -524,6 +524,12 @@ class SafeRuntime:
         start = time.perf_counter()
         args = arguments or {}
         op = operation.strip() if operation else ""
+        from kitt.security.workspace_file_surface import enabled, validate_operation
+        if enabled(getattr(self.registry, "runtime_config", None)):
+            try:
+                validate_operation(self.root, op, args)
+            except (ValueError, OSError, TypeError) as exc:
+                return self._result(start, SafeRuntimeResult(False, op, error=str(exc)))
         spec = self.operation_registry.get(op)
         if spec is None:
             return self._result(
