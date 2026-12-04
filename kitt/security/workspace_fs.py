@@ -6,6 +6,7 @@ import hashlib
 import os
 import secrets
 import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -620,13 +621,24 @@ class WorkspaceFileSystem:
                         os.close(verify_fd)
 
             if expected_exists is False:
-                os.link(
-                    temp_name,
-                    name,
-                    src_dir_fd=parent_fd,
-                    dst_dir_fd=parent_fd,
-                    follow_symlinks=False,
-                )
+                try:
+                    os.link(
+                        temp_name,
+                        name,
+                        src_dir_fd=parent_fd,
+                        dst_dir_fd=parent_fd,
+                        follow_symlinks=False,
+                    )
+                except OSError as exc:
+                    if not (sys.platform == "android" or hasattr(sys, "getandroidapilevel")) or exc.errno not in {
+                        errno.EACCES, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS,
+                    }:
+                        raise
+                    # Android SELinux/filesystems can deny hard links. Preserve
+                    # the no-clobber precondition with O_EXCL, not os.replace.
+                    # This fallback is not crash-atomic; readers can observe a
+                    # partial new file until fsync. Remove our inode on failure.
+                    self._create_exclusive_posix(parent_fd, name, payload)
                 os.unlink(temp_name, dir_fd=parent_fd)
             else:
                 os.replace(temp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
@@ -642,6 +654,30 @@ class WorkspaceFileSystem:
             except OSError:
                 pass
             os.close(parent_fd)
+
+    @staticmethod
+    def _create_exclusive_posix(parent_fd: int, name: str, payload: bytes) -> None:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | int(getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(name, flags, 0o600, dir_fd=parent_fd)
+        opened = os.fstat(fd)
+        try:
+            offset = 0
+            while offset < len(payload):
+                written = os.write(fd, payload[offset:])
+                if written <= 0:
+                    raise OSError("Short exclusive workspace write")
+                offset += written
+            os.fsync(fd)
+        except BaseException:
+            try:
+                current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                if (current.st_dev, current.st_ino) == (opened.st_dev, opened.st_ino):
+                    os.unlink(name, dir_fd=parent_fd)
+            except OSError:
+                pass
+            raise
+        finally:
+            os.close(fd)
 
     def unlink(
         self,

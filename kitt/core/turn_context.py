@@ -565,6 +565,16 @@ class TurnContextMixin:
             self.skill_loader.load(s, max_chars=self.config.max_skill_body_chars)
             for s in selected_skills
         ) if selected_skills else "No specific skills loaded."
+        if getattr(self.config, "workspace_file_tools_only", False):
+            from kitt.skills.skill_manager import sanitize_prompt_text
+            match = re.match(r"^/skill:([A-Za-z0-9_.-]{1,100})(?:\\s|$)", cmd.prompt)
+            if match:
+                skill = next((s for s in self.skill_manager.list_skills()
+                              if s.trusted and s.name == match.group(1)), None)
+                if skill is not None:
+                    # Explicit opt-in to trusted descriptive instructions only.
+                    skills_str = sanitize_prompt_text(skill.skill_md_content)[:self.config.max_skill_body_chars]
+
 
         return context_map_str, explicit_str, agents_str, skills_str, context_blocks, explicit_items, build_stats, needs_project_context
 
