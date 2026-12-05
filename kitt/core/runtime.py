@@ -232,6 +232,8 @@ class KittRuntime:
             approval_manager=approval,
         )
 
+        policy.workspace_file_tools_only = config.workspace_file_tools_only
+
         repository_index = RepositoryIndex(
             canonical_root,
             in_memory=in_memory,
@@ -276,7 +278,7 @@ class KittRuntime:
         compaction = CompactionService(
             database,
             session_tree,
-            summarizer=_build_compaction_summarizer(task_router),
+            summarizer=None if (config.economy_mode or config.workspace_file_tools_only) else _build_compaction_summarizer(task_router),
             keep_recent=config.compaction_keep_recent,
             artifact_store=artifacts,
             workspace_id=identity.id,
@@ -381,7 +383,7 @@ class KittRuntime:
             working_set=working_set,
             event_callback=lambda name, payload: events.publish(name, payload),
             config=config,
-            enable_context_summary=True,
+            enable_context_summary=not (config.economy_mode or config.workspace_file_tools_only),
         )
         processor.repository_index = repository_index
         processor.artifact_store = artifacts
@@ -513,6 +515,8 @@ class KittRuntime:
             workspace_root=canonical_root,
             event_bus=events,
             tool_registry=registry,
+            mcp_eager_connect=config.mcp_eager_connect and not config.workspace_file_tools_only,
+            mcp_startup_servers=config.mcp_startup_servers,
         )
 
         from kitt.agents.registry import AgentRegistry

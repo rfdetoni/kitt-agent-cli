@@ -17,6 +17,8 @@ from kitt.runtime.output_retention import retain_tool_output
 from kitt.core.turn_events import (
     ThinkingCompleted,
     ThinkingStarted,
+    ApprovalRequired,
+    TurnCancelled,
     ToolCallProposed,
     ToolCompleted,
     ToolStarted,
@@ -126,7 +128,8 @@ class TurnToolLoopMixin:
             raise AttachmentError(
                 "File attachments currently require a kitt-reverse-proxy execution profile"
             )
-        execution_messages = list(request.messages)
+        execution_messages = [dict(message) for message in request.messages]
+        mobile_host_results: list[dict[str, str]] = []
         snapshots = getattr(self, "_execution_message_snapshots", None)
         if snapshots is None:
             snapshots = {}
@@ -152,6 +155,9 @@ class TurnToolLoopMixin:
         malformed_calls = 0
         policy_denials = 0
         denied_calls: set[str] = set()
+        mobile_read_repetitions: dict[str, int] = {}
+        from kitt.context.tool_receipts import ReadResultDeduplicator
+        read_deduplicator = ReadResultDeduplicator()
         blocked_environment_calls: dict[str, str] = {}
         model_rounds = 0
         discovery_streak = 0
@@ -177,6 +183,11 @@ class TurnToolLoopMixin:
                     request.system_prompt,
                     exe_profile,
                 )
+                if (getattr(self.config, "workspace_file_tools_only", False)
+                        and not self._mobile_context_fits(
+                            execution_messages, request.system_prompt, exe_profile)):
+                    yield TurnBlocked(reason="Context budget exhausted; start a new turn with a narrower task. No oversized model request was sent."), None, None
+                    return
                 plans = getattr(self, "task_plans", None)
                 context_envelope = (
                     _task_plan_context(
@@ -409,7 +420,7 @@ class TurnToolLoopMixin:
                         {"role": "user", "content": f"The host tool call is invalid ({exc}). Return one valid complete tool envelope, or answer directly."},
                     ])
                     continue
-                if general_call is None and effective_agent_route != "agent-loop":
+                if general_call is None and effective_agent_route != "agent-loop" and not getattr(self.config, "workspace_file_tools_only", False):
                     # Fallback 1: check if user asked to edit a specific file and model returned a markdown code block
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
                     if not candidate_files:
@@ -432,7 +443,7 @@ class TurnToolLoopMixin:
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
                     if not candidate_files:
                         candidate_files = re.findall(r'\b([a-zA-Z0-9_\-./\\]+\.(?:html|htm|py|js|ts|jsx|tsx|css|json|md|txt|sh|bash|toml|yaml|yml|rs|go|sql))\b', cmd.prompt)
-                    if effective_agent_route != "agent-loop" and tool_calls == 0 and malformed_calls == 0 and candidate_files and cmd.mode == "code" and ("write_file" in request.enabled_tools or "apply_patch" in request.enabled_tools):
+                    if not getattr(self.config, "workspace_file_tools_only", False) and effective_agent_route != "agent-loop" and tool_calls == 0 and malformed_calls == 0 and candidate_files and cmd.mode == "code" and ("write_file" in request.enabled_tools or "apply_patch" in request.enabled_tools):
                         malformed_calls += 1
                         execution_messages.extend([
                             {"role": "assistant", "content": full_response},
@@ -534,6 +545,16 @@ class TurnToolLoopMixin:
             # Once the host denies an exact action, never ask the host to run
             # that same action again in this turn.
             denied_identity = _canonical_tool_args({"name": tool_name, "arguments": tool_args})
+            if getattr(self.config, "workspace_file_tools_only", False):
+                operation = _runtime_operation_name(tool_name, tool_args)
+                if operation in {"repo.list", "repo.read", "list_files", "read_file"}:
+                    repeats = mobile_read_repetitions.get(denied_identity, 0) + 1
+                    mobile_read_repetitions[denied_identity] = repeats
+                    if repeats > 2:
+                        yield TurnBlocked(reason="Repeated identical workspace read without progress."), None, None
+                        return
+                else:
+                    mobile_read_repetitions.clear()
             if denied_identity in denied_calls:
                 yield TurnBlocked(reason="Host policy already denied this exact tool action."), None, None
                 return
@@ -552,12 +573,17 @@ class TurnToolLoopMixin:
                     args=display_args,
                 ), None, None
 
-            compacted_receipts = self._compact_consumed_tool_results(
-                execution_messages,
-                exe_profile,
-                conversation_id=cmd.conversation_id,
-                turn_id=cmd.turn_id,
-            )
+            compacted_receipts = 0
+            if (not getattr(self.config, "workspace_file_tools_only", False)
+                    or self._mobile_context_pressure(
+                        execution_messages, request.system_prompt, exe_profile)):
+                compacted_receipts = self._compact_consumed_tool_results(
+                    mobile_host_results if getattr(self.config, "workspace_file_tools_only", False)
+                    else execution_messages,
+                    exe_profile,
+                    conversation_id=cmd.conversation_id,
+                    turn_id=cmd.turn_id,
+                )
             if compacted_receipts:
                 trace_event(
                     logger,
@@ -753,6 +779,44 @@ class TurnToolLoopMixin:
                 detail={"tool": tool_name, "requires_approval": bool(tool_result.requires_approval)},
             )
             tool_duration_ms = (time.perf_counter() - tool_started_at) * 1000
+            inline_approval = getattr(cmd, "_inline_approval", None)
+            if (tool_result.requires_approval and inline_approval is not None
+                    and getattr(self.config, "workspace_file_tools_only", False)):
+                from kitt.core.tool_approval import require_tool_approval
+
+                approval_event = require_tool_approval(
+                    self, cmd, workspace_id, tool_name, tool_args,
+                    tool_result, security_context,
+                )
+                if not isinstance(approval_event, ApprovalRequired):
+                    if approval_event is not None:
+                        yield approval_event, None, None
+                    return
+                if approval_event.tool_name != "write_file":
+                    for _ in self.cancel_turn(cmd.turn_id, "Unsupported inline approval",
+                                              conversation_id=cmd.conversation_id):
+                        pass
+                    yield TurnCancelled(reason="Unsupported inline approval"), None, None
+                    return
+                yield approval_event, None, None
+                grant = inline_approval()
+                if grant is None or self._cancel_requested(cmd.turn_id):
+                    for event in self.cancel_turn(cmd.turn_id, "Approval denied or cancelled",
+                                                  conversation_id=cmd.conversation_id):
+                        yield event, None, None
+                    return
+                resume = self._resume_inline_approval(cmd, grant)
+                while True:
+                    try:
+                        event = next(resume)
+                    except StopIteration as completed:
+                        approved_result = completed.value
+                        break
+                    yield event, None, None
+                if approved_result is None:
+                    # A failed/consumed authorization cannot fall back to a new execution.
+                    return
+                tool_result = approved_result
             if (
                 ledger is not None
                 and not replayed_execution
@@ -778,6 +842,9 @@ class TurnToolLoopMixin:
                     "attempt_id": attempt_id,
                     "execution_event_id": receipt.id,
                 }
+            if inline_approval is not None and self._cancel_requested(cmd.turn_id):
+                yield TurnCancelled(reason="Cancelled after host execution"), None, None
+                return
             plans = getattr(self, "task_plans", None)
             if plans is not None and effective_agent_route in {"agent-loop", "code-generation", "code-edit", "validate-diff"}:
                 from kitt.core.agent_runtime import _is_mutating
@@ -1056,6 +1123,7 @@ class TurnToolLoopMixin:
                     "execution, or repeat this action unchanged. Use other authorized "
                     "operations when possible; otherwise report the verification blocker."
                 )
+            complete_read_output = output_str
             output_str = self._fit_tool_output(
                 request.system_prompt,
                 execution_messages,
@@ -1065,7 +1133,18 @@ class TurnToolLoopMixin:
                 wrapper_suffix=tool_suffix,
             )
 
-            execution_messages.append({"role": "user", "content": tool_prefix + output_str + tool_suffix})
+            host_message = {"role": "user", "content": tool_prefix + output_str + tool_suffix}
+            execution_messages.append(host_message)
+            if getattr(self.config, "workspace_file_tools_only", False):
+                mobile_host_results.append(host_message)
+            if (getattr(self.config, "workspace_file_tools_only", False)
+                    and _reverse_proxy_identity(exe_profile) is None
+                    and tool_result.success and not tool_result.truncated
+                    and operation in {"repo.read", "repo.list", "read_file", "list_files"}
+                    and output_str == complete_read_output == str(tool_result.output or "")):
+                if read_deduplicator.record(execution_messages, denied_identity, output_str):
+                    trace_event(logger, "tool_loop.duplicate_read_compacted",
+                                turn_id=cmd.turn_id, call=tool_calls)
             snapshots[cmd.turn_id] = list(execution_messages)
             trace_event(
                 logger,

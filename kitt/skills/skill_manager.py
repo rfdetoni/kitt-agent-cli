@@ -6,6 +6,8 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -94,6 +96,9 @@ class SkillManager:
     def __init__(self, root_dir: str = ".", persistence_enabled: bool = True):
         self.root_dir = Path(root_dir).resolve()
         self.persistence_enabled = persistence_enabled
+        self._managed_skill_cache = OrderedDict()
+        self._managed_skill_cache_lock = threading.Lock()
+        self._managed_skill_cache_bytes = 0
         self.workspace_skills_dir = self.root_dir / ".kitt" / "skills"  # read-only/untrusted
         state = workspace_state_dir(self.root_dir, "skills")
         self.project_skills_dir = state / "installed"  # user-managed project scope
@@ -231,6 +236,41 @@ class SkillManager:
                 meta[key.strip().lower()] = value.strip().strip("\"'")
         return meta
 
+    @staticmethod
+    def _skill_fingerprint(path):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_SKILL_MD:
+            raise ValueError("Invalid skill file")
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def _skill_text(self, path, source):
+        if source == "workspace":
+            # Never cache workspace trust decisions or trust-sensitive bodies.
+            body = self._regular_bounded_text(path, _MAX_SKILL_MD)
+            return body, self._parse_yaml_frontmatter(body)
+        with self._managed_skill_cache_lock:
+            return self._managed_skill_text(path)
+
+    def _managed_skill_text(self, path):
+        fingerprint = self._skill_fingerprint(path)
+        cached = self._managed_skill_cache.pop(path, None)
+        if cached is not None:
+            self._managed_skill_cache_bytes -= cached[3]
+            if cached[0] == fingerprint:
+                self._managed_skill_cache[path] = cached
+                self._managed_skill_cache_bytes += cached[3]
+                return cached[1], cached[2]
+        body = self._regular_bounded_text(path, _MAX_SKILL_MD)
+        front = self._parse_yaml_frontmatter(body)
+        size = len(body.encode("utf-8"))
+        if self._skill_fingerprint(path) == fingerprint and size <= 262144:
+            while self._managed_skill_cache and (len(self._managed_skill_cache) >= 32 or self._managed_skill_cache_bytes + size > 1048576):
+                _, removed = self._managed_skill_cache.popitem(last=False)
+                self._managed_skill_cache_bytes -= removed[3]
+            self._managed_skill_cache[path] = (fingerprint, body, front, size)
+            self._managed_skill_cache_bytes += size
+        return body, front
+
     def _load_skill_from_dir(self, skill_dir: Path, source: str) -> Optional[SkillMetadata]:
         if skill_dir.is_symlink() or not skill_dir.is_dir():
             return None
@@ -238,8 +278,7 @@ class SkillManager:
         if not skill_md.exists():
             return None
         try:
-            content = self._regular_bounded_text(skill_md, _MAX_SKILL_MD)
-            front = self._parse_yaml_frontmatter(content)
+            content, front = self._skill_text(skill_md, source)
             name = self._validate_name(front.get("name", skill_dir.name))
             trusted = source != "workspace" or self.is_workspace_skill_trusted(skill_dir.name)
             return SkillMetadata(

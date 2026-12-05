@@ -524,6 +524,12 @@ class SafeRuntime:
         start = time.perf_counter()
         args = arguments or {}
         op = operation.strip() if operation else ""
+        from kitt.security.workspace_file_surface import enabled, validate_operation
+        if enabled(getattr(self.registry, "runtime_config", None)):
+            try:
+                validate_operation(self.root, op, args)
+            except (ValueError, OSError, TypeError) as exc:
+                return self._result(start, SafeRuntimeResult(False, op, error=str(exc)))
         spec = self.operation_registry.get(op)
         if spec is None:
             return self._result(
@@ -3335,11 +3341,14 @@ class SafeRuntime:
     def _op_mcp_call(
         self, args, turn_id, security_context, automatic_budget_reserved: bool = False
     ):
-        tool_name = str(args.get("tool_name", ""))
-        if not tool_name:
-            return SafeRuntimeResult(False, "mcp.call", error="MCP tool_name required")
+        tool_name = args.get("tool_name")
+        if not isinstance(tool_name, str) or not tool_name.startswith("mcp."):
+            return SafeRuntimeResult(False, "mcp.call", error="Registered MCP tool_name required")
         if not self.registry:
             return SafeRuntimeResult(False, "mcp.call", error="Tool registry not attached")
+        metadata = getattr(self.registry, "_custom_tools", {}).get(tool_name)
+        if not isinstance(metadata, dict) or not str(metadata.get("owner") or "").startswith("mcp:"):
+            return SafeRuntimeResult(False, "mcp.call", error="MCP tool not registered")
         result = self.registry.execute_tool(
             tool_name,
             args.get("arguments", {}),

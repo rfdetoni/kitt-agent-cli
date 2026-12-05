@@ -553,6 +553,13 @@ class MCPManager:
                 client is not None
                 and client.state == MCPServerState.CONNECTED
             ):
+                with self._lock:
+                    current_catalog = server_id in self._server_tools
+                if current_catalog:
+                    return client
+                # Catalog was invalidated. Reuse the live transport, not a
+                # second handshake. Trust is checked above on every connect.
+                await self._refresh_tools(server_id, client)
                 return client
 
             if client is not None:
@@ -572,15 +579,9 @@ class MCPManager:
                 self._clients[server_id] = client
 
             try:
+                client._on_tools_changed = lambda: self._invalidate_tools(server_id, client)
                 await client.connect()
-                capabilities = getattr(
-                    client, "_server_capabilities", {}
-                )
-                tools = (
-                    await client.list_tools()
-                    if "tools" in capabilities
-                    else []
-                )
+                await self._refresh_tools(server_id, client)
             except Exception:
                 with self._lock:
                     self._clients.pop(server_id, None)
@@ -591,32 +592,37 @@ class MCPManager:
                     pass
                 raise
 
-            with self._lock:
-                self._server_tools[server_id] = tools
+            return client
 
-            if (
-                self.tool_registry
-                and hasattr(
-                    self.tool_registry, "unregister_by_owner"
-                )
-            ):
-                self.tool_registry.unregister_by_owner(
-                    f"mcp:{server_id}"
-                )
-            if (
-                self.tool_registry
-                and hasattr(self.tool_registry, "register")
-            ):
+    def _invalidate_tools(self, server_id, client):
+        with self._lock:
+            if self._clients.get(server_id) is not client:
+                return
+            self._server_tools.pop(server_id, None)
+        if self.tool_registry and hasattr(self.tool_registry, "unregister_by_owner"):
+            self.tool_registry.unregister_by_owner(f"mcp:{server_id}")
+
+    async def _refresh_tools(self, server_id, client):
+        generation = client._catalog_generation
+        capabilities = getattr(client, "_server_capabilities", {})
+        tools = await client.list_tools() if "tools" in capabilities else []
+        if generation != client._catalog_generation or client.state != MCPServerState.CONNECTED:
+            raise MCPError("MCP catalog changed during discovery; reconnect to refresh")
+        self.trust_store.assert_trusted(client.config)
+        self._invalidate_tools(server_id, client)
+        try:
+            if self.tool_registry and hasattr(self.tool_registry, "register"):
                 for tool in tools:
                     adapter = MCPToolAdapter(tool, client)
                     self.tool_registry.register(
-                        tool.full_name,
-                        adapter.execute,
-                        description=adapter.description,
-                        schema=adapter.schema,
-                        owner_plugin_id=f"mcp:{server_id}",
+                        tool.full_name, adapter.execute, description=adapter.description,
+                        schema=adapter.schema, owner_plugin_id=f"mcp:{server_id}",
                     )
-            return client
+            with self._lock:
+                self._server_tools[server_id] = tools
+        except Exception:
+            self._invalidate_tools(server_id, client)
+            raise
 
     async def disconnect(self, server_id: str) -> None:
         server_id = self._server_id(server_id)
@@ -702,10 +708,16 @@ class MCPManager:
                 result.extend(tools)
             return result
 
-    async def connect_all_enabled(self) -> None:
+    async def connect_all_enabled(self, server_ids: Optional[tuple[str, ...]] = None) -> None:
+        if server_ids is not None and (not isinstance(server_ids, (tuple, list))
+                                       or any(not isinstance(value, str) for value in server_ids)):
+            raise MCPError("Invalid MCP startup server selection")
+        selected = None if server_ids is None else {self._server_id(value) for value in server_ids}
         with self._lock:
             configs = list(self._configs.values())
         for config in configs:
+            if selected is not None and config.server_id not in selected:
+                continue
             if not config.enabled:
                 continue
             if not self.trust_store.is_trusted(config):

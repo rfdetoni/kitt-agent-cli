@@ -900,6 +900,10 @@ class RepositoryIndex:
         terms = cls._query_terms(query)
         return " OR ".join(f'"{term.replace(chr(34), chr(34) + chr(34))}"' for term in terms)
 
+    def query_graph(self, args: dict, *, visible_only: bool = True) -> dict:
+        from kitt.index.knowledge_graph import query_graph
+        return query_graph(self, args, visible_only=visible_only)
+
     def search_text(self, query: str, limit: int = 20) -> List[Dict[str, Any]]:
         """Search code chunks using FTS5 or fallback lexical query."""
         with self._lock:
