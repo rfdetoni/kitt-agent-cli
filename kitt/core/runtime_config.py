@@ -113,6 +113,7 @@ class RuntimeConfig:
     tool_runtime_mode: str = "auto"
     safe_runtime_enabled: bool = True
     workspace_file_tools_only: bool = False
+    mobile_plugin_ids: tuple[str, ...] = ()
     # Direct runtime construction retains the legacy assisted mode; CLI defaults via from_env.
     economy_mode: bool = False
     # Preserve existing desktop integrations until an operator opts out.

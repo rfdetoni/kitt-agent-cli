@@ -518,6 +518,7 @@ class KittRuntime:
             mcp_eager_connect=config.mcp_eager_connect and not config.workspace_file_tools_only,
             mcp_startup_servers=config.mcp_startup_servers,
             mcp_on_demand_servers=() if config.workspace_file_tools_only else config.mcp_on_demand_servers,
+            builtin_readonly_plugins=config.mobile_plugin_ids if config.workspace_file_tools_only else None,
         )
 
         from kitt.agents.registry import AgentRegistry

@@ -36,6 +36,7 @@ class ExtensionManager:
         mcp_eager_connect: bool = True,
         mcp_startup_servers: tuple[str, ...] | None = None,
         mcp_on_demand_servers: tuple[str, ...] = (),
+        builtin_readonly_plugins: tuple[str, ...] | None = None,
     ):
         self.workspace_root = Path(workspace_root).resolve()
         self.mcp_eager_connect = mcp_eager_connect
@@ -71,6 +72,7 @@ class ExtensionManager:
         self.plugins = PluginRegistry(
             loader=self.loader,
             state_store=self.plugin_state,
+            builtin_readonly_plugins=builtin_readonly_plugins,
         )
         self._started = False
         self.state = self.STATE_STOPPED
