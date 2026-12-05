@@ -7,7 +7,7 @@ File-level name-resolution edges are inferred, not proven call targets.
 from collections import deque
 from pathlib import PurePosixPath
 
-ACTIONS = ("stats", "query", "neighbors", "affected", "path", "hubs", "communities")
+ACTIONS = ("stats", "query", "neighbors", "affected", "path", "hubs", "communities", "symbol")
 MAX_FILES = 2000
 MAX_EDGES = 10000
 MAX_SYMBOLS = 10000
@@ -25,7 +25,7 @@ def validate_args(args):
     for key in ("limit", "hops"):
         if key in args and (type(args[key]) is not int or not 1 <= args[key] <= (40 if key == "limit" else 8)):
             raise ValueError("Invalid graph traversal bounds")
-    if action in ("query", "neighbors", "affected") and not args.get("query", "").strip():
+    if action in ("query", "neighbors", "affected", "symbol") and not args.get("query", "").strip():
         raise ValueError("Graph query is required")
     if action == "path" and (not args.get("source", "").strip() or not args.get("target", "").strip()):
         raise ValueError("Graph path requires source and target")
@@ -38,8 +38,63 @@ def visible_path(path):
         part != ".." and not part.startswith(".") for part in p.parts)
 
 
+def query_symbol(index, args, *, visible_only=True):
+    """Exact symbol lookup and lexical references without a whole-graph snapshot."""
+    query = args["query"].strip()
+    limit = args.get("limit", 20)
+    source = args.get("source", "").strip()
+    # Filter hidden paths in SQL before applying the result limit, then validate
+    # the returned paths as defense in depth.
+    visible = " AND f.path NOT LIKE '.%' AND f.path NOT LIKE '%/.%' AND f.path NOT LIKE '/%'" if visible_only else ""
+    with index._lock:
+        db = index._conn
+        meta = index.ready_stats()
+        params = [query, query]
+        path_filter = ""
+        if source:
+            path_filter = " AND f.path=?"
+            params.append(source)
+        definitions = db.execute(
+            "SELECT f.file_id,f.path,s.name,s.qualified_name,s.kind,s.start_line,s.end_line "
+            "FROM symbols s JOIN files f ON f.file_id=s.file_id "
+            "WHERE (s.name=? OR s.qualified_name=?)" + path_filter + visible +
+            " ORDER BY f.path,s.start_line,s.qualified_name LIMIT ?", (*params, limit + 1),
+        ).fetchall()
+        candidates = [dict(row) for row in definitions[:limit]
+                      if not visible_only or visible_path(row["path"])]
+        result = {"action": "symbol", "query": query, "index_generation": meta["generation"],
+                  "index_state": meta["state"], "partial": meta["state"] != "READY" or len(definitions) > limit,
+                  "definitions": [{k: v for k, v in row.items() if k != "file_id"} for row in candidates],
+                  "confidence_note": "References are lexical name matches, not proven call targets."}
+        if len(definitions) != 1 or len(candidates) != 1:
+            result["status"] = "missing_or_ambiguous"
+            return result
+        selected = candidates[0]
+        qualified = selected["qualified_name"] or selected["name"]
+        incoming = db.execute(
+            "SELECT f.path,r.target_name,r.kind,r.line FROM refs r JOIN files f ON f.file_id=r.file_id "
+            "WHERE (r.target_name=? OR r.target_name=?)" + visible +
+            " ORDER BY f.path,r.line,r.kind LIMIT ?", (qualified, selected["name"], limit + 1),
+        ).fetchall()
+        outgoing = db.execute(
+            "SELECT f.path,r.target_name,r.kind,r.line FROM refs r JOIN files f ON f.file_id=r.file_id "
+            "WHERE r.file_id=? AND r.line BETWEEN ? AND ?" + visible +
+            " ORDER BY r.line,r.target_name,r.kind LIMIT ?",
+            (selected["file_id"], selected["start_line"], selected["end_line"], limit + 1),
+        ).fetchall()
+        def references(rows):
+            return [{**dict(row), "confidence": "INFERRED"} for row in rows[:limit]
+                    if not visible_only or visible_path(row["path"])]
+        result.update(status="found", incoming_references=references(incoming),
+                      references_in_symbol_range=references(outgoing),
+                      partial=result["partial"] or len(incoming) > limit or len(outgoing) > limit)
+        return result
+
+
 def query_graph(index, args, *, visible_only=True):
     action = validate_args(args)
+    if action == "symbol":
+        return query_symbol(index, args, visible_only=visible_only)
     limit = args.get("limit", 20)
     hops = args.get("hops", 2)
     # Read one coherent snapshot under the index's existing lock.
