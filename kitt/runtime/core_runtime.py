@@ -3261,7 +3261,7 @@ class SafeRuntime:
         return delegated
 
     def _op_mcp_discover(self, args, security_context):
-        """List already-registered MCP tools without connecting or granting access."""
+        """List registered tools; explicitly selected servers may connect on demand."""
         if not isinstance(args, dict) or set(args) - {"query", "limit", "server_id"}:
             return SafeRuntimeResult(False, "mcp.discover", error="Unexpected MCP discovery arguments")
         query = args.get("query", "")
@@ -3275,15 +3275,29 @@ class SafeRuntime:
             return SafeRuntimeResult(False, "mcp.discover", error="Invalid discovery query, server_id, or limit (1..20)")
         if not self.registry:
             return SafeRuntimeResult(False, "mcp.discover", error="Tool registry not attached")
-        # Registered tools have passed the MCP manager's trust/allow/deny policy.
-        # Never start a server merely because the model requested discovery.
-        registered = getattr(self.registry, "_custom_tools", {})
+        # Only a named server and prior operator selection can trigger a connection.
         scoped = bool(getattr(security_context, "is_path_scoped", False))
+        manager = getattr(self.registry, "mcp_manager", None)
+        config = getattr(self.registry, "runtime_config", None)
+        if (server_id.strip() and manager is not None
+                and not getattr(config, "workspace_file_tools_only", False)
+                and security_context is not None and not scoped
+                and security_context.principal_type == "USER"
+                and CAP_MCP_CALL in security_context.capabilities
+                and manager.on_demand_selected(server_id)):
+            from kitt.extensions.errors import MCPError
+            try:
+                manager.run_selected_sync(server_id)
+            except MCPError as exc:
+                return SafeRuntimeResult(False, "mcp.discover", error=str(exc))
+        registered = getattr(self.registry, "_custom_tools", {}).copy()
         prefix = f"mcp.{server_id.strip().lower()}." if server_id.strip() else "mcp."
         needle = query.strip().casefold()
         found = []
         for name, metadata in sorted(registered.items()):
-            if not name.startswith(prefix) or not isinstance(metadata, dict):
+            if (not isinstance(name, str) or not name.startswith(prefix)
+                    or not isinstance(metadata, dict)
+                    or not str(metadata.get("owner") or "").startswith("mcp:")):
                 continue
             if scoped and not bool(metadata.get("scope_aware")):
                 continue

@@ -118,6 +118,7 @@ class RuntimeConfig:
     # Preserve existing desktop integrations until an operator opts out.
     mcp_eager_connect: bool = True
     mcp_startup_servers: tuple[str, ...] | None = None
+    mcp_on_demand_servers: tuple[str, ...] = ()
     architect_enabled: bool = True
     daemon_enabled: bool = True
     daemon_auto_start: bool = True
@@ -154,12 +155,14 @@ class RuntimeConfig:
             provider_failover_enabled=_env_bool("KITT_PROVIDER_FAILOVER", values.get("provider_failover_enabled", True)),
             verify_full_enabled=verification_full_enabled(bool(values.get("verify_full_enabled", False))),
         )
-        raw_servers = os.getenv("KITT_MCP_SERVERS")
-        if raw_servers is not None:
-            servers = tuple(dict.fromkeys(part.strip().lower() for part in raw_servers.split(",") if part.strip()))
-            if len(servers) > 64 or any(len(server) > 128 for server in servers):
-                raise ValueError("KITT_MCP_SERVERS exceeds server selection limits")
-            values["mcp_startup_servers"] = servers
+        for env, field in (("KITT_MCP_SERVERS", "mcp_startup_servers"),
+                           ("KITT_MCP_ON_DEMAND", "mcp_on_demand_servers")):
+            raw_servers = os.getenv(env)
+            if raw_servers is not None:
+                servers = tuple(dict.fromkeys(part.strip().lower() for part in raw_servers.split(",") if part.strip()))
+                if len(servers) > 64 or any(len(server) > 128 for server in servers):
+                    raise ValueError(f"{env} exceeds server selection limits")
+                values[field] = servers
         recovery_vars = {
             "max_malformed_tool_recoveries": "KITT_MAX_MALFORMED_TOOL_RECOVERIES",
             "max_policy_denial_recoveries": "KITT_MAX_POLICY_DENIAL_RECOVERIES",

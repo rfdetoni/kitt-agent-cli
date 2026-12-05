@@ -105,6 +105,9 @@ class MCPClient:
                 }
             )
             self.state = MCPServerState.CONNECTED
+        except asyncio.CancelledError:
+            # The manager owns cleanup for a cancelled connection attempt.
+            raise
         except Exception as exc:
             self.state = MCPServerState.FAILED
             try:

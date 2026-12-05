@@ -517,6 +517,7 @@ class KittRuntime:
             tool_registry=registry,
             mcp_eager_connect=config.mcp_eager_connect and not config.workspace_file_tools_only,
             mcp_startup_servers=config.mcp_startup_servers,
+            mcp_on_demand_servers=() if config.workspace_file_tools_only else config.mcp_on_demand_servers,
         )
 
         from kitt.agents.registry import AgentRegistry
@@ -570,6 +571,7 @@ class KittRuntime:
         runtime.agent_registry = agent_registry
         children.agent_registry = agent_registry
         registry.agent_registry = agent_registry
+        registry.mcp_manager = extensions.mcp
         registry.runtime_config = config
         runtime.prime_metrics = prime_metrics
         runtime.conversation_runtimes = ConversationRuntimeRegistry(
