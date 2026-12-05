@@ -33,8 +33,10 @@ class ExtensionManager:
         hook_timeout: float = 5.0,
         plugin_trust_path: Optional[str] = None,
         plugin_state_path: Optional[str] = None,
+        mcp_eager_connect: bool = True,
     ):
         self.workspace_root = Path(workspace_root).resolve()
+        self.mcp_eager_connect = mcp_eager_connect
         self.event_bus = event_bus
         self.tool_registry = tool_registry
         self.command_registry = command_registry
@@ -122,7 +124,8 @@ class ExtensionManager:
             logger.debug("Starting ExtensionManager...")
             try:
                 await self.plugins.start_all()
-                await self.mcp.connect_all_enabled()
+                if self.mcp_eager_connect:
+                    await self.mcp.connect_all_enabled()
                 await self.hooks.run_observers(
                     "app.started",
                     {"workspace_root": str(self.workspace_root)},

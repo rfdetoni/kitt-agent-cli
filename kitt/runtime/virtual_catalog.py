@@ -78,8 +78,11 @@ def _mcp_entries(registry, scoped=False):
         yield name, meta
 
 
-def _rank(query, path, description):
-    terms = re.findall(r"[\w]+", query.casefold())[:16]
+def _terms(query):
+    return tuple(dict.fromkeys(re.findall(r"[\w]+", query.casefold())[:16]))
+
+
+def _rank(terms, path, description):
     if not terms:
         return 0
     name, desc = path.casefold(), description.casefold()
@@ -88,9 +91,12 @@ def _rank(query, path, description):
 
 def relevant_mcp_schemas(registry, query, *, limit=2, max_bytes=4096):
     """Only call after checking the turn's planned MCP authority. Local CPU only."""
+    terms = _terms(query)
+    if not terms:
+        return []
     ranked = []
     for name, meta in _mcp_entries(registry):
-        score = _rank(query, name, str(meta.get("description") or "")[:240])
+        score = _rank(terms, name, str(meta.get("description") or "")[:240])
         if score:
             ranked.append((-score, name, meta))
     found = []
@@ -161,11 +167,12 @@ def query_catalog(registry, args, *, capabilities, operations, scoped=False, ski
             results.append(row)
         return {"entries": results, "source": "live_local_catalog", "invocations": 0}
     query = args.get("query", "").strip()
+    terms = _terms(query)
     matches = []
     for path, entry in entries.items():
         if not path.startswith(prefix):
             continue
-        score = _rank(query, path, entry["description"])
+        score = _rank(terms, path, entry["description"])
         if query and not score:
             continue
         matches.append((-score, path, entry))
