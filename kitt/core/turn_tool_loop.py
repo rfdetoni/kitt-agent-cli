@@ -180,7 +180,10 @@ class TurnToolLoopMixin:
                     request.system_prompt,
                     exe_profile,
                 )
-                plans = getattr(self, "task_plans", None)
+                if inline_approval is not None and self._cancel_requested(cmd.turn_id):
+                yield TurnCancelled(reason="Cancelled after host execution"), None, None
+                return
+            plans = getattr(self, "task_plans", None)
                 context_envelope = (
                     _task_plan_context(
                         plans,
@@ -804,9 +807,6 @@ class TurnToolLoopMixin:
                     # A failed/consumed authorization cannot fall back to a new execution.
                     return
                 tool_result = approved_result
-                if self._cancel_requested(cmd.turn_id):
-                    yield TurnCancelled(reason="Cancelled after approved write"), None, None
-                    return
             if (
                 ledger is not None
                 and not replayed_execution

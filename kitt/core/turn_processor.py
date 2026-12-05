@@ -475,10 +475,9 @@ class TurnProcessor(
             )
         return caps
 
-    async def arun_turn_with_approval(self, cmd: TurnCommand, approval_handler):
+    def arun_turn_with_approval(self, cmd: TurnCommand, approval_handler):
         """Keep the restricted ACP turn alive across operator decisions."""
-        async for event in self.arun_turn(cmd, approval_handler=approval_handler):
-            yield event
+        return self.arun_turn(cmd, approval_handler=approval_handler)
 
     async def arun_turn(self, cmd: TurnCommand, *, approval_handler=None):
         """Stream the blocking synchronous turn loop without blocking asyncio.
@@ -615,6 +614,8 @@ class TurnProcessor(
                         try:
                             if not self._cancel_requested(cmd.turn_id):
                                 grant = await approval_handler(item)
+                        except Exception:
+                            logger.exception("Inline approval handler failed for turn %s", cmd.turn_id)
                         finally:
                             decisions.put_nowait(grant)
         finally:
@@ -1743,7 +1744,17 @@ Use read_file/search/repository_map for project data and pass only selected JSON
                     cmd.conversation_id, cmd.turn_id, "RUNNING", reason="approval-resume",
                 )
             journal.state(cmd, "EXECUTING")
-        return (yield from self._continue_turn_core(cmd.turn_id, grant, inline=True))
+        try:
+            return (yield from self._continue_turn_core(cmd.turn_id, grant, inline=True))
+        finally:
+            # Failure paths must not leave a live approval behind.
+            pending = self.pending_actions.pop(cmd.turn_id, None)
+            if pending is not None:
+                if self.history_service is not None:
+                    self.history_service.repo.cancel_pending_action(pending.id)
+                self.registry.approval_manager.deny(
+                    pending.approval_request_id, "Inline approval did not complete",
+                )
 
     def resume_turn(
         self,
@@ -1780,6 +1791,10 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             and hasattr(pa, "id")
         ):
             self.history_service.repo.cancel_pending_action(pa.id)
+        if pa and not had_inflight:
+            manager = getattr(getattr(self, "registry", None), "approval_manager", None)
+            if manager is not None:
+                manager.deny(pa.approval_request_id, reason)
         owning_conversation = conversation_id or (getattr(pa, "conversation_id", None) if pa else None)
         if owning_conversation and hasattr(self, "child_manager") and self.child_manager:
             try:

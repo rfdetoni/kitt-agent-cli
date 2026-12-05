@@ -689,3 +689,6 @@ Set `KITT_MCP_EAGER=0` to skip connecting configured MCP servers at runtime star
 
 ### Approval bridge and mobile usage accounting
 The ACP approval bridge drains the initial async producer before resuming the exact authorized pending action, preventing its cancellation finalizer from racing the approved write. Verified mobile writes invalidate the repository context index. Terminal local ACP results expose existing execution-budget counters (model calls, input/output/total tokens, tool calls); tokens are provider-observed when available, otherwise estimated. This does not yet resume inference after the approved write or support multiple approvals per original turn. CI deliberately skipped.
+
+### Restricted mobile ACP — live supervised turns
+The restricted ACP file runtime keeps the original tool loop, context, request budget and completion guard alive while waiting for an individual write approval. Verified writes rejoin the normal host-result and execution-receipt pipeline; subsequent distinct writes require new decisions. Denied/cancelled decisions stop the turn. The producer remains bounded by the existing concurrency slots. This is an in-process continuation, not durable recovery of the live loop after process death; other CLI approval surfaces retain their legacy behavior. CI intentionally skipped during development.
