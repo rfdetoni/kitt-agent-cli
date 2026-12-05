@@ -674,3 +674,6 @@ kitt vm container start --profile ~/.local/share/kitt/vm-containers/windows-podm
 
 Read [the Docker/Podman VM guide](docs/VM_DOCKER_PODMAN.md) for image build/pull,
 local web viewer, runtime permissions, network limitations and toolbox usage. See also [REA MCP and investigation workflows](docs/REA.md).
+
+## Local knowledge graph (Graphify-inspired)
+KITT exposes read-only file-level dependency queries over its existing incremental SQLite index. No second index, Graphify package, network, or LLM required. `kitt graph stats`, `kitt graph query AuthService`, `kitt graph affected auth.py`, `kitt graph path source.py target.py --hops 8`, `kitt graph hubs`, `kitt graph communities`. The `repo.graph` runtime operation and mobile `kitt/graph` ACP extension use the same implementation. Cross-file name-resolution edges are INFERRED; evidence is an indexed reference name/line, not a guarantee of call binding. Graphs are bounded (2,000 files, 10,000 edges and symbols; partial index state surfaced). Communities are weak connected components, not Leiden. Source parsers and refresh remain those of KITT. This independent implementation is inspired by https://github.com/Graphify-Labs/graphify and is not affiliated with Graphify Labs. Semantic multimodal extraction and full upstream parity are not included.

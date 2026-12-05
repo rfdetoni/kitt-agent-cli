@@ -238,6 +238,16 @@ class ACPServer:
             }
         if not self._initialized:
             raise ValueError("ACP initialize must be called first")
+        if method == "kitt/graph":
+            if not getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
+                raise PermissionError("Local mobile graph extension unavailable")
+            session_id = self._validate_session(params)
+            if session_id in self._active or session_id in self._pending_sessions:
+                raise ValueError("Graph query requires idle session")
+            index = self.runtime.registry.repository_index
+            if index is None:
+                raise RuntimeError("Repository index unavailable")
+            return index.query_graph(params.get("query", {}))
         if method == "session/new":
             cwd = params.get("cwd")
             if not isinstance(cwd, str) or not Path(cwd).is_absolute():

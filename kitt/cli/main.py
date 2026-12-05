@@ -199,6 +199,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum scheduler attempts per contract item (default: 5)",
     )
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
+    graph_parser = subparsers.add_parser("graph", parents=[common], help="Query the local repository knowledge graph")
+    graph_parser.add_argument("graph_action", choices=["stats","query","neighbors","affected","path","hubs","communities"])
+    graph_parser.add_argument("graph_query", nargs="?", default="")
+    graph_parser.add_argument("graph_target", nargs="?", default="")
+    graph_parser.add_argument("--hops", type=int, default=2)
+    graph_parser.add_argument("--limit", type=int, default=20)
 
     memory_parser = subparsers.add_parser(
         "memory", parents=[common], help="Inspect the native KITT memory service",
@@ -1062,8 +1068,27 @@ def main(argv=None) -> int:
     _configure_debug_log(args)
     _log_runtime_identity()
     # Workspace recommendations must not trigger network update checks.
-    if args.subcommand not in {"setup", "acp"}:
+    if args.subcommand not in {"setup", "acp", "graph"}:
         notify_if_update_available(component="agent-cli")
+
+    if args.subcommand == "graph":
+        import json as _json
+        from kitt.index.repository import RepositoryIndex
+        from kitt.index.knowledge_graph import validate_args
+        query = {"action":args.graph_action,"limit":args.limit,"hops":args.hops}
+        if args.graph_action == "path":
+            query.update(source=args.graph_query,target=args.graph_target)
+        elif args.graph_query:
+            query["query"] = args.graph_query
+        try:
+            validate_args(query)
+            with RepositoryIndex(args.root) as index:
+                index.build_or_update()
+                print(_json.dumps(index.query_graph(query),ensure_ascii=False,indent=2))
+            return 0
+        except (ValueError,OSError) as exc:
+            print(str(exc),file=sys.stderr)
+            return 2
 
     if args.subcommand == "memory":
         from kitt.memory.shared_client import KittMemoryClient, KittMemoryUnavailable

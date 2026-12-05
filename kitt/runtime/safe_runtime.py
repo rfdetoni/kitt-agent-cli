@@ -18,6 +18,7 @@ RuntimeOperationRegistry = _core.RuntimeOperationRegistry
 SafeRuntimeResult = _core.SafeRuntimeResult
 OPERATION_REGISTRY = _core.OPERATION_REGISTRY.extend({
         'runtime.capabilities': RuntimeOperationSpec('runtime.capabilities', None),
+        'repo.graph': RuntimeOperationSpec('repo.graph', CAP_REPO_READ),
         'repo.batch_read': RuntimeOperationSpec('repo.batch_read', CAP_REPO_READ),
         'repo.ref.create': RuntimeOperationSpec('repo.ref.create', CAP_REPO_READ, 'read_file'),
         'repo.ref.read': RuntimeOperationSpec('repo.ref.read', CAP_REPO_READ),
@@ -299,6 +300,18 @@ class SafeRuntime(_core.SafeRuntime):
         expected_approval_id,
         automatic_budget_reserved: bool = False,
     ):
+        if op == "repo.graph":
+            if security_context is None or security_context.is_path_scoped:
+                return SafeRuntimeResult(False, op, error="Graph requires a full-workspace read principal")
+            index = getattr(self.registry, "repository_index", None)
+            if index is None:
+                return SafeRuntimeResult(False, op, error="Repository index unavailable")
+            from kitt.index.knowledge_graph import validate_args
+            try:
+                validate_args(args)
+                return SafeRuntimeResult(True, op, data=index.query_graph(args))
+            except ValueError as exc:
+                return SafeRuntimeResult(False, op, error=str(exc))
         if op == "runtime.capabilities":
             if args:
                 return SafeRuntimeResult(False, op, error="runtime.capabilities requires no arguments")

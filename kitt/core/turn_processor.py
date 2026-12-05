@@ -664,7 +664,7 @@ class TurnProcessor(
         }
         edits = edit_orders.get(str(edit_strategy or ""), default_edits)
         preferred_order = (
-            "repo.read", "repo.list", "repo.batch_read", "repo.search", "repo.inspect_symbol",
+            "repo.read", "repo.list", "repo.graph", "repo.batch_read", "repo.search", "repo.inspect_symbol",
             "repo.read_symbol", "repo.references",
             "flow.execute", "program.execute",
             "plan.submit", "plan.inspect", "plan.next", "plan.dispatch", "plan.dispatch_ready", "plan.verify", "plan.checkpoint",
@@ -719,7 +719,7 @@ class TurnProcessor(
         if enabled(self.config):
             runtime_definition["description"] = (
                 "Read and list workspace files, or write complete UTF-8 file content "
-                "with user approval. No commands, deletion, hidden paths or external files."
+                with user approval. repo.graph queries the local index (action: stats/query/neighbors/affected/path/hubs/communities; query, source, target, limit, hops). No commands, deletion, hidden paths or external files."
             )
         return [runtime_definition]
 
@@ -738,7 +738,7 @@ class TurnProcessor(
                 "If no filename is specified, choose one suitable for the requested artifact. "
                 "Use repo.list once to inspect, repo.read for a file, and repo.write_file "
                 "with path and complete content to request an approved write. "
-                "Wait for the host result. Report only verified effects. "
+                For architecture and impact questions, use repo.graph first (action query/affected/path/hubs/communities/stats); verify inferred edges against source. Wait for the host result. Report only verified effects. "
                 "Commands and other operations are unavailable in this profile."
             )
 

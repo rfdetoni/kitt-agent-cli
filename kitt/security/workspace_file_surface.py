@@ -1,7 +1,7 @@
 """Restricted, explicitly approved workspace file surface for mobile clients."""
 from pathlib import Path
 
-OPERATIONS = ("repo.list", "repo.read", "repo.write_file")
+OPERATIONS = ("repo.list", "repo.read", "repo.write_file", "repo.graph")
 TOOLS = ("list_files", "read_file", "write_file", "kitt_runtime")
 _MAX_BYTES = 256 * 1024
 
@@ -35,6 +35,10 @@ def validate_operation(root, operation, args):
         raise ValueError("Operation unavailable in workspace-only profile")
     if not isinstance(args, dict):
         raise ValueError("Arguments must be an object")
+    if operation == "repo.graph":
+        from kitt.index.knowledge_graph import validate_args
+        validate_args(args)
+        return
     allowed = {
         "repo.list": {"path", "depth", "limit", "max_entries"},
         "repo.read": {"path", "start_line", "end_line"},
