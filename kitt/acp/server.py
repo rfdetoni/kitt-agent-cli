@@ -44,7 +44,7 @@ class ACPServer:
             "params": {"sessionId": session_id, "update": update},
         })
 
-    async def _request_permission(self, session_id: str, event: ApprovalRequired) -> bool:
+    async def _request_permission(self, session_id: str, event: ApprovalRequired, call_id: str | None = None) -> bool:
         """The client only expresses intent. KITT still issues an exact host grant."""
         self._permission_seq += 1
         request_id = f"kitt_permission_{self._permission_seq}"
@@ -53,7 +53,7 @@ class ACPServer:
         self._permission_sessions[request_id] = session_id
         try:
             tool_call = {
-                "toolCallId": event.approval_request_id, "title": event.tool_name,
+                "toolCallId": call_id or event.approval_request_id, "title": event.tool_name,
                 "kind": "other", "status": "pending",
             }
             if getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False) and event.tool_name == "write_file":
@@ -174,6 +174,9 @@ class ACPServer:
                             "content": {"type": "text", "text": "Operação não concluída: " + failure_detail},
                         })
                 if stopped != "end_turn" or pending_approval is None:
+                    if pending_approval is not None:
+                        for _ in processor.cancel_turn(cmd.turn_id, failure_detail or stopped, conversation_id=session_id):
+                            pass
                     break
                 if pending_approval.turn_id != cmd.turn_id or pending_approval.conversation_id != session_id:
                     stopped = "refusal"
@@ -182,7 +185,7 @@ class ACPServer:
                         pass
                     break
                 call_id = pending_call_id or pending_approval.approval_request_id
-                accepted = await self._request_permission(session_id, pending_approval)
+                accepted = await self._request_permission(session_id, pending_approval, call_id)
                 if not accepted:
                     for _ in processor.cancel_turn(
                         cmd.turn_id, "ACP approval denied or timed out", conversation_id=session_id,
