@@ -708,10 +708,13 @@ class MCPManager:
                 result.extend(tools)
             return result
 
-    async def connect_all_enabled(self) -> None:
+    async def connect_all_enabled(self, server_ids: Optional[tuple[str, ...]] = None) -> None:
+        selected = None if server_ids is None else {self._server_id(value) for value in server_ids}
         with self._lock:
             configs = list(self._configs.values())
         for config in configs:
+            if selected is not None and config.server_id not in selected:
+                continue
             if not config.enabled:
                 continue
             if not self.trust_store.is_trusted(config):

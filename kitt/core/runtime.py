@@ -516,6 +516,7 @@ class KittRuntime:
             event_bus=events,
             tool_registry=registry,
             mcp_eager_connect=config.mcp_eager_connect and not config.workspace_file_tools_only,
+            mcp_startup_servers=config.mcp_startup_servers,
         )
 
         from kitt.agents.registry import AgentRegistry

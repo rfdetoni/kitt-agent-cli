@@ -107,12 +107,17 @@ class OpenAIChatAdapter:
                         raise ProviderProtocolError("OpenAI streaming error: " + sanitize_remote_text(message))
                     usage = chunk.get("usage")
                     if isinstance(usage, dict) and request.usage_callback is not None:
-                        request.usage_callback({
+                        observed = {
                             key: value for key, value in usage.items()
                             if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
                             and isinstance(value, int) and not isinstance(value, bool)
                             and value >= 0
-                        })
+                        }
+                        details = usage.get("prompt_tokens_details")
+                        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+                        if type(cached) is int and cached >= 0 and cached <= observed.get("prompt_tokens", cached):
+                            observed["cached_tokens"] = cached
+                        request.usage_callback(observed)
                     choices = chunk.get("choices", [])
                     if (
                         not isinstance(choices, list)

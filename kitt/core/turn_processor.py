@@ -28,6 +28,7 @@ from kitt.context_filter.prompt_budget import PromptBudget, TokenCounter
 from kitt.context.tool_receipts import (
     compact_consumed_tool_results as compact_tool_results,
     externalize_large_tool_results,
+    mobile_context_under_pressure,
 )
 from kitt.context.token_ledger import TokenLedger
 from kitt.context_filter.deterministic_extractor import DeterministicExtractor
@@ -344,7 +345,8 @@ class TurnProcessor(
         if _reverse_proxy_identity(profile) is not None:
             return 0
         artifact_store = getattr(self, "artifact_store", None)
-        if artifact_store is not None and conversation_id:
+        if (artifact_store is not None and conversation_id
+                and not getattr(self.config, "workspace_file_tools_only", False)):
             externalize_large_tool_results(
                 messages,
                 store=artifact_store,
@@ -358,6 +360,21 @@ class TurnProcessor(
             min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
             max_excerpt_chars=max(80, int(self.config.tool_receipt_excerpt_chars)),
         )
+
+    def _mobile_context_pressure(self, messages, system_prompt, profile):
+        if (_reverse_proxy_identity(profile) is not None
+                or not getattr(self.config, "workspace_file_tools_only", False)):
+            return False
+        available = PromptBudget(profile.context_window, profile.max_output_tokens).max_input_tokens
+        used = self._token_ledger_instance().total_input_tokens(system_prompt, messages)
+        return mobile_context_under_pressure(used, available)
+
+    def _mobile_context_fits(self, messages, system_prompt, profile):
+        if (_reverse_proxy_identity(profile) is not None
+                or not getattr(self.config, "workspace_file_tools_only", False)):
+            return True
+        available = PromptBudget(profile.context_window, profile.max_output_tokens).max_input_tokens
+        return self._token_ledger_instance().total_input_tokens(system_prompt, messages) <= available
 
     def _fit_tool_output(
         self,
@@ -397,6 +414,11 @@ class TurnProcessor(
         used = self._token_ledger_instance().total_input_tokens(system_prompt, messages)
         if used <= available:
             return
+        if getattr(self.config, "workspace_file_tools_only", False):
+            # The live loop has already compacted consumed results. Never truncate
+            # the original user request, native call envelopes or unconsumed output.
+            # The restricted dispatch guard stops rather than sending an oversized prompt.
+            return
         excess = used - available
         for index in range(1, len(messages)):
             if excess <= 0:
@@ -411,7 +433,8 @@ class TurnProcessor(
             # envelopes corrupts JSON/tool protocol and causes reverse-proxy session resets.
             if message.get("role") == "assistant" and ("<kitt-tool>" in current or "</kitt-tool>" in current):
                 continue
-            if message.get("role") == "user" and "result from the host" in current[:512].lower():
+            if message.get("role") == "user" and ("result from the host" in current[:512].lower()
+                    or current.startswith("[KITT TOOL RECEIPT]")):
                 continue
             current_tokens = TokenCounter.count_tokens(current)
             if current_tokens <= 64:

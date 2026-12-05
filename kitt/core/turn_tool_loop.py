@@ -128,7 +128,7 @@ class TurnToolLoopMixin:
             raise AttachmentError(
                 "File attachments currently require a kitt-reverse-proxy execution profile"
             )
-        execution_messages = list(request.messages)
+        execution_messages = [dict(message) for message in request.messages]
         snapshots = getattr(self, "_execution_message_snapshots", None)
         if snapshots is None:
             snapshots = {}
@@ -182,6 +182,11 @@ class TurnToolLoopMixin:
                     request.system_prompt,
                     exe_profile,
                 )
+                if (getattr(self.config, "workspace_file_tools_only", False)
+                        and not self._mobile_context_fits(
+                            execution_messages, request.system_prompt, exe_profile)):
+                    yield TurnBlocked(reason="Context budget exhausted; start a new turn with a narrower task. No oversized model request was sent."), None, None
+                    return
                 plans = getattr(self, "task_plans", None)
                 context_envelope = (
                     _task_plan_context(
@@ -567,12 +572,16 @@ class TurnToolLoopMixin:
                     args=display_args,
                 ), None, None
 
-            compacted_receipts = self._compact_consumed_tool_results(
-                execution_messages,
-                exe_profile,
-                conversation_id=cmd.conversation_id,
-                turn_id=cmd.turn_id,
-            )
+            compacted_receipts = 0
+            if (not getattr(self.config, "workspace_file_tools_only", False)
+                    or self._mobile_context_pressure(
+                        execution_messages, request.system_prompt, exe_profile)):
+                compacted_receipts = self._compact_consumed_tool_results(
+                    execution_messages,
+                    exe_profile,
+                    conversation_id=cmd.conversation_id,
+                    turn_id=cmd.turn_id,
+                )
             if compacted_receipts:
                 trace_event(
                     logger,

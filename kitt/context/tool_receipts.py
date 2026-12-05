@@ -89,6 +89,11 @@ def externalize_large_tool_results(
     return externalized
 
 
+def mobile_context_under_pressure(used: int, available: int) -> bool:
+    """Reserve room for the next host result without rewriting a healthy prefix."""
+    return available > 0 and used >= max(1, available * 3 // 4)
+
+
 def compact_consumed_tool_results(
     messages: list[dict[str, Any]],
     *,
@@ -114,6 +119,8 @@ def compact_consumed_tool_results(
             continue
         tool_name = first_line[:marker_at].strip() or "host_tool"
         payload = remainder.split(_SUFFIX_MARKER, 1)[0].strip()
+        host_status = next((line for line in remainder.splitlines()[:4]
+                            if line in {"HOST_STATUS: success", "HOST_STATUS: error"}), None)
         digest = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
         artifact = _ARTIFACT_RE.search(content)
         receipt = [
@@ -123,11 +130,16 @@ def compact_consumed_tool_results(
             f"sha256={digest}",
             f"original_tokens={original_tokens}",
         ]
+        if host_status:
+            receipt.append(host_status)
         if artifact:
             receipt.append(f"artifact_id={artifact.group(1)}")
         if payload:
             receipt.append(f"excerpt={_excerpt(payload, excerpt_chars)}")
-        message["content"] = "\n".join(receipt)
+        replacement = "\n".join(receipt)
+        if TokenCounter.count_tokens(replacement) >= original_tokens:
+            continue
+        message["content"] = replacement
         changed += 1
     return changed
 
