@@ -3341,11 +3341,14 @@ class SafeRuntime:
     def _op_mcp_call(
         self, args, turn_id, security_context, automatic_budget_reserved: bool = False
     ):
-        tool_name = str(args.get("tool_name", ""))
-        if not tool_name:
-            return SafeRuntimeResult(False, "mcp.call", error="MCP tool_name required")
+        tool_name = args.get("tool_name")
+        if not isinstance(tool_name, str) or not tool_name.startswith("mcp."):
+            return SafeRuntimeResult(False, "mcp.call", error="Registered MCP tool_name required")
         if not self.registry:
             return SafeRuntimeResult(False, "mcp.call", error="Tool registry not attached")
+        metadata = getattr(self.registry, "_custom_tools", {}).get(tool_name)
+        if not isinstance(metadata, dict) or not str(metadata.get("owner") or "").startswith("mcp:"):
+            return SafeRuntimeResult(False, "mcp.call", error="MCP tool not registered")
         result = self.registry.execute_tool(
             tool_name,
             args.get("arguments", {}),

@@ -238,6 +238,17 @@ class ACPServer:
             }
         if not self._initialized:
             raise ValueError("ACP initialize must be called first")
+        if method == "kitt/vfs":
+            if not getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
+                raise PermissionError("Local mobile VFS extension unavailable")
+            session_id = self._validate_session(params)
+            if session_id in self._active or session_id in self._pending_sessions:
+                raise ValueError("VFS query requires idle session")
+            from kitt.runtime.virtual_catalog import query_catalog
+            from kitt.security.workspace_file_surface import OPERATIONS
+            # Local operator inspection, not a model authorization grant.
+            return query_catalog(self.runtime.registry, params.get("query", {}),
+                                 capabilities=set(), operations=OPERATIONS)
         if method == "kitt/graph":
             if not getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
                 raise PermissionError("Local mobile graph extension unavailable")

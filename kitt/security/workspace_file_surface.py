@@ -1,7 +1,7 @@
 """Restricted, explicitly approved workspace file surface for mobile clients."""
 from pathlib import Path
 
-OPERATIONS = ("repo.list", "repo.read", "repo.write_file", "repo.graph")
+OPERATIONS = ("repo.list", "repo.read", "repo.write_file", "repo.graph", "repo.batch_read", "vfs.catalog")
 TOOLS = ("list_files", "read_file", "write_file", "kitt_runtime")
 _MAX_BYTES = 256 * 1024
 
@@ -35,6 +35,19 @@ def validate_operation(root, operation, args):
         raise ValueError("Operation unavailable in workspace-only profile")
     if not isinstance(args, dict):
         raise ValueError("Arguments must be an object")
+    if operation == "vfs.catalog":
+        from kitt.runtime.virtual_catalog import validate_args
+        validate_args(args)
+        return
+    if operation == "repo.batch_read":
+        calls = args.get("calls")
+        if set(args) != {"calls"} or not isinstance(calls, list) or not 1 <= len(calls) <= 4:
+            raise ValueError("Mobile batch requires 1..4 independent reads")
+        for call in calls:
+            if not isinstance(call, dict) or set(call) != {"id", "operation", "arguments"} or call["operation"] not in ("repo.read", "repo.list"):
+                raise ValueError("Mobile batch permits only list/read")
+            validate_operation(root, call["operation"], call["arguments"])
+        return
     if operation == "repo.graph":
         from kitt.index.knowledge_graph import validate_args
         validate_args(args)

@@ -664,7 +664,8 @@ class TurnProcessor(
         }
         edits = edit_orders.get(str(edit_strategy or ""), default_edits)
         preferred_order = (
-            "repo.read", "repo.list", "repo.graph", "repo.batch_read", "repo.search", "repo.inspect_symbol",
+            "repo.read", "repo.list", "repo.graph", "repo.batch_read", "repo.search", "vfs.catalog",
+            "mcp.discover", "mcp.describe", "mcp.call", "repo.inspect_symbol",
             "repo.read_symbol", "repo.references",
             "flow.execute", "program.execute",
             "plan.submit", "plan.inspect", "plan.next", "plan.dispatch", "plan.dispatch_ready", "plan.verify", "plan.checkpoint",
@@ -719,7 +720,7 @@ class TurnProcessor(
         if enabled(self.config):
             runtime_definition["description"] = (
                 "Read and list workspace files, or write complete UTF-8 file content "
-                "with approval. repo.graph: action stats/query/neighbors/affected/path/hubs/communities; query/source/target/limit/hops. No shell, deletion or hidden/external paths."
+                "with approval. repo.graph queries dependencies. repo.batch_read {calls:[{id,operation,arguments}]} groups up to 4 independent reads. vfs.catalog {action:list/search/read,prefix?,query?,paths?,limit?,offset?} discovers skills/tools. No shell, deletion or hidden/external paths."
             )
         return [runtime_definition]
 
@@ -738,7 +739,7 @@ class TurnProcessor(
                 "If no filename is specified, choose one suitable for the requested artifact. "
                 "Use repo.list only if needed, repo.read for missing evidence, and repo.write_file "
                 "with path and complete content for an approved write. Reuse prior results. "
-                "For architecture/impact use repo.graph; verify inferred edges. Report only verified effects. "
+                "For architecture/impact use repo.graph; verify inferred edges. Batch independent reads. Use vfs.catalog for skills and tool metadata. Report only verified effects. "
                 "Commands and other operations are unavailable in this profile."
             )
 

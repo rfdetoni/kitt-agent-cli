@@ -19,6 +19,7 @@ SafeRuntimeResult = _core.SafeRuntimeResult
 OPERATION_REGISTRY = _core.OPERATION_REGISTRY.extend({
         'runtime.capabilities': RuntimeOperationSpec('runtime.capabilities', None),
         'repo.graph': RuntimeOperationSpec('repo.graph', CAP_REPO_READ),
+        'vfs.catalog': RuntimeOperationSpec('vfs.catalog', CAP_REPO_READ),
         'repo.batch_read': RuntimeOperationSpec('repo.batch_read', CAP_REPO_READ),
         'repo.ref.create': RuntimeOperationSpec('repo.ref.create', CAP_REPO_READ, 'read_file'),
         'repo.ref.read': RuntimeOperationSpec('repo.ref.read', CAP_REPO_READ),
@@ -300,6 +301,21 @@ class SafeRuntime(_core.SafeRuntime):
         expected_approval_id,
         automatic_budget_reserved: bool = False,
     ):
+        if op == "vfs.catalog":
+            if security_context is None:
+                return SafeRuntimeResult(False, op, error="VFS requires an authenticated execution principal")
+            from kitt.runtime.virtual_catalog import query_catalog
+            from kitt.security.workspace_file_surface import enabled, OPERATIONS
+            mobile = enabled(getattr(self.registry, "runtime_config", None))
+            operations = [name for name, spec in self.operation_registry.items()
+                          if (not mobile or name in OPERATIONS)
+                          and spec.required_capability in capabilities]
+            try:
+                return SafeRuntimeResult(True, op, data=query_catalog(
+                    self.registry, args, capabilities=capabilities, operations=operations,
+                    scoped=security_context.is_path_scoped))
+            except ValueError as exc:
+                return SafeRuntimeResult(False, op, error=str(exc))
         if op == "repo.graph":
             if security_context is None or security_context.is_path_scoped:
                 return SafeRuntimeResult(False, op, error="Graph requires a full-workspace read principal")

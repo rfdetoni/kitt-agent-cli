@@ -199,6 +199,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum scheduler attempts per contract item (default: 5)",
     )
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
+    vfs_parser = subparsers.add_parser("vfs", parents=[common], help="Inspect local capability catalog without starting agents or MCP servers")
+    vfs_parser.add_argument("vfs_action", choices=["list","search","read"])
+    vfs_parser.add_argument("vfs_value", nargs="*", help="Search terms or exact kitt:// paths")
+    vfs_parser.add_argument("--prefix", default="kitt://")
+    vfs_parser.add_argument("--limit", type=int, default=10)
+    vfs_parser.add_argument("--offset", type=int, default=0)
     graph_parser = subparsers.add_parser("graph", parents=[common], help="Query the local repository knowledge graph")
     graph_parser.add_argument("graph_action", choices=["stats","query","neighbors","affected","path","hubs","communities"])
     graph_parser.add_argument("graph_query", nargs="?", default="")
@@ -1068,8 +1074,26 @@ def main(argv=None) -> int:
     _configure_debug_log(args)
     _log_runtime_identity()
     # Workspace recommendations must not trigger network update checks.
-    if args.subcommand not in {"setup", "acp", "graph"}:
+    if args.subcommand not in {"setup", "acp", "graph", "vfs"}:
         notify_if_update_available(component="agent-cli")
+
+    if args.subcommand == "vfs":
+        import json as _json
+        from kitt.runtime.virtual_catalog import query_catalog, BUILTINS
+        from kitt.skills.skill_manager import SkillManager
+        try:
+            query = {"action":args.vfs_action,"prefix":args.prefix,"limit":args.limit,"offset":args.offset}
+            if args.vfs_action == "read":
+                query["paths"] = args.vfs_value
+            elif args.vfs_value:
+                query["query"] = " ".join(args.vfs_value)
+            result = query_catalog(None, query, capabilities=set(), operations=BUILTINS,
+                                   skill_manager=SkillManager(args.root, persistence_enabled=False))
+            print(_json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        except (ValueError,OSError) as exc:
+            print(str(exc),file=sys.stderr)
+            return 2
 
     if args.subcommand == "graph":
         import json as _json
