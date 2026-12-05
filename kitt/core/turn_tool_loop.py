@@ -155,6 +155,8 @@ class TurnToolLoopMixin:
         policy_denials = 0
         denied_calls: set[str] = set()
         mobile_read_repetitions: dict[str, int] = {}
+        from kitt.context.tool_receipts import ReadResultDeduplicator
+        read_deduplicator = ReadResultDeduplicator()
         blocked_environment_calls: dict[str, str] = {}
         model_rounds = 0
         discovery_streak = 0
@@ -1110,6 +1112,7 @@ class TurnToolLoopMixin:
                     "execution, or repeat this action unchanged. Use other authorized "
                     "operations when possible; otherwise report the verification blocker."
                 )
+            complete_read_output = output_str
             output_str = self._fit_tool_output(
                 request.system_prompt,
                 execution_messages,
@@ -1120,6 +1123,14 @@ class TurnToolLoopMixin:
             )
 
             execution_messages.append({"role": "user", "content": tool_prefix + output_str + tool_suffix})
+            if (getattr(self.config, "workspace_file_tools_only", False)
+                    and _reverse_proxy_identity(exe_profile) is None
+                    and tool_result.success and not tool_result.truncated
+                    and operation in {"repo.read", "repo.list", "read_file", "list_files"}
+                    and output_str == complete_read_output == str(tool_result.output or "")):
+                if read_deduplicator.record(execution_messages, denied_identity, output_str):
+                    trace_event(logger, "tool_loop.duplicate_read_compacted",
+                                turn_id=cmd.turn_id, call=tool_calls)
             snapshots[cmd.turn_id] = list(execution_messages)
             trace_event(
                 logger,

@@ -42,12 +42,11 @@ def externalize_large_tool_results(
         if (
             content.startswith("[KITT TOOL RECEIPT]")
             or _ARTIFACT_RE.search(content)
-            or TokenCounter.count_tokens(content) < threshold
         ):
             continue
         first_line, separator, remainder = content.partition("\n")
         marker_at = first_line.casefold().find(_HOST_RESULT_MARKER)
-        if marker_at <= 0:
+        if marker_at <= 0 or TokenCounter.count_tokens(content) < threshold:
             continue
         tool_name = first_line[:marker_at].strip() or "host_tool"
         redacted_content = redact_secret_text(content)
@@ -108,7 +107,10 @@ def compact_consumed_tool_results(
             continue
         first_line, _, remainder = content.partition("\n")
         marker_at = first_line.casefold().find(_HOST_RESULT_MARKER)
-        if marker_at <= 0 or TokenCounter.count_tokens(content) < threshold:
+        if marker_at <= 0:
+            continue
+        original_tokens = TokenCounter.count_tokens(content)
+        if original_tokens < threshold:
             continue
         tool_name = first_line[:marker_at].strip() or "host_tool"
         payload = remainder.split(_SUFFIX_MARKER, 1)[0].strip()
@@ -119,7 +121,7 @@ def compact_consumed_tool_results(
             f"tool={tool_name}",
             "status=consumed",
             f"sha256={digest}",
-            f"original_tokens={TokenCounter.count_tokens(content)}",
+            f"original_tokens={original_tokens}",
         ]
         if artifact:
             receipt.append(f"artifact_id={artifact.group(1)}")
@@ -128,3 +130,54 @@ def compact_consumed_tool_results(
         message["content"] = "\n".join(receipt)
         changed += 1
     return changed
+
+
+class ReadResultDeduplicator:
+    """Bounded, turn-local transcript optimization, never an execution cache.
+
+    Register only successful, complete host reads after policy and execution.
+    The newest full payload remains present; previous identical results may
+    omit their duplicate excerpt. No credentials or file contents are indexed.
+    """
+
+    def __init__(self, limit: int = 64):
+        self.limit = max(1, min(256, int(limit)))
+        self._seen: dict[str, tuple[str, int]] = {}
+
+    def record(self, messages: list[dict[str, Any]], identity: str, output: str,
+               *, complete: bool = True) -> bool:
+        if not complete or not messages or len(output) < 320:
+            return False
+        latest = len(messages) - 1
+        content = str(messages[latest].get("content") or "")
+        if messages[latest].get("role") != "user" or not content.startswith(
+            ("kitt_runtime result from the host.\nHOST_STATUS: success\n",
+             "read_file result from the host.\nHOST_STATUS: success\n",
+             "list_files result from the host.\nHOST_STATUS: success\n")
+        ):
+            return False
+        key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(output.encode("utf-8")).hexdigest()
+        old = self._seen.pop(key, None)
+        changed = False
+        if old is not None:
+            old_digest, index = old
+            if old_digest == digest and 0 <= index < latest:
+                previous = messages[index]
+                previous_content = str(previous.get("content") or "")
+                # Keep artifact references and protocol envelopes intact. Only
+                # replace our own consumed-result receipt, not arbitrary text.
+                if (previous.get("role") == "user"
+                        and previous_content.startswith("[KITT TOOL RECEIPT]\n")
+                        and not _ARTIFACT_RE.search(previous_content)
+                        and "\nartifact_id=" not in previous_content
+                        and "\nexcerpt=" in previous_content):
+                    header = previous_content.split("\nexcerpt=", 1)[0]
+                    replacement = header + "\nDuplicate successful read: identical payload in a later host result."
+                    if len(replacement) < len(previous_content):
+                        previous["content"] = replacement
+                        changed = True
+        self._seen[key] = (digest, latest)
+        if len(self._seen) > self.limit:
+            self._seen.pop(next(iter(self._seen)))
+        return changed

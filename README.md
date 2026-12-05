@@ -692,3 +692,6 @@ The ACP approval bridge drains the initial async producer before resuming the ex
 
 ### Restricted mobile ACP — live supervised turns
 The restricted ACP file runtime keeps the original tool loop, context, request budget and completion guard alive while waiting for an individual write approval. Verified writes rejoin the normal host-result and execution-receipt pipeline; subsequent distinct writes require new decisions. Denied/cancelled decisions stop the turn. The producer remains bounded by the existing concurrency slots. This is an in-process continuation, not durable recovery of the live loop after process death; other CLI approval surfaces retain their legacy behavior. CI intentionally skipped during development.
+
+### Mobile transcript economy
+For restricted stateless/local file turns, a bounded per-loop digest index identifies identical successful complete reads after execution. Older consumed receipts may omit redundant excerpts while the newest full host result stays in context. No tool invocation, policy check, grant, mutation or browser-backed history is cached or skipped. Token estimates for ordinary user messages are no longer calculated during artifact discovery, and receipt compaction counts each payload once. Benchmarking and integration validation remain pending.
