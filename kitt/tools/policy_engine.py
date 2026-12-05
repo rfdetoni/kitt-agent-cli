@@ -268,8 +268,19 @@ class PolicyEngine:
                 validate_tool(self.root_path, tool_name, args)
             except (ValueError, OSError, TypeError):
                 return "DENY"
-            if tool_name == "write_file":
-                return "ASK"
+            is_write = tool_name == "write_file" or (
+                tool_name == "kitt_runtime" and args.get("operation") == "repo.write_file"
+            )
+            if is_write:
+                level = getattr(self.autonomy, "level", "supervised")
+                if level == "read_only":
+                    return "DENY"
+                if tool_name == "write_file":
+                    if level == "autonomous" and getattr(self.autonomy, "allow_file_write_auto", False):
+                        # Continue through the normal remembered-denial and base policy checks.
+                        pass
+                    else:
+                        return "ASK"
         if getattr(self.autonomy, "level", "supervised") == "read_only":
             if tool_name in {"apply_patch", "write_file", "create_directory", "run_command", "child_spawn", "child"}:
                 return "DENY"

@@ -259,7 +259,7 @@ class TurnContextMixin:
             filter_res = llm_first_filter_result(cmd.prompt)
             task = replace(filter_res.task, paths=sorted(cmd.explicit_files))
             tools = ["list_files", "read_file"]
-            if cmd.mode not in {"ask", "plan"}:
+            if cmd.mode not in {"ask", "plan"} and getattr(self.registry.policy.autonomy, "level", "supervised") != "read_only":
                 tools.append("write_file")
             plan = replace(filter_res.plan, enabled_tools=tools,
                            preferred_paths=sorted(cmd.explicit_files))
@@ -759,14 +759,14 @@ class TurnContextMixin:
         )
         if getattr(self.config, "workspace_file_tools_only", False):
             from kitt.core.completion_guard import requires_workspace_mutation
-            if cmd.mode in {"ask", "plan"}:
+            if cmd.mode in {"ask", "plan"} or getattr(self.registry.policy.autonomy, "level", "supervised") == "read_only":
                 execution_instruction = "Read-only mode. Answer in chat. Never request a write."
             elif requires_workspace_mutation(self, cmd):
                 execution_instruction = (
                     "This turn requires an actual workspace file write. Choose a suitable relative "
                     "filename when the user did not specify one (for a standalone HTML page use "
                     "index.html unless the existing project suggests another path). "
-                    "Call the declared write tool with the complete content and await host approval. "
+                    "Call the declared write tool with the complete content and follow host authorization. "
                     "Do not paste the implementation into chat or claim success without a host receipt."
                 )
             else:

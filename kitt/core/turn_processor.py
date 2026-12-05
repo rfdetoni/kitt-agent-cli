@@ -1716,7 +1716,8 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             if enabled(self.config) and pa.tool_name == "write_file":
                 from kitt.core.turn_events import ToolCompleted
                 try:
-                    receipt = verify_write(self.root_path, pa.normalized_args)
+                    receipt = {**dict((res.metadata or {}).get("workspace_write") or {}),
+                               **verify_write(self.root_path, pa.normalized_args)}
                 except (ValueError, OSError) as exc:
                     self.pending_actions.pop(turn_id, None)
                     yield TurnFailed(error=f"Write verification failed: {exc}")

@@ -77,6 +77,20 @@ def validate_tool(root, name, args):
         validate_operation(root, operation, args)
 
 
+def observe_write_target(root, args):
+    """Classify a write using a bounded, pre-execution observation."""
+    validate_operation(root, "repo.write_file", args)
+    target = file_target(root, args["path"])
+    try:
+        with target.open("rb") as stream:
+            previous = stream.read(_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return "created"
+    except OSError:
+        return "verified"
+    return "unchanged" if previous == args["content"].encode("utf-8") else "modified"
+
+
 def verify_write(root, args):
     validate_operation(root, "repo.write_file", args)
     path = file_target(root, args["path"])

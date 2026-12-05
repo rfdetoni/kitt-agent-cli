@@ -1296,6 +1296,11 @@ class ToolRegistry:
         started_at = time.time()
         started_perf = time.perf_counter()
         try:
+            mobile_write = (tool_name == "write_file"
+                            and getattr(self.policy, "workspace_file_tools_only", False))
+            if mobile_write:
+                from kitt.security.workspace_file_surface import observe_write_target, verify_write
+                change = observe_write_target(self.root_path, handler_args)
             result = handler.execute(handler_args, context)
             if coordination_metadata:
                 result.metadata = {
@@ -1318,6 +1323,17 @@ class ToolRegistry:
                 workspace_id=workspace_id,
                 conversation_id=conversation_id,
             )
+            if mobile_write and result.success:
+                try:
+                    receipt = verify_write(self.root_path, handler_args)
+                except (ValueError, OSError) as exc:
+                    return ToolResult(False, "", f"Write verification failed: {exc}")
+                receipt["change"] = change
+                result.metadata = {**dict(result.metadata or {}), "workspace_write": receipt}
+                result.output = f"Verified workspace write: {receipt['path']} ({receipt['bytes']} bytes)."
+                engine = getattr(self, "context_engine", None)
+                if engine is not None and hasattr(engine, "mark_dirty"):
+                    engine.mark_dirty([receipt["path"]])
             duration_ms = (time.perf_counter() - started_perf) * 1000.0
             self._record_tool_gain(
                 tool_name,
