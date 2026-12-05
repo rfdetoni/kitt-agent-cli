@@ -709,6 +709,9 @@ class MCPManager:
             return result
 
     async def connect_all_enabled(self, server_ids: Optional[tuple[str, ...]] = None) -> None:
+        if server_ids is not None and (not isinstance(server_ids, (tuple, list))
+                                       or any(not isinstance(value, str) for value in server_ids)):
+            raise MCPError("Invalid MCP startup server selection")
         selected = None if server_ids is None else {self._server_id(value) for value in server_ids}
         with self._lock:
             configs = list(self._configs.values())

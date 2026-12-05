@@ -119,7 +119,7 @@ def compact_consumed_tool_results(
             continue
         tool_name = first_line[:marker_at].strip() or "host_tool"
         payload = remainder.split(_SUFFIX_MARKER, 1)[0].strip()
-        host_status = next((line for line in remainder.splitlines()[:4]
+        host_status = next((line for line in remainder.split("\n", 4)[:4]
                             if line in {"HOST_STATUS: success", "HOST_STATUS: error"}), None)
         digest = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
         artifact = _ARTIFACT_RE.search(content)

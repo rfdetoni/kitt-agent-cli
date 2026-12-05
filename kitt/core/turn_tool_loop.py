@@ -129,6 +129,7 @@ class TurnToolLoopMixin:
                 "File attachments currently require a kitt-reverse-proxy execution profile"
             )
         execution_messages = [dict(message) for message in request.messages]
+        mobile_host_results: list[dict[str, str]] = []
         snapshots = getattr(self, "_execution_message_snapshots", None)
         if snapshots is None:
             snapshots = {}
@@ -577,7 +578,8 @@ class TurnToolLoopMixin:
                     or self._mobile_context_pressure(
                         execution_messages, request.system_prompt, exe_profile)):
                 compacted_receipts = self._compact_consumed_tool_results(
-                    execution_messages,
+                    mobile_host_results if getattr(self.config, "workspace_file_tools_only", False)
+                    else execution_messages,
                     exe_profile,
                     conversation_id=cmd.conversation_id,
                     turn_id=cmd.turn_id,
@@ -1131,7 +1133,10 @@ class TurnToolLoopMixin:
                 wrapper_suffix=tool_suffix,
             )
 
-            execution_messages.append({"role": "user", "content": tool_prefix + output_str + tool_suffix})
+            host_message = {"role": "user", "content": tool_prefix + output_str + tool_suffix}
+            execution_messages.append(host_message)
+            if getattr(self.config, "workspace_file_tools_only", False):
+                mobile_host_results.append(host_message)
             if (getattr(self.config, "workspace_file_tools_only", False)
                     and _reverse_proxy_identity(exe_profile) is None
                     and tool_result.success and not tool_result.truncated
