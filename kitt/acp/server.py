@@ -116,6 +116,7 @@ class ACPServer:
         self._active[session_id] = cmd
         streamed = ""
         stopped = "end_turn"
+        failure_detail = None
         try:
             async for event in self.runtime.processor.arun_turn(cmd):
                 if isinstance(event, TextDelta):
@@ -188,6 +189,7 @@ class ACPServer:
                             })
                         elif isinstance(resumed, (TurnBlocked, TurnFailed)):
                             stopped = "refusal"
+                            failure_detail = resumed.reason if isinstance(resumed, TurnBlocked) else resumed.error
                             await self._notification(session_id, {
                                 "sessionUpdate": "agent_message_chunk",
                                 "content": {"type": "text", "text": "Operação não concluída: " +
@@ -201,14 +203,18 @@ class ACPServer:
                     break
                 elif isinstance(event, (TurnBlocked, TurnFailed)):
                     stopped = "refusal"
+                    failure_detail = event.reason if isinstance(event, TurnBlocked) else event.error
                     await self._notification(session_id, {
                         "sessionUpdate": "agent_message_chunk",
                         "content": {"type": "text", "text": "Operação não concluída: " +
                             (event.reason if isinstance(event, TurnBlocked) else event.error)},
                     })
                     break
-            await self._send({"jsonrpc": "2.0", "id": request_id,
-                              "result": {"stopReason": stopped}})
+            result = {"stopReason": stopped}
+            if failure_detail and getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
+                from kitt.llm.http_security import sanitize_remote_text
+                result["_meta"] = {"kittError": sanitize_remote_text(failure_detail, max_chars=16000)}
+            await self._send({"jsonrpc": "2.0", "id": request_id, "result": result})
         except Exception as exc:
             await self._send({"jsonrpc": "2.0", "id": request_id,
                               "error": {"code": -32603, "message": type(exc).__name__}})

@@ -1,7 +1,10 @@
 """OpenAI Responses protocol runtime adapter."""
 from __future__ import annotations
 
+import errno
+import http.client
 import json
+import ssl
 import re
 import socket
 import time
@@ -16,6 +19,7 @@ from kitt.llm.domain import (
     ProviderHealth,
     ProviderTimeoutError,
     ProviderConnectionError,
+    ProviderTransientTransportError,
     ProviderProtocolError,
     ProviderOutputLimitError,
     ProviderRecoverableError,
@@ -26,6 +30,25 @@ from kitt.llm.providers.base import LLMRequest, handle_http_error
 from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES
 
 DEFAULT_OPENAI_URL = "https://api.openai.com"
+
+_TRANSIENT_ERRNOS = {errno.ECONNABORTED, errno.ECONNRESET, errno.EPIPE,
+                     errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH,
+                     errno.ETIMEDOUT}
+
+
+def _transport_error(exc):
+    """Do not classify TLS verification, policy, or arbitrary OS errors as retryable."""
+    if isinstance(exc, ssl.SSLError):
+        return ProviderConnectionError("OpenAI Responses TLS connection failed (" + type(exc).__name__ + ")")
+    if isinstance(exc, (http.client.IncompleteRead, http.client.RemoteDisconnected)) or (
+        isinstance(exc, OSError) and exc.errno in _TRANSIENT_ERRNOS
+    ):
+        return ProviderTransientTransportError(
+            f"OpenAI Responses connection interrupted ({type(exc).__name__}, errno={getattr(exc, 'errno', None)})."
+        )
+    if isinstance(exc, socket.gaierror) and exc.errno == socket.EAI_AGAIN:
+        return ProviderTransientTransportError("OpenAI Responses temporary DNS failure.")
+    return ProviderConnectionError("OpenAI Responses transport failed (" + type(exc).__name__ + ").")
 
 
 def _invalid_call(reason: str):
@@ -134,7 +157,7 @@ class OpenAIResponsesAdapter:
             if request.temperature != 0:
                 payload["temperature"] = request.temperature
 
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream", "Connection": "close"}
         if request.api_key:
             headers["Authorization"] = f"Bearer {request.api_key}"
         headers.update(request.extra_headers)
@@ -197,6 +220,11 @@ class OpenAIResponsesAdapter:
                                 str(response.get("status") or "").lower() == "incomplete"
                                 and str(reason or "").lower() in {"max_output_tokens", "max_tokens"}
                             )
+                            if response.get("status") not in (None, "completed") and not output_limited:
+                                raise ProviderProtocolError("Responses terminal status is not completed")
+                        # The authoritative completion event ends this round.
+                        # Do not wait for EOF or a socket shutdown after success.
+                        break
                     elif event_type == "response.incomplete":
                         if self.chatgpt_plan:
                             raise ProviderProtocolError("ChatGPT plan response incomplete")
@@ -205,6 +233,9 @@ class OpenAIResponsesAdapter:
                         details = response.get("incomplete_details") if isinstance(response, dict) else None
                         reason = details.get("reason") if isinstance(details, dict) else None
                         output_limited = str(reason or "").lower() in {"max_output_tokens", "max_tokens"}
+                        if not output_limited:
+                            raise ProviderProtocolError("Responses response incomplete")
+                        break
                     elif event_type in {"response.failed", "error"}:
                         response = chunk.get("response")
                         error = response.get("error") if isinstance(response, dict) else chunk.get("error")
@@ -266,7 +297,9 @@ class OpenAIResponsesAdapter:
         except urllib.error.URLError as e:
             if isinstance(e.reason, socket.timeout):
                 raise ProviderTimeoutError(f"OpenAI Responses request timed out after {request.timeout_seconds}s") from e
-            raise ProviderConnectionError(f"Could not connect to endpoint at {url}: {e}") from e
+            raise _transport_error(e.reason) from e
+        except (OSError, http.client.IncompleteRead) as exc:
+            raise _transport_error(exc) from exc
 
     def list_models(
         self, base_url: Optional[str] = None, api_key: Optional[str] = None, timeout: float = 5.0
