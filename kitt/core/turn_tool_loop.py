@@ -180,10 +180,7 @@ class TurnToolLoopMixin:
                     request.system_prompt,
                     exe_profile,
                 )
-                if inline_approval is not None and self._cancel_requested(cmd.turn_id):
-                yield TurnCancelled(reason="Cancelled after host execution"), None, None
-                return
-            plans = getattr(self, "task_plans", None)
+                plans = getattr(self, "task_plans", None)
                 context_envelope = (
                     _task_plan_context(
                         plans,
@@ -832,6 +829,9 @@ class TurnToolLoopMixin:
                     "attempt_id": attempt_id,
                     "execution_event_id": receipt.id,
                 }
+            if inline_approval is not None and self._cancel_requested(cmd.turn_id):
+                yield TurnCancelled(reason="Cancelled after host execution"), None, None
+                return
             plans = getattr(self, "task_plans", None)
             if plans is not None and effective_agent_route in {"agent-loop", "code-generation", "code-edit", "validate-diff"}:
                 from kitt.core.agent_runtime import _is_mutating
