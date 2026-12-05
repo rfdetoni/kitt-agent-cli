@@ -308,8 +308,9 @@ class SafeRuntime(_core.SafeRuntime):
                 return SafeRuntimeResult(False, op, error="Repository index unavailable")
             from kitt.index.knowledge_graph import validate_args
             try:
-                validate_args(args)
-                return SafeRuntimeResult(True, op, data=index.query_graph(args))
+                bounded = {"limit": 8, **args}
+                validate_args(bounded)
+                return SafeRuntimeResult(True, op, data=index.query_graph(bounded))
             except ValueError as exc:
                 return SafeRuntimeResult(False, op, error=str(exc))
         if op == "runtime.capabilities":

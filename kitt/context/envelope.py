@@ -174,7 +174,7 @@ def _render_body(segment: ContextSegment) -> str:
     return _canonical(body)
 
 
-def lower_context_envelope(envelope: ContextEnvelope) -> str:
+def lower_context_envelope(envelope: ContextEnvelope, *, compact: bool = False) -> str:
     """Lower typed context for providers that only accept text.
 
     This is a one-way operation. No K.I.T.T. component is allowed to recover
@@ -186,6 +186,10 @@ def lower_context_envelope(envelope: ContextEnvelope) -> str:
             continue
         rendered = _render_body(segment)
         if not rendered:
+            continue
+        if compact:
+            # Keep provenance/trust boundaries while removing repetitive lifecycle metadata.
+            parts.append(f"[{segment.kind.value} trust={segment.trust.value}]\n{rendered}\n[/context]")
             continue
         header = (
             f"[KITT_CONTEXT kind={segment.kind.value} trust={segment.trust.value} "

@@ -278,7 +278,7 @@ class KittRuntime:
         compaction = CompactionService(
             database,
             session_tree,
-            summarizer=_build_compaction_summarizer(task_router),
+            summarizer=None if (config.economy_mode or config.workspace_file_tools_only) else _build_compaction_summarizer(task_router),
             keep_recent=config.compaction_keep_recent,
             artifact_store=artifacts,
             workspace_id=identity.id,
@@ -383,7 +383,7 @@ class KittRuntime:
             working_set=working_set,
             event_callback=lambda name, payload: events.publish(name, payload),
             config=config,
-            enable_context_summary=True,
+            enable_context_summary=not (config.economy_mode or config.workspace_file_tools_only),
         )
         processor.repository_index = repository_index
         processor.artifact_store = artifacts

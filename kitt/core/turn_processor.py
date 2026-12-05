@@ -719,7 +719,7 @@ class TurnProcessor(
         if enabled(self.config):
             runtime_definition["description"] = (
                 "Read and list workspace files, or write complete UTF-8 file content "
-                with user approval. repo.graph queries the local index (action: stats/query/neighbors/affected/path/hubs/communities; query, source, target, limit, hops). No commands, deletion, hidden paths or external files."
+                "with approval. repo.graph: action stats/query/neighbors/affected/path/hubs/communities; query/source/target/limit/hops. No shell, deletion or hidden/external paths."
             )
         return [runtime_definition]
 
@@ -736,9 +736,9 @@ class TurnProcessor(
                 "Call the tools structurally, never print tool syntax or pretend to execute. "
                 "For file creation or editing, use the write operation instead of printing code. "
                 "If no filename is specified, choose one suitable for the requested artifact. "
-                "Use repo.list once to inspect, repo.read for a file, and repo.write_file "
-                "with path and complete content to request an approved write. "
-                For architecture and impact questions, use repo.graph first (action query/affected/path/hubs/communities/stats); verify inferred edges against source. Wait for the host result. Report only verified effects. "
+                "Use repo.list only if needed, repo.read for missing evidence, and repo.write_file "
+                "with path and complete content for an approved write. Reuse prior results. "
+                "For architecture/impact use repo.graph; verify inferred edges. Report only verified effects. "
                 "Commands and other operations are unavailable in this profile."
             )
 
@@ -1216,7 +1216,7 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             contract_planning = str(getattr(cmd.security_context, "principal_type", "")).upper() == "CONTRACT_PLANNER"
             execution_slice = None
             architect_handoff = None
-            if llm_first_proxy or contract_planning or getattr(self.config, "workspace_file_tools_only", False):
+            if llm_first_proxy or contract_planning or getattr(self.config, "workspace_file_tools_only", False) or getattr(self.config, "economy_mode", False):
                 trace_event(
                     logger,
                     "architect.skipped",

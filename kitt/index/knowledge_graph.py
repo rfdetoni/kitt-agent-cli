@@ -129,8 +129,9 @@ def query_graph(index, args, *, visible_only=True):
         elif action=="communities":
             remaining=set(nodes)
             groups=[]
-            while remaining:
-                start=min(remaining,key=sortkey)
+            for start in sorted(nodes,key=sortkey):
+                if start not in remaining:
+                    continue
                 remaining.remove(start)
                 group=[start]
                 # Weak connected components, not Leiden clustering.

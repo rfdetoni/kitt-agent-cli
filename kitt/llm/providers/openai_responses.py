@@ -214,6 +214,20 @@ class OpenAIResponsesAdapter:
                         response = chunk.get("response")
                         if isinstance(response, dict):
                             completed_output = response.get("output")
+                            usage = response.get("usage")
+                            if isinstance(usage, dict) and request.usage_callback is not None:
+                                details = usage.get("input_tokens_details")
+                                output_details = usage.get("output_tokens_details")
+                                pairs = {
+                                    "prompt_tokens": usage.get("input_tokens"),
+                                    "completion_tokens": usage.get("output_tokens"),
+                                    "total_tokens": usage.get("total_tokens"),
+                                    "cached_tokens": details.get("cached_tokens") if isinstance(details, dict) else None,
+                                    "reasoning_tokens": output_details.get("reasoning_tokens") if isinstance(output_details, dict) else None,
+                                }
+                                observed = {key: value for key, value in pairs.items() if type(value) is int and value >= 0}
+                                if observed:
+                                    request.usage_callback(observed)
                             details = response.get("incomplete_details")
                             reason = details.get("reason") if isinstance(details, dict) else None
                             output_limited = (
@@ -286,7 +300,7 @@ class OpenAIResponsesAdapter:
             elif tools or self.chatgpt_plan:
                 text = "".join(text_parts)
                 # Reject malformed protocol-like text; never parse it into actions.
-                if re.search(r"(?i)(?:\\bto\\s*=\\s*kitt_runtime\\b|</?kitt-tool\\b|</?kitt-python-compute\\b)", text):
+                if re.search(r"(?i)(?:\bto\s*=\s*kitt_runtime\b|</?kitt-tool\b|</?kitt-python-compute\b)", text):
                     raise _invalid_call("Model emitted textual tool syntax.")
                 if text:
                     yield text

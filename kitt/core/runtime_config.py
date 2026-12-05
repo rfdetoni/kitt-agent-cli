@@ -113,6 +113,8 @@ class RuntimeConfig:
     tool_runtime_mode: str = "auto"
     safe_runtime_enabled: bool = True
     workspace_file_tools_only: bool = False
+    # Direct runtime construction retains the legacy assisted mode; CLI defaults via from_env.
+    economy_mode: bool = False
     architect_enabled: bool = True
     daemon_enabled: bool = True
     daemon_auto_start: bool = True
@@ -135,6 +137,7 @@ class RuntimeConfig:
         values = runtime_overrides(allowed)
         values.update(
             safe_runtime_enabled=_env_bool("KITT_SAFE_RUNTIME", values.get("safe_runtime_enabled", True)),
+            economy_mode=_env_bool("KITT_ECONOMY", values.get("economy_mode", True)),
             architect_enabled=_env_bool("KITT_ARCHITECT", values.get("architect_enabled", True)),
             daemon_enabled=_env_bool("KITT_DAEMON", values.get("daemon_enabled", True)),
             daemon_auto_start=_env_bool("KITT_DAEMON_AUTO_START", values.get("daemon_auto_start", True)),

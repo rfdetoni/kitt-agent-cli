@@ -357,6 +357,7 @@ class TurnContextMixin:
                 cmd.conversation_id,
                 isolated_turn_id=cmd.turn_id if cmd.no_history else None,
             ),
+            deterministic_only=getattr(self.config, "economy_mode", False),
             attempt_callback=reserve_classifier_attempt,
             usage_callback=observe_classifier_usage,
         )
@@ -415,7 +416,7 @@ class TurnContextMixin:
                 ).estimated_usd,
                 stage="classifier",
             )
-        sf_client = semantic_filter.llm_client
+        sf_client = None if getattr(self.config, "economy_mode", False) else semantic_filter.llm_client
         task, plan = filter_res.task, filter_res.plan
 
         if cmd.mode == "plan":
@@ -508,6 +509,9 @@ class TurnContextMixin:
                 pass
         retrieval_ratio = max(0.05, min(float(retrieval_ratio), 0.75))
         max_retrieval_cap = getattr(self.config, "max_context_retrieval_tokens", 8192)
+        economy = getattr(self.config, "economy_mode", False) or getattr(self.config, "workspace_file_tools_only", False)
+        if economy:
+            max_retrieval_cap = min(max_retrieval_cap, 1536)
         retrieval_budget = min(
             max_retrieval_cap,
             max(1024, int(exe_profile.context_window * retrieval_ratio))
@@ -524,7 +528,7 @@ class TurnContextMixin:
         context_map_str = "\n\n".join(b.content for b in context_blocks)
         build_stats = getattr(self.context_engine, "last_build_stats", {}) if needs_project_context else {}
 
-        if self.enable_context_summary:
+        if self.enable_context_summary and not economy:
             sources = self._source_context_excerpt([block.path for block in context_blocks])
             overview = []
             if any(term in cmd.prompt.lower() for term in ("projeto", "project")):
@@ -587,9 +591,9 @@ class TurnContextMixin:
             self.skill_loader.load(s, max_chars=self.config.max_skill_body_chars)
             for s in selected_skills
         ) if selected_skills else "No specific skills loaded."
-        if getattr(self.config, "workspace_file_tools_only", False):
+        if economy:
             from kitt.skills.skill_manager import sanitize_prompt_text
-            match = re.match(r"^/skill:([A-Za-z0-9_.-]{1,100})(?:\\s|$)", cmd.prompt)
+            match = re.match(r"^/skill:([A-Za-z0-9_.-]{1,100})(?:\s|$)", cmd.prompt)
             if match:
                 skill = next((s for s in self.skill_manager.list_skills()
                               if s.trusted and s.name == match.group(1)), None)
@@ -615,6 +619,7 @@ class TurnContextMixin:
                              workspace_id: str, budget: PromptBudget,
                              exposed_tools: Optional[List[str]] = None,
                              execution_slice: Any = None) -> tuple:
+        economy = getattr(self.config, "economy_mode", False) or getattr(self.config, "workspace_file_tools_only", False)
         mandatory_constraints = [c.text for c in task.constraints if c.mandatory]
         use_agent_prompt = bool(plan.enabled_tools) or agent_addressed
         tools_for_contract = exposed_tools if exposed_tools is not None else plan.enabled_tools
@@ -674,7 +679,7 @@ class TurnContextMixin:
             else ""
         )
         memory_context = ""
-        if plan.enabled_tools and not cmd.no_history:
+        if plan.enabled_tools and not cmd.no_history and not economy:
             from kitt.context.query_plan import task_retrieval_text
 
             # Recall uses the original task, not the potentially large durable
@@ -1048,7 +1053,7 @@ class TurnContextMixin:
         sys_prompt = (
             base_sys
             if llm_first_proxy or (not plan.enabled_tools and not has_project_context)
-            else lower_context_envelope(context_envelope)
+            else lower_context_envelope(context_envelope, compact=economy)
         )
         allocated["total_input_tokens"] = (
             TokenCounter.count_tokens(principal_task_prompt)
@@ -1064,6 +1069,10 @@ class TurnContextMixin:
             )
         )
         allocated["context_envelope_tokens"] = envelope_token_cost(context_envelope)
+        # Native schemas travel separately; include them in the local budget estimate.
+        if str(getattr(exe_profile, "protocol", "")).lower() in {"openai-responses", "openai-chatgpt-plan"} and tool_definitions:
+            import json
+            allocated["total_input_tokens"] += TokenCounter.count_tokens(json.dumps(tool_definitions, ensure_ascii=False, separators=(",", ":")))
 
         request = ExecutionRequest(
             system_prompt=sys_prompt,
