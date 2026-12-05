@@ -112,7 +112,10 @@ class MCPManager:
                 return await action(client)
             return None
 
-        coroutine = asyncio.wait_for(execute(), timeout=timeout)
+        async def bounded():
+            return await asyncio.wait_for(execute(), timeout=timeout)
+
+        coroutine = bounded()
         try:
             future = asyncio.run_coroutine_threadsafe(coroutine, loop)
         except RuntimeError:

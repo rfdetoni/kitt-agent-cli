@@ -182,3 +182,127 @@ def query_catalog(registry, args, *, capabilities, operations, scoped=False, ski
     return {"entries": [entry for _, _, entry in page], "total": len(matches),
             "next_offset": next_offset if next_offset < len(matches) else None,
             "source": "live_local_catalog", "invocations": 0}
+
+
+# Remote access is deliberately separate from the local metadata catalog.
+# Resource URIs are opaque server identifiers, never local paths or URLs to fetch.
+_REMOTE_ROOTS = ("kitt://resources/mcp/", "kitt://skills/mcp/")
+_REMOTE_SERVER = re.compile(r"[a-z0-9_.-]{1,128}\Z")
+_REMOTE_KEY = re.compile(r"[a-f0-9]{64}\Z")
+
+
+def _remote_path(path):
+    for root in _REMOTE_ROOTS:
+        if path.startswith(root):
+            server, _, key = path[len(root):].partition("/")
+            if not _REMOTE_SERVER.fullmatch(server) or server in {".", ".."}:
+                raise ValueError("An exact MCP server id is required")
+            if key and not _REMOTE_KEY.fullmatch(key):
+                raise ValueError("Invalid remote resource identifier")
+            return root, server, key
+    return None
+
+
+def is_remote_request(args):
+    if not isinstance(args, dict):
+        return False
+    prefix = args.get("prefix", "")
+    paths = args.get("paths", [])
+    return (isinstance(prefix, str) and prefix.startswith(_REMOTE_ROOTS)) or (
+        isinstance(paths, list) and any(isinstance(path, str) and path.startswith(_REMOTE_ROOTS) for path in paths))
+
+
+async def _query_remote_client(client, args, root, server):
+    if "resources" not in client._server_capabilities:
+        raise ValueError("MCP server does not advertise resources")
+    resources = await client.list_resources(use_cache=True)
+    entries = {}
+    for item in resources:
+        uri = item.uri
+        if not isinstance(uri, str) or not uri or len(uri) > 4096:
+            continue
+        name = str(item.name or "")[:160]
+        skill = name.casefold() == "skill.md" or uri.rsplit("/", 1)[-1].casefold() == "skill.md"
+        if root == _REMOTE_ROOTS[1] and not skill:
+            continue
+        path = root + server + "/" + hashlib.sha256(uri.encode("utf-8")).hexdigest()
+        entries[path] = (item, {"path": path,
+                               "kind": "remote_skill_document" if skill and root == _REMOTE_ROOTS[1] else "mcp_resource",
+                               "name": name, "description": str(item.description or "")[:240],
+                               "untrusted": True})
+    if args.get("action") == "read":
+        results = []
+        # Deduplicate repeated paths within a batch, including cache misses.
+        for path in dict.fromkeys(args["paths"]):
+            pair = entries.get(path)
+            if pair is None:
+                results.append({"path": path, "error": "Resource not present in server catalog"})
+                continue
+            item, metadata = pair
+            row = dict(metadata)
+            body = await client.read_resource(item.uri, use_cache=True)
+            data = body.encode("utf-8")
+            if len(data) > MAX_BYTES:
+                row["error"] = "Resource exceeds 16 KiB"
+            else:
+                row.update(body=body, sha256=hashlib.sha256(data).hexdigest())
+                if len(_encoded(results + [row])) > MAX_BYTES:
+                    row.pop("body", None)
+                    row["error"] = "Batch byte budget exhausted"
+            results.append(row)
+        return {"entries": results, "source": "operator_selected_mcp", "untrusted": True,
+                "cache_ttl_seconds": 30, "skills_executable": False}
+    terms = _terms(args.get("query", ""))
+    matches = []
+    for path, (_, row) in entries.items():
+        score = _rank(terms, row["name"], row["description"])
+        if terms and not score:
+            continue
+        matches.append((-score, path, row))
+    offset, limit = args.get("offset", 0), args.get("limit", 10)
+    page = nsmallest(offset + limit, matches, key=lambda item: item[:2])[offset:]
+    # Long metadata must not expand the total encoded response unboundedly.
+    rows = []
+    for _, _, row in page:
+        if len(_encoded(rows + [row])) > MAX_BYTES:
+            break
+        rows.append(row)
+    next_offset = offset + len(rows)
+    return {"entries": rows, "total": len(matches),
+            "next_offset": next_offset if rows and next_offset < len(matches) else None,
+            "source": "operator_selected_mcp", "untrusted": True,
+            "cache_ttl_seconds": 30, "skills_executable": False}
+
+
+def query_remote_catalog(registry, args, *, security_context, capabilities):
+    action = validate_args(args)
+    if (security_context is None or security_context.is_path_scoped
+            or security_context.principal_type != "USER"
+            or CAP_MCP_CALL not in capabilities
+            or CAP_MCP_CALL not in security_context.capabilities):
+        raise ValueError("Remote VFS requires a full-workspace USER with MCP capability")
+    from kitt.security.workspace_file_surface import enabled
+    if enabled(getattr(registry, "runtime_config", None)):
+        raise ValueError("Remote VFS unavailable in restricted mobile mode")
+    manager = getattr(registry, "mcp_manager", None)
+    if manager is None:
+        raise ValueError("MCP manager unavailable")
+    if action == "read":
+        parsed = [_remote_path(path) for path in args["paths"]]
+        if any(part is None or not part[2] for part in parsed):
+            raise ValueError("Remote reads require exact catalog resource paths")
+        root, server, _ = parsed[0]
+        if any(part[:2] != (root, server) for part in parsed):
+            raise ValueError("A remote read batch must target one server and one catalog")
+    else:
+        parsed = _remote_path(args.get("prefix", ""))
+        if parsed is None or parsed[2]:
+            raise ValueError("Remote listing requires an exact server prefix")
+        root, server, _ = parsed
+    if not manager.on_demand_selected(server):
+        raise ValueError("Server is not selected for remote VFS")
+    from kitt.extensions.errors import MCPError
+    try:
+        return manager.run_selected_sync(server, lambda client: _query_remote_client(client, args, root, server))
+    except MCPError as exc:
+        raise ValueError("Remote MCP catalog unavailable") from exc

@@ -304,13 +304,16 @@ class SafeRuntime(_core.SafeRuntime):
         if op == "vfs.catalog":
             if security_context is None:
                 return SafeRuntimeResult(False, op, error="VFS requires an authenticated execution principal")
-            from kitt.runtime.virtual_catalog import query_catalog
+            from kitt.runtime.virtual_catalog import query_catalog, is_remote_request, query_remote_catalog
             from kitt.security.workspace_file_surface import enabled, OPERATIONS
             mobile = enabled(getattr(self.registry, "runtime_config", None))
             operations = [name for name, spec in self.operation_registry.items()
                           if (not mobile or name in OPERATIONS)
                           and spec.required_capability in capabilities]
             try:
+                if is_remote_request(args):
+                    return SafeRuntimeResult(True, op, data=query_remote_catalog(
+                        self.registry, args, security_context=security_context, capabilities=capabilities))
                 return SafeRuntimeResult(True, op, data=query_catalog(
                     self.registry, args, capabilities=capabilities, operations=operations,
                     scoped=security_context.is_path_scoped))
