@@ -1668,6 +1668,8 @@ Use read_file/search/repository_map for project data and pass only selected JSON
                     yield TurnFailed(error=f"Write verification failed: {exc}")
                     return
                 self.pending_actions.pop(turn_id, None)
+                if hasattr(self.context_engine, "mark_dirty"):
+                    self.context_engine.mark_dirty([receipt["path"]])
                 yield ToolCompleted(tool_name="write_file", success=True,
                     output="Verified workspace write", call_id=pa.approval_request_id,
                     metadata={"workspace_write": receipt})

@@ -56,7 +56,7 @@ class ACPServer:
                 "toolCallId": event.turn_id, "title": event.tool_name,
                 "kind": "other", "status": "pending",
             }
-            if getattr(self.runtime.config, "workspace_file_tools_only", False) and event.tool_name == "write_file":
+            if getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False) and event.tool_name == "write_file":
                 tool_call.update(kind="edit", rawInput={
                     "path": event.args.get("path"), "content": event.args.get("content"),
                 })
@@ -117,6 +117,8 @@ class ACPServer:
         streamed = ""
         stopped = "end_turn"
         failure_detail = None
+        pending_approval = None
+        pending_call_id = None
         try:
             async for event in self.runtime.processor.arun_turn(cmd):
                 if isinstance(event, TextDelta):
@@ -135,6 +137,7 @@ class ACPServer:
                                 "content": {"type": "text", "text": suffix},
                             })
                 elif isinstance(event, ToolStarted):
+                    pending_call_id = event.call_id or event.tool_name
                     await self._notification(session_id, {
                         "sessionUpdate": "tool_call", "toolCallId": event.call_id or event.tool_name,
                         "title": (str(event.args.get("operation") or event.tool_name) if event.tool_name == "kitt_runtime" else event.tool_name),
@@ -147,57 +150,9 @@ class ACPServer:
                         "status": "completed" if event.success else "failed",
                     })
                 elif isinstance(event, ApprovalRequired):
-                    accepted = await self._request_permission(session_id, event)
-                    if not accepted:
-                        for _ in self.runtime.processor.cancel_turn(
-                            cmd.turn_id, "ACP approval denied or timed out", conversation_id=session_id,
-                        ):
-                            pass
-                        stopped = "refusal"
-                        break
-                    # No client-supplied grant is trusted. Only the host can
-                    # issue a nonce-bound authorization for this pending action.
-                    grant = self.runtime.approval.issue_grant(
-                        event.turn_id, session_id, event.workspace_id,
-                        event.action_hash, approval_id=event.approval_request_id,
-                    )
-                    from kitt.ui.fallback import _stream_iterator
-                    async for resumed in _stream_iterator(
-                        self.runtime.processor.continue_turn(event.turn_id, grant)
-                    ):
-                        if isinstance(resumed, TextDelta):
-                            streamed += resumed.delta
-                            await self._notification(session_id, {
-                                "sessionUpdate": "agent_message_chunk",
-                                "content": {"type": "text", "text": resumed.delta},
-                            })
-                        elif isinstance(resumed, TurnCompleted):
-                            if resumed.response and resumed.response.startswith(streamed):
-                                suffix = resumed.response[len(streamed):]
-                                if suffix:
-                                    await self._notification(session_id, {
-                                        "sessionUpdate": "agent_message_chunk",
-                                        "content": {"type": "text", "text": suffix},
-                                    })
-                        elif isinstance(resumed, ToolCompleted):
-                            receipt = resumed.metadata.get("workspace_write")
-                            await self._notification(session_id, {
-                                "sessionUpdate": "tool_call_update",
-                                "toolCallId": resumed.call_id or resumed.tool_name,
-                                "status": "completed" if resumed.success else "failed",
-                                **({"rawOutput": {"workspace_write": receipt}} if receipt else {}),
-                            })
-                        elif isinstance(resumed, (TurnBlocked, TurnFailed)):
-                            stopped = "refusal"
-                            failure_detail = resumed.reason if isinstance(resumed, TurnBlocked) else resumed.error
-                            await self._notification(session_id, {
-                                "sessionUpdate": "agent_message_chunk",
-                                "content": {"type": "text", "text": "Operação não concluída: " +
-                                    (resumed.reason if isinstance(resumed, TurnBlocked) else resumed.error)},
-                            })
-                        elif isinstance(resumed, TurnCancelled):
-                            stopped = "cancelled"
-                    break
+                    pending_approval = event
+                    # Drain the original producer before approval resume. Breaking
+                    # here would mark the waiting turn cancelled.
                 elif isinstance(event, TurnCancelled):
                     stopped = "cancelled"
                     break
@@ -210,10 +165,76 @@ class ACPServer:
                             (event.reason if isinstance(event, TurnBlocked) else event.error)},
                     })
                     break
+            if pending_approval is not None and stopped == "end_turn":
+                accepted = await self._request_permission(session_id, pending_approval)
+                if not accepted:
+                    for _ in self.runtime.processor.cancel_turn(
+                        cmd.turn_id, "ACP approval denied or timed out", conversation_id=session_id,
+                    ):
+                        pass
+                    stopped = "refusal"
+                else:
+                    grant = self.runtime.approval.issue_grant(
+                        pending_approval.turn_id, session_id, pending_approval.workspace_id,
+                        pending_approval.action_hash, approval_id=pending_approval.approval_request_id,
+                    )
+                    from kitt.ui.fallback import _stream_iterator
+                    async for resumed in _stream_iterator(
+                        self.runtime.processor.continue_turn(pending_approval.turn_id, grant)
+                    ):
+                        if isinstance(resumed, TextDelta):
+                            streamed += resumed.delta
+                            await self._notification(session_id, {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": resumed.delta},
+                            })
+                        elif isinstance(resumed, TurnCompleted):
+                            if resumed.response:
+                                suffix = resumed.response[len(streamed):] if resumed.response.startswith(streamed) else "\n" + resumed.response
+                                if suffix:
+                                    await self._notification(session_id, {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": {"type": "text", "text": suffix},
+                                    })
+                        elif isinstance(resumed, ToolCompleted):
+                            receipt = resumed.metadata.get("workspace_write")
+                            await self._notification(session_id, {
+                                "sessionUpdate": "tool_call_update",
+                                "toolCallId": pending_call_id or resumed.call_id or resumed.tool_name,
+                                "status": "completed" if resumed.success else "failed",
+                                **({"rawOutput": {"workspace_write": receipt}} if receipt else {}),
+                            })
+                        elif isinstance(resumed, (TurnBlocked, TurnFailed)):
+                            stopped = "refusal"
+                            failure_detail = resumed.reason if isinstance(resumed, TurnBlocked) else resumed.error
+                            await self._notification(session_id, {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "Operação não concluída: " + failure_detail},
+                            })
+                        elif isinstance(resumed, TurnCancelled):
+                            stopped = "cancelled"
             result = {"stopReason": stopped}
-            if failure_detail and getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
-                from kitt.llm.http_security import sanitize_remote_text
-                result["_meta"] = {"kittError": sanitize_remote_text(failure_detail, max_chars=16000)}
+            if getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
+                meta = {}
+                if failure_detail:
+                    from kitt.llm.http_security import sanitize_remote_text
+                    meta["kittError"] = sanitize_remote_text(failure_detail, max_chars=16000)
+                processor = self.runtime.processor
+                snapshot = getattr(processor, "execution_budget_snapshots", {}).get(cmd.turn_id)
+                if snapshot is None:
+                    budget = getattr(processor, "execution_budgets", {}).get(cmd.turn_id)
+                    snapshot = budget.snapshot() if budget is not None else None
+                if isinstance(snapshot, dict) and isinstance(snapshot.get("usage"), dict):
+                    usage = snapshot["usage"]
+                    meta["kittUsage"] = {
+                        "turnId": cmd.turn_id,
+                        **{key: max(0, int(usage.get(key, 0))) for key in (
+                            "model_calls", "input_tokens", "output_tokens", "total_tokens", "tool_calls",
+                        )},
+                        "accounting": "provider_usage_when_available_otherwise_estimated",
+                    }
+                if meta:
+                    result["_meta"] = meta
             await self._send({"jsonrpc": "2.0", "id": request_id, "result": result})
         except Exception as exc:
             await self._send({"jsonrpc": "2.0", "id": request_id,
