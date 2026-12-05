@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from kitt.context_filter.fallback import is_workspace_creation_request
-from kitt.core.turn_events import ToolCompleted, ToolStarted, TurnFailed
+from kitt.core.turn_events import TextDelta, ToolCompleted, ToolStarted, TurnFailed
 from kitt.core.turn_tool_helpers import _goal_contract_uses_outer_verification
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
 
@@ -575,6 +575,8 @@ def requires_workspace_mutation(processor: Any, cmd: Any) -> bool:
     mode = str(getattr(cmd, "mode", "auto") or "auto").lower()
     if mode in {"plan", "ask"}:
         return False
+    if mode == "code" and getattr(getattr(processor, "config", None), "workspace_file_tools_only", False):
+        return True
 
     prompt = str(getattr(cmd, "prompt", "") or "")
     session_state = getattr(processor, "session_state", None)
@@ -798,6 +800,7 @@ def run_completion_guard(
     ledger = _ProgressAwareExecutionLedger()
     failed_mutations: dict[str, str] = {}
     mutation_required = requires_workspace_mutation(processor, cmd)
+    restricted_files = getattr(getattr(processor, "config", None), "workspace_file_tools_only", False)
     task = getattr(getattr(processor, "session_state", None), "last_task", None)
     contract = build_completion_contract(
         str(getattr(cmd, "prompt", "") or ""),
@@ -819,6 +822,10 @@ def run_completion_guard(
         )
         try:
             for event, response, messages in stream:
+                if restricted_files and mutation_required and isinstance(event, TextDelta) and not ledger.successful_mutations:
+                    # A provisional prose/code response is not a completed write.
+                    # The accepted final response is delivered by TurnCompleted.
+                    continue
                 if event is None and response is not None and messages is not None:
                     terminal = (response, messages)
                     continue
@@ -902,7 +909,12 @@ def run_completion_guard(
                         {"role": "assistant", "content": response},
                         {
                             "role": "user",
-                            "content": _forward_progress_retry_message(stall),
+                            "content": (
+                                "The requested file has not been written. Use one declared native "
+                                "workspace write tool with a relative path and complete contents. "
+                                "Do not return source code as a chat message. Wait for user approval."
+                                if restricted_files else _forward_progress_retry_message(stall)
+                            ),
                         },
                     ]
                 )
@@ -994,7 +1006,11 @@ def run_completion_guard(
         retry_messages = list(messages)
         recovery_parts: list[str] = []
         if mutation_missing or deferred_implementation:
-            recovery_parts.append(_required_mutation_retry_message())
+            recovery_parts.append(
+                "The requested file has not been written. Call the declared native workspace "
+                "write tool with a relative filename and full content. Wait for the host receipt."
+                if restricted_files else _required_mutation_retry_message()
+            )
         if contract_issues:
             recovery_parts.append(_contract_retry_message(contract_issues))
             if ledger.failed_validations:

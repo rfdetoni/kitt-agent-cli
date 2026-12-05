@@ -45,6 +45,8 @@ def execute_read_batch(
     elif set(arguments) != {'calls'}:
         return SafeRuntimeResult(False, 'repo.batch_read', error='unknown batch fields')
 
+    from kitt.security.workspace_file_surface import enabled
+    mobile = enabled(getattr(getattr(runtime, "registry", None), "runtime_config", None))
     prepared: list[tuple[str, str, dict[str, Any]]] = []
     ids: set[str] = set()
     for raw in raw_calls:
@@ -81,7 +83,15 @@ def execute_read_batch(
             if not (1 <= max_tokens <= 1200 and 1 <= max_results <= 20):
                 return SafeRuntimeResult(False, 'repo.batch_read', error='repo.search limits exceeded')
         ids.add(identifier)
-        prepared.append((identifier, operation, dict(child_args)))
+        child_args = dict(child_args)
+        if mobile:
+            if operation == "repo.read":
+                child_args.setdefault("start_line", start_line)
+                child_args.setdefault("end_line", end_line)
+            elif operation == "repo.list":
+                child_args["limit"] = min(30, int(child_args.get("limit", 30)))
+                child_args["depth"] = min(2, int(child_args.get("depth", 1)))
+        prepared.append((identifier, operation, child_args))
 
     def invoke(call: tuple[str, str, dict[str, Any]]) -> dict[str, Any]:
         identifier, operation, child_args = call
@@ -99,8 +109,11 @@ def execute_read_batch(
 
     # Only disjoint read operations are permitted; there are no writes, nested
     # batches, calls with side effects or model-controlled executor functions.
-    with ThreadPoolExecutor(max_workers=min(4, len(prepared))) as pool:
-        rows = list(pool.map(invoke, prepared))
+    if mobile or len(prepared) == 1:
+        rows = [invoke(call) for call in prepared]
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(prepared))) as pool:
+            rows = list(pool.map(invoke, prepared))
     try:
         result_size = len(json.dumps(rows, ensure_ascii=False, default=str).encode('utf-8'))
     except (TypeError, ValueError):
@@ -127,7 +140,7 @@ def execute_read_batch(
         data={'calls': rows},
         error=error,
         metadata={
-            'calls': len(rows), 'parallel': min(4, len(rows)),
+            'calls': len(rows), 'parallel': 1 if mobile else min(4, len(rows)),
             'succeeded': len(rows) - len(failed),
             'failed_ids': [row['id'] for row in failed],
         },

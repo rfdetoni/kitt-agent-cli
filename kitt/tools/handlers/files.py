@@ -295,7 +295,9 @@ class WriteFileHandler:
                 return ToolResult(False, "", "expected_content_hash mismatch")
 
             try:
-                formatting_engine = getattr(ctx.registry, "formatting_engine", None)
+                from kitt.security.workspace_file_surface import enabled
+                exact_content = enabled(getattr(ctx.registry, "runtime_config", None))
+                formatting_engine = None if exact_content else getattr(ctx.registry, "formatting_engine", None)
                 prepared = (
                     formatting_engine.prepare_content(
                         relative,
@@ -317,7 +319,8 @@ class WriteFileHandler:
                     f"{exc}. Retry repo.write_file with normal language/project "
                     "indentation and line breaks.",
                 )
-            content = prepared.content
+            if not exact_content:
+                content = prepared.content
             if len(content.encode("utf-8")) > DEFAULT_MAX_FILE_BYTES:
                 return ToolResult(
                     False,
@@ -373,12 +376,12 @@ class WriteFileHandler:
                 "path": relative,
                 "changeset": changeset,
                 "formatting": {
-                    "normalized": prepared.normalized or bool(formatting_details.get("healed")),
+                    "normalized": not exact_content and (prepared.normalized or bool(formatting_details.get("healed"))),
                     "strategy": formatting_details.get("strategy") or prepared.strategy,
                     "language": formatting_details.get("language") or prepared.language,
                     "formatter": formatting_details.get("formatter"),
                     "contract": ".kitt/formatting.json",
-                    "healed": bool(formatting_details.get("healed")) or prepared.normalized,
+                    "healed": not exact_content and (bool(formatting_details.get("healed")) or prepared.normalized),
                 },
             },
         )

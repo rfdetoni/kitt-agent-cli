@@ -28,6 +28,7 @@ from kitt.context_filter.prompt_budget import PromptBudget, TokenCounter
 from kitt.context.tool_receipts import (
     compact_consumed_tool_results as compact_tool_results,
     externalize_large_tool_results,
+    mobile_context_under_pressure,
 )
 from kitt.context.token_ledger import TokenLedger
 from kitt.context_filter.deterministic_extractor import DeterministicExtractor
@@ -344,7 +345,8 @@ class TurnProcessor(
         if _reverse_proxy_identity(profile) is not None:
             return 0
         artifact_store = getattr(self, "artifact_store", None)
-        if artifact_store is not None and conversation_id:
+        if (artifact_store is not None and conversation_id
+                and not getattr(self.config, "workspace_file_tools_only", False)):
             externalize_large_tool_results(
                 messages,
                 store=artifact_store,
@@ -358,6 +360,21 @@ class TurnProcessor(
             min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
             max_excerpt_chars=max(80, int(self.config.tool_receipt_excerpt_chars)),
         )
+
+    def _mobile_context_pressure(self, messages, system_prompt, profile):
+        if (_reverse_proxy_identity(profile) is not None
+                or not getattr(self.config, "workspace_file_tools_only", False)):
+            return False
+        available = PromptBudget(profile.context_window, profile.max_output_tokens).max_input_tokens
+        used = self._token_ledger_instance().total_input_tokens(system_prompt, messages)
+        return mobile_context_under_pressure(used, available)
+
+    def _mobile_context_fits(self, messages, system_prompt, profile):
+        if (_reverse_proxy_identity(profile) is not None
+                or not getattr(self.config, "workspace_file_tools_only", False)):
+            return True
+        available = PromptBudget(profile.context_window, profile.max_output_tokens).max_input_tokens
+        return self._token_ledger_instance().total_input_tokens(system_prompt, messages) <= available
 
     def _fit_tool_output(
         self,
@@ -397,6 +414,11 @@ class TurnProcessor(
         used = self._token_ledger_instance().total_input_tokens(system_prompt, messages)
         if used <= available:
             return
+        if getattr(self.config, "workspace_file_tools_only", False):
+            # The live loop has already compacted consumed results. Never truncate
+            # the original user request, native call envelopes or unconsumed output.
+            # The restricted dispatch guard stops rather than sending an oversized prompt.
+            return
         excess = used - available
         for index in range(1, len(messages)):
             if excess <= 0:
@@ -411,7 +433,8 @@ class TurnProcessor(
             # envelopes corrupts JSON/tool protocol and causes reverse-proxy session resets.
             if message.get("role") == "assistant" and ("<kitt-tool>" in current or "</kitt-tool>" in current):
                 continue
-            if message.get("role") == "user" and "result from the host" in current[:512].lower():
+            if message.get("role") == "user" and ("result from the host" in current[:512].lower()
+                    or current.startswith("[KITT TOOL RECEIPT]")):
                 continue
             current_tokens = TokenCounter.count_tokens(current)
             if current_tokens <= 64:
@@ -475,7 +498,11 @@ class TurnProcessor(
             )
         return caps
 
-    async def arun_turn(self, cmd: TurnCommand):
+    def arun_turn_with_approval(self, cmd: TurnCommand, approval_handler):
+        """Keep the restricted ACP turn alive across operator decisions."""
+        return self.arun_turn(cmd, approval_handler=approval_handler)
+
+    async def arun_turn(self, cmd: TurnCommand, *, approval_handler=None):
         """Stream the blocking synchronous turn loop without blocking asyncio.
 
         Providers and host tools are intentionally synchronous today. Run the
@@ -488,6 +515,16 @@ class TurnProcessor(
         queue: _asyncio.Queue = _asyncio.Queue(maxsize=128)
         sentinel = object()
         stop = threading.Event()
+        from queue import Queue, Empty
+        decisions = Queue(maxsize=1)
+
+        def await_approval():
+            while not stop.is_set() and not self._cancel_requested(cmd.turn_id):
+                try:
+                    return decisions.get(timeout=0.1)
+                except Empty:
+                    continue
+            return None
 
         def put(item, timeout: float = 30.0) -> bool:
             if stop.is_set():
@@ -503,6 +540,8 @@ class TurnProcessor(
         def produce() -> None:
             iterator = None
             try:
+                if approval_handler is not None:
+                    cmd._inline_approval = await_approval
                 iterator = self.run_turn(cmd)
                 for event in iterator:
                     if stop.is_set() or not put(event):
@@ -516,6 +555,8 @@ class TurnProcessor(
                         iterator.close()
                     except Exception:
                         pass
+                if approval_handler is not None:
+                    cmd.__dict__.pop("_inline_approval", None)
                 if not stop.is_set():
                     put(sentinel, timeout=5.0)
 
@@ -589,6 +630,17 @@ class TurnProcessor(
                     stream_completed = True
                     break
                 yield item
+                if approval_handler is not None:
+                    from kitt.core.turn_events import ApprovalRequired
+                    if isinstance(item, ApprovalRequired):
+                        grant = None
+                        try:
+                            if not self._cancel_requested(cmd.turn_id):
+                                grant = await approval_handler(item)
+                        except Exception:
+                            logger.exception("Inline approval handler failed for turn %s", cmd.turn_id)
+                        finally:
+                            decisions.put_nowait(grant)
         finally:
             # A cancelled producer may remain blocked in synchronous provider
             # code. Release logical turn capacity immediately, but keep its
@@ -664,7 +716,8 @@ class TurnProcessor(
         }
         edits = edit_orders.get(str(edit_strategy or ""), default_edits)
         preferred_order = (
-            "repo.read", "repo.list", "repo.batch_read", "repo.search", "repo.inspect_symbol",
+            "repo.read", "repo.list", "repo.graph", "repo.batch_read", "repo.search", "vfs.catalog",
+            "mcp.discover", "mcp.describe", "mcp.call", "repo.inspect_symbol",
             "repo.read_symbol", "repo.references",
             "flow.execute", "program.execute",
             "plan.submit", "plan.inspect", "plan.next", "plan.dispatch", "plan.dispatch_ready", "plan.verify", "plan.checkpoint",
@@ -706,6 +759,9 @@ class TurnProcessor(
             planned_tools or enabled_tools,
             edit_strategy=edit_strategy,
         )
+        from kitt.security.workspace_file_surface import enabled, OPERATIONS
+        if enabled(self.config):
+            operations = tuple(op for op in operations if op in OPERATIONS)
         runtime_definition = dict(definitions[0])
         runtime_args = dict(runtime_definition.get("args") or {})
         runtime_args["operation"] = {
@@ -713,6 +769,11 @@ class TurnProcessor(
             "enum": list(operations),
         }
         runtime_definition["args"] = runtime_args
+        if enabled(self.config):
+            runtime_definition["description"] = (
+                "Read and list workspace files, or write complete UTF-8 file content "
+                "with approval. repo.graph queries dependencies. repo.batch_read {calls:[{id,operation,arguments}]} groups up to 4 independent reads. vfs.catalog {action:list/search/read,prefix?,query?,paths?,limit?,offset?} discovers skills/tools. No shell, deletion or hidden/external paths."
+            )
         return [runtime_definition]
 
     def _tool_instructions(
@@ -721,6 +782,18 @@ class TurnProcessor(
     ) -> str:
         if not enabled_tools:
             return "No host tools are enabled. Answer directly."
+        from kitt.security.workspace_file_surface import enabled
+        if enabled(self.config):
+            return (
+                "Use only declared host tools with workspace-relative paths. "
+                "Call the tools structurally, never print tool syntax or pretend to execute. "
+                "For file creation or editing, use the write operation instead of printing code. "
+                "If no filename is specified, choose one suitable for the requested artifact. "
+                "Use repo.list only if needed, repo.read for missing evidence, and repo.write_file "
+                "with path and complete content for an approved write. Reuse prior results. "
+                "For architecture/impact use repo.graph; verify inferred edges. Batch independent reads. Use vfs.catalog for skills and tool metadata. Report only verified effects. "
+                "Commands and other operations are unavailable in this profile."
+            )
 
         if agent_envelope and "kitt_runtime" in enabled_tools and len(enabled_tools) == 1:
             # The gateway already receives the exact tool schema separately.
@@ -1196,7 +1269,7 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             contract_planning = str(getattr(cmd.security_context, "principal_type", "")).upper() == "CONTRACT_PLANNER"
             execution_slice = None
             architect_handoff = None
-            if llm_first_proxy or contract_planning:
+            if llm_first_proxy or contract_planning or getattr(self.config, "workspace_file_tools_only", False) or getattr(self.config, "economy_mode", False):
                 trace_event(
                     logger,
                     "architect.skipped",
@@ -1287,6 +1360,9 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             )
             if browser_authorities:
                 exposed_tools = ["kitt_runtime"]
+            if getattr(self.config, "workspace_file_tools_only", False):
+                planned_authorities = list(plan.enabled_tools)
+                exposed_tools = ["kitt_runtime"] if planned_authorities else []
             if contract_planning:
                 planned_authorities = []
                 exposed_tools = []
@@ -1333,6 +1409,11 @@ Use read_file/search/repository_map for project data and pass only selected JSON
                 if llm_first_proxy
                 else self._agent_route_for_task(task, cmd.mode, cmd.prompt)
             )
+            if getattr(self.config, "workspace_file_tools_only", False):
+                from kitt.core.completion_guard import requires_workspace_mutation
+                # Do not route restricted native file turns through the
+                # browser-only agent-contract completion bypass.
+                agent_route = "code-generation" if requires_workspace_mutation(self, cmd) else "chat"
             request = replace(request, agent_route=agent_route)
             for ev, resp, msgs in self._execute_tool_loop(
                 cmd, request, exe_profile, exe_client, workspace_id, security_context,
@@ -1463,6 +1544,8 @@ Use read_file/search/repository_map for project data and pass only selected JSON
         self,
         turn_id: str,
         grant: Any,
+        *,
+        inline: bool = False,
     ) -> Iterator[TurnEvent]:
         if grant is None:
             yield TurnFailed(error="No valid approval grant provided; tool requires explicit user confirmation (ASK policy).")
@@ -1629,6 +1712,30 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             return
 
         if res is not None and res.success:
+            from kitt.security.workspace_file_surface import enabled, verify_write
+            if enabled(self.config) and pa.tool_name == "write_file":
+                from kitt.core.turn_events import ToolCompleted
+                try:
+                    receipt = {**dict((res.metadata or {}).get("workspace_write") or {}),
+                               **verify_write(self.root_path, pa.normalized_args)}
+                except (ValueError, OSError) as exc:
+                    self.pending_actions.pop(turn_id, None)
+                    yield TurnFailed(error=f"Write verification failed: {exc}")
+                    return
+                self.pending_actions.pop(turn_id, None)
+                if hasattr(self.context_engine, "mark_dirty"):
+                    self.context_engine.mark_dirty([receipt["path"]])
+                if inline:
+                    res.metadata = {**(res.metadata or {}), "workspace_write": receipt}
+                    res.output = f"Verified workspace write: {receipt['path']} ({receipt['bytes']} bytes)."
+                    return res
+                yield ToolCompleted(tool_name="write_file", success=True,
+                    output="Verified workspace write", call_id=pa.approval_request_id,
+                    metadata={"workspace_write": receipt})
+                yield TurnCompleted(
+                    response=f"Arquivo gravado e verificado: {receipt['path']} ({receipt['bytes']} bytes).",
+                    edit_result=None)
+                return
             if pa.tool_name == "apply_patch":
                 if edit_result:
                     yield EditApplied(
@@ -1648,6 +1755,30 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             yield TurnFailed(error=f"Execution failed: {res.error or res.output}")
 
         self.pending_actions.pop(turn_id, None)
+
+    def _resume_inline_approval(self, cmd, grant):
+        """Re-enter execution without starting a new journal or model budget."""
+        journal = getattr(self, "turn_journal", None)
+        budget = getattr(self, "execution_budgets", {}).get(cmd.turn_id)
+        if budget is not None:
+            budget.resume()
+        if journal is not None:
+            if journal.run_coordinator is not None:
+                journal.run_coordinator.transition(
+                    cmd.conversation_id, cmd.turn_id, "RUNNING", reason="approval-resume",
+                )
+            journal.state(cmd, "EXECUTING")
+        try:
+            return (yield from self._continue_turn_core(cmd.turn_id, grant, inline=True))
+        finally:
+            # Failure paths must not leave a live approval behind.
+            pending = self.pending_actions.pop(cmd.turn_id, None)
+            if pending is not None:
+                if self.history_service is not None:
+                    self.history_service.repo.cancel_pending_action(pending.id)
+                self.registry.approval_manager.deny(
+                    pending.approval_request_id, "Inline approval did not complete",
+                )
 
     def resume_turn(
         self,
@@ -1684,6 +1815,10 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             and hasattr(pa, "id")
         ):
             self.history_service.repo.cancel_pending_action(pa.id)
+        if pa and not had_inflight:
+            manager = getattr(getattr(self, "registry", None), "approval_manager", None)
+            if manager is not None:
+                manager.deny(pa.approval_request_id, reason)
         owning_conversation = conversation_id or (getattr(pa, "conversation_id", None) if pa else None)
         if owning_conversation and hasattr(self, "child_manager") and self.child_manager:
             try:

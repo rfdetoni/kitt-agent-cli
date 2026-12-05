@@ -54,6 +54,9 @@ class ToolRegistry(_core.ToolRegistry):
 
     def get_tool_definitions(self, enabled_tools=None):
         tools = super().get_tool_definitions(enabled_tools)
+        from kitt.security.workspace_file_surface import enabled, TOOLS
+        if enabled(getattr(self, "runtime_config", None)):
+            tools = [tool for tool in tools if tool.get("name") in TOOLS]
         for tool in tools:
             if tool.get("name") == "child_spawn":
                 args = dict(tool.get("args") or {})
@@ -131,6 +134,12 @@ class ToolRegistry(_core.ToolRegistry):
         if args is not None and not isinstance(args, dict):
             return ToolResult(False, "", f"Invalid arguments for {tool_name}: expected an object.")
         normalized_args = args or {}
+        from kitt.security.workspace_file_surface import enabled, validate_tool
+        if enabled(getattr(self, "runtime_config", None)):
+            try:
+                validate_tool(self.root_path, tool_name, normalized_args)
+            except (ValueError, OSError, TypeError) as exc:
+                return ToolResult(False, "", str(exc))
         if tool_name == "child_spawn" and normalized_args.get("agent_profile"):
             agent_registry = getattr(self, "agent_registry", None)
             if agent_registry is None:
