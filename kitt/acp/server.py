@@ -120,7 +120,21 @@ class ACPServer:
         pending_call_id = None
         approved_call_ids: dict[str, str] = {}
         processor = self.runtime.processor
-        events = processor.arun_turn(cmd)
+        inline_runner = getattr(processor, "arun_turn_with_approval", None)
+        inline = bool(callable(inline_runner) and
+                      getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False))
+
+        async def approve_inline(event):
+            if event.turn_id != cmd.turn_id or event.conversation_id != session_id:
+                return None
+            if not await self._request_permission(session_id, event, pending_call_id):
+                return None
+            return self.runtime.approval.issue_grant(
+                cmd.turn_id, session_id, event.workspace_id, event.action_hash,
+                approval_id=event.approval_request_id,
+            )
+
+        events = inline_runner(cmd, approve_inline) if inline else processor.arun_turn(cmd)
         try:
             while True:
                 pending_approval = None
@@ -159,6 +173,8 @@ class ACPServer:
                             **({"rawOutput": {"workspace_write": receipt}} if receipt else {}),
                         })
                     elif isinstance(event, ApprovalRequired):
+                        if inline:
+                            continue  # The live producer awaits the bound decision.
                         if pending_approval is not None:
                             stopped = "refusal"
                             failure_detail = "Multiple simultaneous approvals are unsupported."

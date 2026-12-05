@@ -17,6 +17,8 @@ from kitt.runtime.output_retention import retain_tool_output
 from kitt.core.turn_events import (
     ThinkingCompleted,
     ThinkingStarted,
+    ApprovalRequired,
+    TurnCancelled,
     ToolCallProposed,
     ToolCompleted,
     ToolStarted,
@@ -764,6 +766,47 @@ class TurnToolLoopMixin:
                 detail={"tool": tool_name, "requires_approval": bool(tool_result.requires_approval)},
             )
             tool_duration_ms = (time.perf_counter() - tool_started_at) * 1000
+            inline_approval = getattr(cmd, "_inline_approval", None)
+            if (tool_result.requires_approval and inline_approval is not None
+                    and getattr(self.config, "workspace_file_tools_only", False)):
+                from kitt.core.tool_approval import require_tool_approval
+
+                approval_event = require_tool_approval(
+                    self, cmd, workspace_id, tool_name, tool_args,
+                    tool_result, security_context,
+                )
+                if not isinstance(approval_event, ApprovalRequired):
+                    if approval_event is not None:
+                        yield approval_event, None, None
+                    return
+                if approval_event.tool_name != "write_file":
+                    for _ in self.cancel_turn(cmd.turn_id, "Unsupported inline approval",
+                                              conversation_id=cmd.conversation_id):
+                        pass
+                    yield TurnCancelled(reason="Unsupported inline approval"), None, None
+                    return
+                yield approval_event, None, None
+                grant = inline_approval()
+                if grant is None or self._cancel_requested(cmd.turn_id):
+                    for event in self.cancel_turn(cmd.turn_id, "Approval denied or cancelled",
+                                                  conversation_id=cmd.conversation_id):
+                        yield event, None, None
+                    return
+                resume = self._resume_inline_approval(cmd, grant)
+                while True:
+                    try:
+                        event = next(resume)
+                    except StopIteration as completed:
+                        approved_result = completed.value
+                        break
+                    yield event, None, None
+                if approved_result is None:
+                    # A failed/consumed authorization cannot fall back to a new execution.
+                    return
+                tool_result = approved_result
+                if self._cancel_requested(cmd.turn_id):
+                    yield TurnCancelled(reason="Cancelled after approved write"), None, None
+                    return
             if (
                 ledger is not None
                 and not replayed_execution

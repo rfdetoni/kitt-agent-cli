@@ -475,7 +475,12 @@ class TurnProcessor(
             )
         return caps
 
-    async def arun_turn(self, cmd: TurnCommand):
+    async def arun_turn_with_approval(self, cmd: TurnCommand, approval_handler):
+        """Keep the restricted ACP turn alive across operator decisions."""
+        async for event in self.arun_turn(cmd, approval_handler=approval_handler):
+            yield event
+
+    async def arun_turn(self, cmd: TurnCommand, *, approval_handler=None):
         """Stream the blocking synchronous turn loop without blocking asyncio.
 
         Providers and host tools are intentionally synchronous today. Run the
@@ -488,6 +493,16 @@ class TurnProcessor(
         queue: _asyncio.Queue = _asyncio.Queue(maxsize=128)
         sentinel = object()
         stop = threading.Event()
+        from queue import Queue, Empty
+        decisions = Queue(maxsize=1)
+
+        def await_approval():
+            while not stop.is_set() and not self._cancel_requested(cmd.turn_id):
+                try:
+                    return decisions.get(timeout=0.1)
+                except Empty:
+                    continue
+            return None
 
         def put(item, timeout: float = 30.0) -> bool:
             if stop.is_set():
@@ -503,6 +518,8 @@ class TurnProcessor(
         def produce() -> None:
             iterator = None
             try:
+                if approval_handler is not None:
+                    cmd._inline_approval = await_approval
                 iterator = self.run_turn(cmd)
                 for event in iterator:
                     if stop.is_set() or not put(event):
@@ -516,6 +533,8 @@ class TurnProcessor(
                         iterator.close()
                     except Exception:
                         pass
+                if approval_handler is not None:
+                    cmd.__dict__.pop("_inline_approval", None)
                 if not stop.is_set():
                     put(sentinel, timeout=5.0)
 
@@ -589,6 +608,15 @@ class TurnProcessor(
                     stream_completed = True
                     break
                 yield item
+                if approval_handler is not None:
+                    from kitt.core.turn_events import ApprovalRequired
+                    if isinstance(item, ApprovalRequired):
+                        grant = None
+                        try:
+                            if not self._cancel_requested(cmd.turn_id):
+                                grant = await approval_handler(item)
+                        finally:
+                            decisions.put_nowait(grant)
         finally:
             # A cancelled producer may remain blocked in synchronous provider
             # code. Release logical turn capacity immediately, but keep its
@@ -1492,6 +1520,8 @@ Use read_file/search/repository_map for project data and pass only selected JSON
         self,
         turn_id: str,
         grant: Any,
+        *,
+        inline: bool = False,
     ) -> Iterator[TurnEvent]:
         if grant is None:
             yield TurnFailed(error="No valid approval grant provided; tool requires explicit user confirmation (ASK policy).")
@@ -1670,6 +1700,10 @@ Use read_file/search/repository_map for project data and pass only selected JSON
                 self.pending_actions.pop(turn_id, None)
                 if hasattr(self.context_engine, "mark_dirty"):
                     self.context_engine.mark_dirty([receipt["path"]])
+                if inline:
+                    res.metadata = {**(res.metadata or {}), "workspace_write": receipt}
+                    res.output = f"Verified workspace write: {receipt['path']} ({receipt['bytes']} bytes)."
+                    return res
                 yield ToolCompleted(tool_name="write_file", success=True,
                     output="Verified workspace write", call_id=pa.approval_request_id,
                     metadata={"workspace_write": receipt})
@@ -1696,6 +1730,20 @@ Use read_file/search/repository_map for project data and pass only selected JSON
             yield TurnFailed(error=f"Execution failed: {res.error or res.output}")
 
         self.pending_actions.pop(turn_id, None)
+
+    def _resume_inline_approval(self, cmd, grant):
+        """Re-enter execution without starting a new journal or model budget."""
+        journal = getattr(self, "turn_journal", None)
+        budget = getattr(self, "execution_budgets", {}).get(cmd.turn_id)
+        if budget is not None:
+            budget.resume()
+        if journal is not None:
+            if journal.run_coordinator is not None:
+                journal.run_coordinator.transition(
+                    cmd.conversation_id, cmd.turn_id, "RUNNING", reason="approval-resume",
+                )
+            journal.state(cmd, "EXECUTING")
+        return (yield from self._continue_turn_core(cmd.turn_id, grant, inline=True))
 
     def resume_turn(
         self,
