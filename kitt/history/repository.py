@@ -647,9 +647,18 @@ class HistoryRepository:
             ).fetchall()
         return [dict(row) for row in reversed(rows)]
 
-    def save_pending_action(self, pa: 'PendingAction'):
+    def save_pending_action(self, pa: 'PendingAction', *, replace_consumed: bool = False):
         import json
         with self.db.get_connection() as conn:
+            if replace_consumed:
+                # The live turn owns a single slot. Never replace a pending or
+                # differently scoped action; approval and execution journals
+                # retain the consumed decision independently of this slot.
+                conn.execute(
+                    "DELETE FROM pending_actions WHERE id=? AND turn_id=? AND "
+                    "conversation_id=? AND workspace_id=? AND state='consumed'",
+                    (pa.id, pa.turn_id, pa.conversation_id, pa.workspace_id),
+                )
             conn.execute(
                 """INSERT INTO pending_actions
                 (id, approval_request_id, turn_id, conversation_id, workspace_id, tool_name, 

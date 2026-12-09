@@ -54,6 +54,7 @@ class ProviderRegistry:
             "openai-chat-completions": OpenAIChatAdapter(),
             "openai-compatible": OpenAICompatibleAdapter(),
             "openai-responses": OpenAIResponsesAdapter(),
+            "openai-chatgpt-plan": OpenAIResponsesAdapter(chatgpt_plan=True),
             "kitt-reverse-proxy": KittReverseProxyAdapter(),
             "anthropic-messages": AnthropicAdapter(),
             "gemini-generate-content": GeminiAdapter(),

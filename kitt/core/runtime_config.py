@@ -112,6 +112,14 @@ class RuntimeConfig:
 
     tool_runtime_mode: str = "auto"
     safe_runtime_enabled: bool = True
+    workspace_file_tools_only: bool = False
+    mobile_plugin_ids: tuple[str, ...] = ()
+    # Direct runtime construction retains the legacy assisted mode; CLI defaults via from_env.
+    economy_mode: bool = False
+    # Preserve existing desktop integrations until an operator opts out.
+    mcp_eager_connect: bool = True
+    mcp_startup_servers: tuple[str, ...] | None = None
+    mcp_on_demand_servers: tuple[str, ...] = ()
     architect_enabled: bool = True
     daemon_enabled: bool = True
     daemon_auto_start: bool = True
@@ -134,6 +142,8 @@ class RuntimeConfig:
         values = runtime_overrides(allowed)
         values.update(
             safe_runtime_enabled=_env_bool("KITT_SAFE_RUNTIME", values.get("safe_runtime_enabled", True)),
+            economy_mode=_env_bool("KITT_ECONOMY", values.get("economy_mode", True)),
+            mcp_eager_connect=_env_bool("KITT_MCP_EAGER", values.get("mcp_eager_connect", True)),
             architect_enabled=_env_bool("KITT_ARCHITECT", values.get("architect_enabled", True)),
             daemon_enabled=_env_bool("KITT_DAEMON", values.get("daemon_enabled", True)),
             daemon_auto_start=_env_bool("KITT_DAEMON_AUTO_START", values.get("daemon_auto_start", True)),
@@ -146,6 +156,14 @@ class RuntimeConfig:
             provider_failover_enabled=_env_bool("KITT_PROVIDER_FAILOVER", values.get("provider_failover_enabled", True)),
             verify_full_enabled=verification_full_enabled(bool(values.get("verify_full_enabled", False))),
         )
+        for env, field in (("KITT_MCP_SERVERS", "mcp_startup_servers"),
+                           ("KITT_MCP_ON_DEMAND", "mcp_on_demand_servers")):
+            raw_servers = os.getenv(env)
+            if raw_servers is not None:
+                servers = tuple(dict.fromkeys(part.strip().lower() for part in raw_servers.split(",") if part.strip()))
+                if len(servers) > 64 or any(len(server) > 128 for server in servers):
+                    raise ValueError(f"{env} exceeds server selection limits")
+                values[field] = servers
         recovery_vars = {
             "max_malformed_tool_recoveries": "KITT_MAX_MALFORMED_TOOL_RECOVERIES",
             "max_policy_denial_recoveries": "KITT_MAX_POLICY_DENIAL_RECOVERIES",
@@ -154,6 +172,23 @@ class RuntimeConfig:
             "max_python_calls_per_turn": "KITT_MAX_PYTHON_CALLS_PER_TURN",
         }
         defaults = cls()
+        for field, maximum in {
+            "max_model_calls_per_turn": 128,
+            "max_input_tokens_per_turn": 4194304,
+            "max_output_tokens_per_turn": 1048576,
+            "max_total_tokens_per_turn": 5242880,
+            "max_tool_calls_per_turn": 512,
+        }.items():
+            env = "KITT_" + field.upper()
+            raw = os.getenv(env)
+            if raw is not None:
+                try:
+                    number = int(raw)
+                except ValueError as exc:
+                    raise ValueError(f"{env} must be an integer from 1 to {maximum}") from exc
+                if not 1 <= number <= maximum:
+                    raise ValueError(f"{env} must be an integer from 1 to {maximum}")
+                values[field] = number
         for field, env in recovery_vars.items():
             values[field] = _env_recovery_limit(env, int(values.get(field, getattr(defaults, field))))
         mode = os.getenv("KITT_SEMANTIC_MODE", str(values.get("semantic_mode", "off"))).strip().lower()

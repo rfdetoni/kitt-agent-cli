@@ -36,8 +36,9 @@ class TurnFinalizationMixin:
                        workspace_id: str, turn_started_at: float,
                        security_context: ExecutionSecurityContext) -> Iterator:
         read_only = cmd.mode in {"plan", "ask"}
-        blocks = [] if read_only else self.diff_parser.parse(full_response)
-        if not blocks and not read_only:
+        explicit_tools_only = getattr(self.config, "workspace_file_tools_only", False)
+        blocks = [] if read_only or explicit_tools_only else self.diff_parser.parse(full_response)
+        if not blocks and not read_only and not explicit_tools_only:
             clean_resp = self._without_thinking(full_response).strip()
             target_candidates = list(cmd.explicit_files or ())
             last_task = getattr(self.session_state, "last_task", None)

@@ -33,8 +33,14 @@ class ExtensionManager:
         hook_timeout: float = 5.0,
         plugin_trust_path: Optional[str] = None,
         plugin_state_path: Optional[str] = None,
+        mcp_eager_connect: bool = True,
+        mcp_startup_servers: tuple[str, ...] | None = None,
+        mcp_on_demand_servers: tuple[str, ...] = (),
+        builtin_readonly_plugins: tuple[str, ...] | None = None,
     ):
         self.workspace_root = Path(workspace_root).resolve()
+        self.mcp_eager_connect = mcp_eager_connect
+        self.mcp_startup_servers = mcp_startup_servers
         self.event_bus = event_bus
         self.tool_registry = tool_registry
         self.command_registry = command_registry
@@ -49,6 +55,7 @@ class ExtensionManager:
         self.mcp = MCPManager(
             workspace_root=str(self.workspace_root),
             tool_registry=tool_registry,
+            on_demand_servers=mcp_on_demand_servers,
         )
         self.loader = PluginLoader(
             workspace_root=str(self.workspace_root),
@@ -65,6 +72,7 @@ class ExtensionManager:
         self.plugins = PluginRegistry(
             loader=self.loader,
             state_store=self.plugin_state,
+            builtin_readonly_plugins=builtin_readonly_plugins,
         )
         self._started = False
         self.state = self.STATE_STOPPED
@@ -98,6 +106,7 @@ class ExtensionManager:
                 errors.append(f"app.stopping: {exc}")
 
         try:
+            self.mcp.unbind_on_demand_loop()
             await self.mcp.disconnect_all()
         except Exception as exc:
             errors.append(f"mcp: {exc}")
@@ -122,7 +131,11 @@ class ExtensionManager:
             logger.debug("Starting ExtensionManager...")
             try:
                 await self.plugins.start_all()
-                await self.mcp.connect_all_enabled()
+                if self.mcp_eager_connect:
+                    if self.mcp_startup_servers is None:
+                        await self.mcp.connect_all_enabled()
+                    else:
+                        await self.mcp.connect_all_enabled(self.mcp_startup_servers)
                 await self.hooks.run_observers(
                     "app.started",
                     {"workspace_root": str(self.workspace_root)},
@@ -147,6 +160,7 @@ class ExtensionManager:
                     )
                 raise ExtensionStartupFailed(message) from exc
 
+            self.mcp.bind_on_demand_loop()
             self._started = True
             self.state = self.STATE_STARTED
 

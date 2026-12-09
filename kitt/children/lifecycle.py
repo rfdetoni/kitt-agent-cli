@@ -70,12 +70,15 @@ class ChildAgentManager:
         self.workspace_id = workspace_id or ""
         self.max_worker_seconds = float(max_worker_seconds)
         self._on_event = event_callback or (lambda *_: None)
+        # Zero is a valid concurrency limit for mobile/disabled runtimes.
+        # ThreadPoolExecutor requires a positive capacity but starts threads
+        # only on submission; preserve the actual admission limit of zero.
         self._pool = ThreadPoolExecutor(
-            max_workers=max_children, thread_name_prefix="kitt-child"
+            max_workers=max(1, max_children), thread_name_prefix="kitt-child"
         )
         self.messaging = messaging_repo or ChildMessageRepository(repository.db)
         self.allow_peer_agent_messages = allow_peer_agent_messages
-        self.enabled = bool(enabled)
+        self.enabled = bool(enabled and max_children > 0)
         self._execution_lock = threading.RLock()
         self._processes: dict[str, subprocess.Popen] = {}
         self._lease_keepers: dict[str, tuple[threading.Event, threading.Thread]] = {}
@@ -913,6 +916,8 @@ class ChildAgentManager:
         worker=None,
         conversation_id=None,
     ):
+        if not self.enabled:
+            raise PermissionError("Retained agents are disabled by runtime configuration")
         child = self.inspect(
             child_id, conversation_id, workspace_id or self.workspace_id
         )
@@ -957,6 +962,8 @@ class ChildAgentManager:
         workspace_id: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
     ):
+        if not self.enabled:
+            raise PermissionError("Retained agents are disabled by runtime configuration")
         child = self.inspect(
             child_id,
             conversation_id,
@@ -1006,7 +1013,7 @@ class ChildAgentManager:
             or child.current_task_id != turn_id
         ):
             return False
-        if self._closed:
+        if self._closed or not self.enabled:
             return False
         if not self.workspace_id:
             raise ValueError("Child manager has no workspace_id")

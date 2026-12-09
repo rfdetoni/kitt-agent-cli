@@ -44,7 +44,7 @@ class ACPServer:
             "params": {"sessionId": session_id, "update": update},
         })
 
-    async def _request_permission(self, session_id: str, event: ApprovalRequired) -> bool:
+    async def _request_permission(self, session_id: str, event: ApprovalRequired, call_id: str | None = None) -> bool:
         """The client only expresses intent. KITT still issues an exact host grant."""
         self._permission_seq += 1
         request_id = f"kitt_permission_{self._permission_seq}"
@@ -52,17 +52,20 @@ class ACPServer:
         self._pending_permissions[request_id] = future
         self._permission_sessions[request_id] = session_id
         try:
+            tool_call = {
+                "toolCallId": call_id or event.approval_request_id, "title": event.tool_name,
+                "kind": "other", "status": "pending",
+            }
+            if getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False) and event.tool_name == "write_file":
+                tool_call.update(kind="edit", rawInput={
+                    "path": event.args.get("path"), "content": event.args.get("content"),
+                })
             await self._send({
                 "jsonrpc": "2.0", "id": request_id,
                 "method": "session/request_permission",
                 "params": {
                     "sessionId": session_id,
-                    "toolCall": {
-                        "toolCallId": event.turn_id,
-                        "title": event.tool_name,
-                        "kind": "other",
-                        "status": "pending",
-                    },
+                    "toolCall": tool_call,
                     "options": [
                         {"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
                         {"optionId": "reject-once", "name": "Deny", "kind": "reject_once"},
@@ -101,84 +104,142 @@ class ACPServer:
             raise ValueError("prompt must contain 1..65536 UTF-8 bytes")
         if session_id in self._active:
             raise RuntimeError("ACP session already has an active prompt")
-        cmd = TurnCommand(conversation_id=session_id, prompt=prompt)
+        mode = "auto"
+        if getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
+            meta = params.get("_meta")
+            if isinstance(meta, dict):
+                requested = meta.get("kittMode", "auto")
+                if requested not in ("auto", "ask", "code"):
+                    raise ValueError("Invalid mobile turn mode")
+                mode = requested
+        cmd = TurnCommand(conversation_id=session_id, prompt=prompt, mode=mode)
         self._active[session_id] = cmd
         streamed = ""
         stopped = "end_turn"
+        failure_detail = None
+        pending_call_id = None
+        approved_call_ids: dict[str, str] = {}
+        processor = self.runtime.processor
+        inline_runner = getattr(processor, "arun_turn_with_approval", None)
+        inline = bool(callable(inline_runner) and
+                      getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False))
+
+        async def approve_inline(event):
+            if event.turn_id != cmd.turn_id or event.conversation_id != session_id:
+                return None
+            if not await self._request_permission(session_id, event, pending_call_id):
+                return None
+            return self.runtime.approval.issue_grant(
+                cmd.turn_id, session_id, event.workspace_id, event.action_hash,
+                approval_id=event.approval_request_id,
+            )
+
+        events = inline_runner(cmd, approve_inline) if inline else processor.arun_turn(cmd)
         try:
-            async for event in self.runtime.processor.arun_turn(cmd):
-                if isinstance(event, TextDelta):
-                    chunk = event.delta
-                    streamed += chunk
-                    await self._notification(session_id, {
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": chunk},
-                    })
-                elif isinstance(event, TurnCompleted):
-                    if event.response and event.response.startswith(streamed):
-                        suffix = event.response[len(streamed):]
-                        if suffix:
-                            await self._notification(session_id, {
-                                "sessionUpdate": "agent_message_chunk",
-                                "content": {"type": "text", "text": suffix},
-                            })
-                elif isinstance(event, ToolStarted):
-                    await self._notification(session_id, {
-                        "sessionUpdate": "tool_call", "toolCallId": event.call_id or event.tool_name,
-                        "title": event.tool_name, "kind": "other", "status": "in_progress",
-                    })
-                elif isinstance(event, ToolCompleted):
-                    await self._notification(session_id, {
-                        "sessionUpdate": "tool_call_update",
-                        "toolCallId": event.call_id or event.tool_name,
-                        "status": "completed" if event.success else "failed",
-                    })
-                elif isinstance(event, ApprovalRequired):
-                    accepted = await self._request_permission(session_id, event)
-                    if not accepted:
-                        for _ in self.runtime.processor.cancel_turn(
-                            cmd.turn_id, "ACP approval denied or timed out", conversation_id=session_id,
-                        ):
-                            pass
-                        stopped = "refusal"
-                        break
-                    # No client-supplied grant is trusted. Only the host can
-                    # issue a nonce-bound authorization for this pending action.
-                    grant = self.runtime.approval.issue_grant(
-                        event.turn_id, session_id, event.workspace_id,
-                        event.action_hash, approval_id=event.approval_request_id,
-                    )
-                    from kitt.ui.fallback import _stream_iterator
-                    async for resumed in _stream_iterator(
-                        self.runtime.processor.continue_turn(event.turn_id, grant)
-                    ):
-                        if isinstance(resumed, TextDelta):
-                            streamed += resumed.delta
-                            await self._notification(session_id, {
-                                "sessionUpdate": "agent_message_chunk",
-                                "content": {"type": "text", "text": resumed.delta},
-                            })
-                        elif isinstance(resumed, TurnCompleted):
-                            if resumed.response and resumed.response.startswith(streamed):
-                                suffix = resumed.response[len(streamed):]
-                                if suffix:
-                                    await self._notification(session_id, {
-                                        "sessionUpdate": "agent_message_chunk",
-                                        "content": {"type": "text", "text": suffix},
-                                    })
-                        elif isinstance(resumed, (TurnBlocked, TurnFailed)):
+            while True:
+                pending_approval = None
+                async for event in events:
+                    if isinstance(event, TextDelta):
+                        streamed += event.delta
+                        await self._notification(session_id, {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": event.delta},
+                        })
+                    elif isinstance(event, TurnCompleted):
+                        if event.response:
+                            suffix = (event.response[len(streamed):]
+                                      if event.response.startswith(streamed)
+                                      else ("\n" if streamed else "") + event.response)
+                            if suffix:
+                                streamed += suffix
+                                await self._notification(session_id, {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": suffix},
+                                })
+                    elif isinstance(event, ToolStarted):
+                        pending_call_id = event.call_id or event.tool_name
+                        await self._notification(session_id, {
+                            "sessionUpdate": "tool_call", "toolCallId": pending_call_id,
+                            "title": (str(event.args.get("operation") or event.tool_name)
+                                      if event.tool_name == "kitt_runtime" else event.tool_name),
+                            "kind": "other", "status": "in_progress",
+                        })
+                    elif isinstance(event, ToolCompleted):
+                        receipt = event.metadata.get("workspace_write")
+                        call_id = approved_call_ids.pop(event.call_id, None) or event.call_id or event.tool_name
+                        await self._notification(session_id, {
+                            "sessionUpdate": "tool_call_update", "toolCallId": call_id,
+                            "status": "completed" if event.success else "failed",
+                            **({"rawOutput": {"workspace_write": receipt}} if receipt else {}),
+                        })
+                    elif isinstance(event, ApprovalRequired):
+                        if inline:
+                            continue  # The live producer awaits the bound decision.
+                        if pending_approval is not None:
                             stopped = "refusal"
-                        elif isinstance(resumed, TurnCancelled):
-                            stopped = "cancelled"
+                            failure_detail = "Multiple simultaneous approvals are unsupported."
+                        pending_approval = event
+                        # Drain the producer; closing it early cancels the turn.
+                    elif isinstance(event, TurnCancelled):
+                        stopped = "cancelled"
+                    elif isinstance(event, (TurnBlocked, TurnFailed)):
+                        stopped = "refusal"
+                        failure_detail = event.reason if isinstance(event, TurnBlocked) else event.error
+                        await self._notification(session_id, {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": "Operação não concluída: " + failure_detail},
+                        })
+                if stopped != "end_turn" or pending_approval is None:
+                    if pending_approval is not None:
+                        for _ in processor.cancel_turn(cmd.turn_id, failure_detail or stopped, conversation_id=session_id):
+                            pass
                     break
-                elif isinstance(event, TurnCancelled):
-                    stopped = "cancelled"
+                if pending_approval.turn_id != cmd.turn_id or pending_approval.conversation_id != session_id:
+                    stopped = "refusal"
+                    failure_detail = "Approval does not belong to the active turn."
+                    for _ in processor.cancel_turn(cmd.turn_id, failure_detail, conversation_id=session_id):
+                        pass
                     break
-                elif isinstance(event, (TurnBlocked, TurnFailed)):
+                call_id = pending_call_id or pending_approval.approval_request_id
+                accepted = await self._request_permission(session_id, pending_approval, call_id)
+                if not accepted:
+                    for _ in processor.cancel_turn(
+                        cmd.turn_id, "ACP approval denied or timed out", conversation_id=session_id,
+                    ):
+                        pass
                     stopped = "refusal"
                     break
-            await self._send({"jsonrpc": "2.0", "id": request_id,
-                              "result": {"stopReason": stopped}})
+                grant = self.runtime.approval.issue_grant(
+                    pending_approval.turn_id, session_id, pending_approval.workspace_id,
+                    pending_approval.action_hash, approval_id=pending_approval.approval_request_id,
+                )
+                approved_call_ids[pending_approval.approval_request_id] = call_id
+                pending_call_id = None
+                from kitt.ui.fallback import _stream_iterator
+                events = _stream_iterator(processor.continue_turn(cmd.turn_id, grant))
+            result = {"stopReason": stopped}
+            if getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
+                meta = {}
+                if failure_detail:
+                    from kitt.llm.http_security import sanitize_remote_text
+                    meta["kittError"] = sanitize_remote_text(failure_detail, max_chars=16000)
+                processor = self.runtime.processor
+                snapshot = getattr(processor, "execution_budget_snapshots", {}).get(cmd.turn_id)
+                if snapshot is None:
+                    budget = getattr(processor, "execution_budgets", {}).get(cmd.turn_id)
+                    snapshot = budget.snapshot() if budget is not None else None
+                if isinstance(snapshot, dict) and isinstance(snapshot.get("usage"), dict):
+                    usage = snapshot["usage"]
+                    meta["kittUsage"] = {
+                        "turnId": cmd.turn_id,
+                        **{key: max(0, int(usage.get(key, 0))) for key in (
+                            "model_calls", "input_tokens", "output_tokens", "total_tokens", "tool_calls",
+                        )},
+                        "accounting": "provider_usage_when_available_otherwise_estimated",
+                    }
+                if meta:
+                    result["_meta"] = meta
+            await self._send({"jsonrpc": "2.0", "id": request_id, "result": result})
         except Exception as exc:
             await self._send({"jsonrpc": "2.0", "id": request_id,
                               "error": {"code": -32603, "message": type(exc).__name__}})
@@ -202,6 +263,27 @@ class ACPServer:
             }
         if not self._initialized:
             raise ValueError("ACP initialize must be called first")
+        if method == "kitt/vfs":
+            if not getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
+                raise PermissionError("Local mobile VFS extension unavailable")
+            session_id = self._validate_session(params)
+            if session_id in self._active or session_id in self._pending_sessions:
+                raise ValueError("VFS query requires idle session")
+            from kitt.runtime.virtual_catalog import query_catalog
+            from kitt.security.workspace_file_surface import OPERATIONS
+            # Local operator inspection, not a model authorization grant.
+            return query_catalog(self.runtime.registry, params.get("query", {}),
+                                 capabilities=set(), operations=OPERATIONS)
+        if method == "kitt/graph":
+            if not getattr(getattr(self.runtime, "config", None), "workspace_file_tools_only", False):
+                raise PermissionError("Local mobile graph extension unavailable")
+            session_id = self._validate_session(params)
+            if session_id in self._active or session_id in self._pending_sessions:
+                raise ValueError("Graph query requires idle session")
+            index = self.runtime.registry.repository_index
+            if index is None:
+                raise RuntimeError("Repository index unavailable")
+            return index.query_graph(params.get("query", {}))
         if method == "session/new":
             cwd = params.get("cwd")
             if not isinstance(cwd, str) or not Path(cwd).is_absolute():

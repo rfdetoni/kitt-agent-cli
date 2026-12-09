@@ -97,6 +97,10 @@ class ProviderConnectionError(ProviderError):
     """Raised when endpoint is unreachable, DNS fails, or connection is refused."""
 
 
+class ProviderTransientTransportError(ProviderConnectionError):
+    """A stateless provider round was interrupted by a transient transport failure."""
+
+
 class ProviderProtocolError(ProviderError):
     """Raised when API returns malformed JSON or unexpected schema."""
 

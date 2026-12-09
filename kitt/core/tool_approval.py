@@ -104,7 +104,10 @@ def require_tool_approval(processor, cmd, workspace_id, tool_name, tool_args,
             tool_result, security_context,
         )
         if history is not None:
-            history.repo.save_pending_action(pending)
+            if getattr(cmd, "_inline_approval", None) is not None:
+                history.repo.save_pending_action(pending, replace_consumed=True)
+            else:
+                history.repo.save_pending_action(pending)
             saved = True
         processor.registry.approval_manager.register_request(
             cmd.turn_id, cmd.conversation_id, workspace_id,

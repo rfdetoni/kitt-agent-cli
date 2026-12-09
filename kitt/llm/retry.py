@@ -10,6 +10,7 @@ from typing import Callable, Generator, Tuple, TypeVar
 
 from kitt.llm.domain import (
     ProviderConnectionError,
+    ProviderTransientTransportError,
     ProviderRateLimitError,
     ProviderTimeoutError,
 )
@@ -59,6 +60,8 @@ class RetryPolicy:
             return True
         if isinstance(exc, ProviderTimeoutError):
             return self.config.retry_timeouts
+        if isinstance(exc, ProviderTransientTransportError):
+            return True
         if isinstance(exc, ProviderConnectionError):
             msg = str(exc).lower()
             if any(code in msg for code in _TERMINAL_PROVIDER_ERROR_CODES):

@@ -195,6 +195,10 @@ class LLMClient:
                     max_delay_ms=1500,
                     retry_timeouts=False,
                 ))
+            elif protocol in {"openai-responses", "openai-chatgpt-plan"}:
+                self.retry_policy = RetryPolicy(RetryConfig(
+                    max_retries=2, base_delay_ms=500, max_delay_ms=2000,
+                ))
             else:
                 self.retry_policy = RetryPolicy()
         self.registry = registry or ProviderRegistry()

@@ -24,6 +24,7 @@ _TOOL_LIST_MARKER_RE = re.compile(r"Available host tools?:\s*", re.IGNORECASE)
 _BRIDGE_RE = re.compile(r"<kitt-tool>\s*(\{[\s\S]*\})\s*</kitt-tool>", re.IGNORECASE)
 _SAFE_CALL_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _TOOL_FEEDBACK_PREFIXES = (
+    "[kitt tool receipt]",
     "apply_patch was rejected before approval:",
     "the host tool call is invalid (",
     "the python_compute call is invalid (",

@@ -22,6 +22,7 @@ class PluginRegistry:
         self,
         loader: Optional[PluginLoader] = None,
         state_store: Optional[PluginStateStore] = None,
+        builtin_readonly_plugins: Optional[tuple[str, ...]] = None,
     ):
         self.loader = loader or PluginLoader()
         self.state_store = state_store or PluginStateStore(
@@ -31,7 +32,16 @@ class PluginRegistry:
         self._manifests: Dict[str, PluginManifest] = {}
         self._plugins: Dict[str, PluginInstance] = {}
         self._scopes: Dict[str, EffectScope] = {}
-        enabled, disabled = self.state_store.load()
+        if builtin_readonly_plugins is not None and (
+            not isinstance(builtin_readonly_plugins, (tuple, list)) or len(builtin_readonly_plugins) > 32
+            or any(not isinstance(name, str) or not name or len(name) > 128 for name in builtin_readonly_plugins)
+        ):
+            raise ValueError("Invalid restricted plugin selection")
+        self._builtin_readonly_plugins = (None if builtin_readonly_plugins is None
+                                          else frozenset(builtin_readonly_plugins))
+        # The Android operator preference is the single source of authority.
+        # Do not read or write desktop plugin state for this restricted session.
+        enabled, disabled = self.state_store.load() if self._builtin_readonly_plugins is None else ((), ())
         self._explicit_enabled: set[str] = set(enabled)
         self._disabled_plugins: set[str] = set(disabled)
 
@@ -71,6 +81,8 @@ class PluginRegistry:
                 f"Plugin '{plugin_id}' not found"
             )
         with self._lock:
+            if self._builtin_readonly_plugins is not None and not self.is_enabled(plugin_id, manifest):
+                raise PluginLoadError(f"Plugin '{plugin_id}' is unavailable in the restricted profile")
             if plugin_id in self._disabled_plugins:
                 raise PluginLoadError(
                     f"Plugin '{plugin_id}' is disabled"
@@ -159,6 +171,8 @@ class PluginRegistry:
             ) from stop_error
 
     def disable(self, name: str) -> None:
+        if self._builtin_readonly_plugins is not None:
+            raise PluginLoadError("Restricted plugin selection is configured by the host at startup")
         plugin_id = name.strip().lower()
         with self._lock:
             self._disabled_plugins.add(plugin_id)
@@ -168,6 +182,8 @@ class PluginRegistry:
         )
 
     def enable(self, name: str) -> None:
+        if self._builtin_readonly_plugins is not None:
+            raise PluginLoadError("Restricted plugin selection is configured by the host at startup")
         plugin_id = name.strip().lower()
         with self._lock:
             self._disabled_plugins.discard(plugin_id)
@@ -183,6 +199,11 @@ class PluginRegistry:
     ) -> bool:
         plugin_id = name.strip().lower()
         with self._lock:
+            if self._builtin_readonly_plugins is not None:
+                manifest = manifest or self._manifests.get(plugin_id)
+                return bool(plugin_id in self._builtin_readonly_plugins and manifest
+                            and manifest.source == "builtin"
+                            and manifest.permissions <= {"tools.register", "filesystem.read"})
             if plugin_id in self._disabled_plugins:
                 return False
             if plugin_id in self._explicit_enabled:
@@ -212,6 +233,8 @@ class PluginRegistry:
     async def start_all(self) -> None:
         manifests = self.discover()
         for plugin_id, manifest in manifests.items():
+            if not self.is_enabled(plugin_id, manifest):
+                continue
             # Manifest flags are plugin-controlled input. Autostart and
             # critical startup semantics are honored only after local trust
             # verification for the exact manifest content.
@@ -231,10 +254,6 @@ class PluginRegistry:
                     "Skipping untrusted plugin '%s' during autostart.",
                     plugin_id,
                 )
-                continue
-            if not self.is_enabled(
-                plugin_id, manifest
-            ):
                 continue
             try:
                 await self.start(plugin_id)
