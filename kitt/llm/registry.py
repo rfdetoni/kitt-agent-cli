@@ -172,11 +172,12 @@ class ProviderRegistry:
             )
 
         api_key = None
-        if provider.id == "freellmapi" or not self._is_local_discovery_endpoint(
+        is_local_endpoint = self._is_local_discovery_endpoint(
             provider.id,
             target_base,
             local=bool(getattr(provider, "local", False)),
-        ):
+        )
+        if provider.id == "freellmapi" or not is_local_endpoint:
             try:
                 api_key = resolve_endpoint_credential(
                     self.auth_service,
@@ -189,6 +190,18 @@ class ProviderRegistry:
                     status=ProviderDiscoveryStatus.AUTH_REQUIRED,
                     message=str(exc),
                 )
+        elif self.endpoint_policy.is_trusted(provider.id, target_base):
+            # Trusted local/LAN endpoints (e.g. vLLM/LiteLLM/LM Studio with a token)
+            # may use saved credentials without blocking unauthenticated local servers.
+            try:
+                api_key = resolve_endpoint_credential(
+                    self.auth_service,
+                    provider.id,
+                    target_base,
+                    policy=self.endpoint_policy,
+                )
+            except Exception:
+                api_key = None
 
         result = adapter.list_models(
             base_url=target_base,

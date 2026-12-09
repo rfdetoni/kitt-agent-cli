@@ -108,6 +108,14 @@ class KittUIApp:
                 saved_custom = getattr(router.config, "custom_providers", [])
                 if saved_custom and hasattr(self, "model_setup_model"):
                     from kitt.llm.endpoint_security import is_reserved_provider_id
+                    provider_registry = getattr(self.runtime.processor, "provider_registry", None)
+                    if not callable(getattr(provider_registry, "register_custom_provider", None)):
+                        candidate_registry = getattr(self.runtime.processor, "registry", None)
+                        provider_registry = (
+                            candidate_registry
+                            if callable(getattr(candidate_registry, "register_custom_provider", None))
+                            else None
+                        )
                     for cp in saved_custom:
                         if is_reserved_provider_id(cp.get("name", "")):
                             continue
@@ -118,8 +126,8 @@ class KittUIApp:
                             protocol=cp.get("protocol", "openai-chat-completions"),
                             api_key=cp.get("api_key", ""),
                         )
-                        if hasattr(self.runtime.processor, "registry"):
-                            self.runtime.processor.registry.register_custom_provider(
+                        if provider_registry is not None:
+                            provider_registry.register_custom_provider(
                                 provider_id=cp.get("name", ""),
                                 name=cp.get("name", ""),
                                 protocol=cp.get("protocol", "openai-chat-completions"),

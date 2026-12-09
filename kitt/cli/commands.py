@@ -25,6 +25,26 @@ def handle_models_command(
         else:
             print("\033[33m⚠ Offline or refresh failed; using cached/builtin catalog.\033[0m")
 
+    router_config = None
+    if root_dir:
+        from kitt.llm.endpoint_security import is_reserved_provider_id
+        from kitt.router.router import TaskRouter
+
+        router_config = TaskRouter(root_dir).config
+        for cp in getattr(router_config, "custom_providers", []) or []:
+            cp_name = str(cp.get("name", "") or "").strip().lower()
+            if not cp_name or is_reserved_provider_id(cp_name):
+                continue
+            try:
+                reg.register_custom_provider(
+                    provider_id=cp_name,
+                    name=cp_name,
+                    protocol=cp.get("protocol") or "openai-chat-completions",
+                    base_url=cp.get("base_url") or None,
+                )
+            except ValueError:
+                continue
+
     if provider:
         pid = provider.strip().lower()
         p = reg.get_provider(pid)
@@ -33,10 +53,9 @@ def handle_models_command(
             return 1
 
         base_url = None
-        if root_dir:
-            from kitt.router.router import TaskRouter
-            profiles = TaskRouter(root_dir).config.profiles.values()
-            base_url = next((p.base_url for p in profiles if p.backend == pid and p.base_url), None)
+        if router_config is not None:
+            profiles = router_config.profiles.values()
+            base_url = next((prof.base_url for prof in profiles if prof.backend == pid and prof.base_url), None)
         models = reg.effective_models(pid, base_url=base_url)
         if not models:
             # Try runtime discovery

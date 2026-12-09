@@ -514,7 +514,8 @@ class ProviderAuthService:
     @staticmethod
     def get_default_env_var(provider_id: str) -> str:
         pid = (provider_id or "").strip().lower()
-        return PROVIDER_DEFAULT_ENV_VARS.get(pid, f"{pid.upper()}_API_KEY")
+        normalized = pid.upper().replace("-", "_").replace(" ", "_")
+        return PROVIDER_DEFAULT_ENV_VARS.get(pid, f"{normalized}_API_KEY")
 
     def methods(self, provider_id: str) -> List[str]:
         pid = (provider_id or "").strip().lower()

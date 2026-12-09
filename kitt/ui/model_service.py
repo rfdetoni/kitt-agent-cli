@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import urllib.parse
 from dataclasses import replace
 
 def _parse_model_command(ui, argument: str) -> tuple[str, str, str | None, str | None]:
@@ -68,8 +69,32 @@ async def _set_model_role(ui, role: str, model: str, provider: str | None = None
         target_url = default_url
     if target_url and not target_url.startswith(("http://", "https://")):
         target_url = f"http://{target_url}"
-    is_kitt_proxy = "kitt-reverse-proxy" in (provider or "").lower() or "kitt-proxy" in (provider or "").lower() or ":3000" in (target_url or "")
-    protocol = "ollama-chat" if (":11434" in (target_url or "") or "ollama" in (provider or "").lower()) else ("kitt-reverse-proxy" if is_kitt_proxy else fallback.protocol)
+    provider_lower = (provider or "").strip().lower()
+    url_path = urllib.parse.urlsplit(target_url or "").path.lower().rstrip("/")
+    explicit_openai_path = url_path.endswith(("/v1", "/v1beta", "/chat/completions"))
+    custom_protocol = (custom_entry.get("protocol") or "").strip().lower() if custom_entry else ""
+    is_kitt_proxy = (
+        provider_lower in {"kitt-reverse-proxy", "kitt-proxy"}
+        or custom_protocol == "kitt-reverse-proxy"
+    )
+    if custom_protocol:
+        protocol = custom_protocol
+    elif is_kitt_proxy:
+        protocol = "kitt-reverse-proxy"
+    elif provider_lower == "ollama" or (
+        not explicit_openai_path
+        and (":11434" in (target_url or "") or "ollama" in provider_lower)
+    ):
+        protocol = "ollama-chat"
+    else:
+        from kitt.llm.catalog import ProviderCatalogService
+        cat_provider = ProviderCatalogService().provider(provider_lower)
+        if cat_provider and cat_provider.protocol:
+            protocol = cat_provider.protocol
+        elif same_provider and fallback.protocol:
+            protocol = fallback.protocol
+        else:
+            protocol = "openai-chat-completions"
     router.config.profiles[profile_name] = replace(
         fallback, model=model, backend=provider,
         base_url=target_url,
@@ -79,7 +104,7 @@ async def _set_model_role(ui, role: str, model: str, provider: str | None = None
             fallback.credential_ref if same_provider else None
         ),
         max_output_tokens=max(fallback.max_output_tokens, 2048) if role == "principal" else max(fallback.max_output_tokens, 1024),
-        supports_json=provider in {"openai", "anthropic", "gemini", "deepseek", "groq", "together", "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy"} or "ollama" in (provider or "").lower() or is_kitt_proxy,
+        supports_json=provider in {"openai", "anthropic", "gemini", "deepseek", "groq", "together", "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy"} or "ollama" in provider_lower or is_kitt_proxy,
         enforce_local_limits=(
             getattr(fallback, "enforce_local_limits", True)
             if same_provider
@@ -116,15 +141,32 @@ async def _toggle_role_local_limits(ui, role: str) -> None:
 async def _models_for_provider(ui, provider: str, base_url: str) -> list[str]:
     from kitt.llm.auth import ProviderAuthService
     from kitt.llm.catalog import ProviderCatalogService
+    from kitt.llm.domain import ProviderDiscoveryStatus
     from kitt.llm.endpoint_security import (
         ProviderEndpointTrustStore,
         resolve_endpoint_credential,
     )
-    from kitt.router.model_selector import ModelConfigurator, fetch_provider_models
+    from kitt.llm.providers.openai_chat import OpenAIChatAdapter
+    from kitt.llm.registry import ProviderRegistry
+    from kitt.router.model_selector import ModelConfigurator, discover_models_typed
 
     norm_url = (base_url or "").strip().rstrip("/")
     if norm_url and not norm_url.startswith(("http://", "https://")):
         norm_url = f"http://{norm_url}"
+
+    custom_entry = None
+    if hasattr(ui, "model_setup_model"):
+        custom_entry = next(
+            (cp for cp in getattr(ui.model_setup_model, "custom_providers", []) if cp.get("name") == provider),
+            None,
+        )
+    if not custom_entry:
+        router = getattr(getattr(getattr(ui, "runtime", None), "processor", None), "router", None)
+        custom_entry = next(
+            (cp for cp in getattr(getattr(router, "config", None), "custom_providers", []) if cp.get("name") == provider),
+            None,
+        )
+    custom_protocol = (custom_entry.get("protocol") or "").strip().lower() if custom_entry else ""
 
     endpoint_policy = ProviderEndpointTrustStore()
     endpoint_allowed = bool(
@@ -146,13 +188,24 @@ async def _models_for_provider(ui, provider: str, base_url: str) -> list[str]:
         except Exception:
             api_key = None
 
-    # 1. Live discovery for Ollama (local, remote LAN/WAN IP, or :11434 port)
-    is_ollama = (
-        provider == "ollama"
-        or "11434" in norm_url
-        or "ollama" in provider.lower()
-        or "ollama" in norm_url.lower()
-    )
+    url_path = urllib.parse.urlsplit(norm_url).path.lower().rstrip("/") if norm_url else ""
+    explicit_openai_path = url_path.endswith(("/v1", "/v1beta", "/chat/completions", "/models"))
+
+    # 1. Live discovery for Ollama (local, remote LAN/WAN IP, or :11434 native endpoint)
+    if custom_protocol:
+        is_ollama = custom_protocol.startswith("ollama")
+    else:
+        is_ollama = (
+            provider == "ollama"
+            or (
+                not explicit_openai_path
+                and (
+                    "11434" in norm_url
+                    or "ollama" in provider.lower()
+                    or "ollama" in norm_url.lower()
+                )
+            )
+        )
     if is_ollama and norm_url and endpoint_allowed:
         try:
             models = await ui._run_blocking(ModelConfigurator(ui.state.workspace_path).fetch_ollama_models, norm_url)
@@ -161,22 +214,46 @@ async def _models_for_provider(ui, provider: str, base_url: str) -> list[str]:
         except Exception:
             pass
 
-    # 2. Live discovery for OpenAI-compatible endpoints (LM Studio, vLLM, LocalAI, custom servers, etc.)
+    # 2. Live discovery for registered or custom OpenAI-compatible endpoints (LM Studio, vLLM, LocalAI, llama.cpp, etc.)
     if norm_url and endpoint_allowed:
+        reg = ProviderRegistry(endpoint_policy=endpoint_policy)
+        if custom_entry:
+            try:
+                reg.register_custom_provider(
+                    provider_id=provider,
+                    name=provider,
+                    protocol=custom_protocol or "openai-chat-completions",
+                    base_url=norm_url,
+                )
+            except ValueError:
+                pass
         try:
-            models = await ui._run_blocking(fetch_provider_models, provider, norm_url, api_key, 2.5)
-            if models and models != [f"{provider}-default"]:
-                return list(dict.fromkeys(models))
+            res = await ui._run_blocking(
+                discover_models_typed,
+                provider,
+                norm_url,
+                api_key or "",
+                2.5,
+                reg,
+            )
+            if res.status == ProviderDiscoveryStatus.SUCCESS and res.models:
+                return list(dict.fromkeys(m.id for m in res.models))
         except Exception:
             pass
 
-        # Also try querying OpenAI /v1/models endpoint adapter as fallback for custom servers
-        try:
-            models = await ui._run_blocking(fetch_provider_models, "openai", norm_url, api_key, 2.5)
-            if models and models != ["openai-default"]:
-                return list(dict.fromkeys(models))
-        except Exception:
-            pass
+        # Fallback: direct OpenAI /v1/models query (never falls back to cloud OpenAI catalog models)
+        if not custom_protocol or "openai" in custom_protocol:
+            try:
+                res = await ui._run_blocking(
+                    OpenAIChatAdapter().list_models,
+                    norm_url,
+                    api_key,
+                    2.5,
+                )
+                if res.status == ProviderDiscoveryStatus.SUCCESS and res.models:
+                    return list(dict.fromkeys(m.id for m in res.models))
+            except Exception:
+                pass
 
     # 3. Dynamic Models.dev catalog lookup
     try:
@@ -224,8 +301,12 @@ async def _prepare_model_setup(ui, base_url: str | None = None, provider: str | 
         if provider in ui.model_setup_model.providers:
             ui.model_setup_model.provider_index = ui.model_setup_model.providers.index(provider)
     elif norm_override:
-        if "ollama" in ui.model_setup_model.providers and ":11434" in norm_override:
+        override_path = urllib.parse.urlsplit(norm_override).path.lower().rstrip("/")
+        override_openai = override_path.endswith(("/v1", "/v1beta", "/chat/completions"))
+        if "ollama" in ui.model_setup_model.providers and ":11434" in norm_override and not override_openai:
             ui.model_setup_model.provider_index = ui.model_setup_model.providers.index("ollama")
+        elif "lmstudio" in ui.model_setup_model.providers and (":1234" in norm_override or override_openai):
+            ui.model_setup_model.provider_index = ui.model_setup_model.providers.index("lmstudio")
     else:
         # First time load: sync with current role's profile backend
         if profile and profile.backend in ui.model_setup_model.providers and not ui.model_setup_model.models:

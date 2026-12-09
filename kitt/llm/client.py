@@ -444,6 +444,10 @@ class LLMClient:
 
         backend = (self.profile.backend or "").strip().lower()
         base_url = (self.profile.base_url or "").strip()
+        if not base_url and backend:
+            provider_desc = self.registry.get_provider(backend)
+            if provider_desc and provider_desc.base_url:
+                base_url = provider_desc.base_url.strip()
 
         api_key = resolve_endpoint_credential(
             self.auth_service,
@@ -454,9 +458,15 @@ class LLMClient:
             policy=self.endpoint_policy,
         )
         base_url_lower = base_url.lower()
+        url_path = urllib.parse.urlsplit(base_url_lower).path.rstrip("/")
+        is_explicit_openai_path = (
+            url_path.endswith("/v1")
+            or url_path.endswith("/v1beta")
+            or url_path.endswith("/chat/completions")
+        )
         if self.profile.protocol:
             adapter = self.registry.get_adapter_for_protocol(self.profile.protocol)
-        elif (
+        elif not is_explicit_openai_path and (
             ":11434" in base_url_lower
             or "ollama" in backend
             or "ollama" in base_url_lower
@@ -561,7 +571,7 @@ class LLMClient:
             max_output_tokens=0 if self._is_kitt_proxy() else self.profile.max_output_tokens,
             keep_alive=self.profile.keep_alive,
             api_key=api_key,
-            base_url=self.profile.base_url,
+            base_url=base_url or self.profile.base_url,
             timeout_seconds=transport_timeout_seconds,
             extra_headers=extra_headers,
         )

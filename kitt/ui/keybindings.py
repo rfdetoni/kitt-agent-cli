@@ -382,9 +382,7 @@ def build_key_bindings(ui):
                 ui.close_overlay()
                 asyncio.create_task(ui._prepare_model_setup())
 
-    # Add Custom Provider Overlay keybindings
-    @kb.add("p", filter=add_provider)
-    @kb.add("P", filter=add_provider)
+    # Add Custom Provider Overlay keybindings (avoid bare 'p' so users can type 'http://' or provider names with 'p')
     @kb.add("c-left", filter=add_provider)
     @kb.add("c-right", filter=add_provider)
     def _(event):

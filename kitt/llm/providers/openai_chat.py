@@ -20,15 +20,132 @@ from kitt.llm.domain import (
     ProviderOutputLimitError,
     ProviderRecoverableError,
 )
-from kitt.llm.http_security import secure_urlopen, sanitize_remote_text
+from kitt.llm.http_security import read_error_body, secure_urlopen, sanitize_remote_text
 from kitt.llm.providers.base import LLMRequest, handle_http_error
 from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES
 
 DEFAULT_OPENAI_URL = "https://api.openai.com"
+_COMPAT_OPTIONAL_400_HINTS = (
+    "stream_options",
+    "parallel_tool_calls",
+    "extra_forbidden",
+    "unrecognized",
+    "unknown field",
+    "unknown parameter",
+    "unsupported",
+)
+
+
+def normalize_openai_base_url(base_url: Optional[str], default: str = DEFAULT_OPENAI_URL) -> str:
+    base = (base_url or default).strip().rstrip("/")
+    if base and not base.startswith(("http://", "https://")):
+        base = f"http://{base}"
+    return base
+
+
+def openai_chat_completions_url(base_url: Optional[str], default: str = DEFAULT_OPENAI_URL) -> str:
+    base = normalize_openai_base_url(base_url, default)
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1") or base.endswith("/v1beta"):
+        return f"{base}/chat/completions"
+    return f"{base}/v1/chat/completions"
+
+
+def openai_models_url(base_url: Optional[str], default: str = DEFAULT_OPENAI_URL) -> str:
+    base = normalize_openai_base_url(base_url, default)
+    if base.endswith("/models"):
+        return base
+    if base.endswith("/chat/completions"):
+        base = base[: -len("/chat/completions")]
+    if base.endswith("/v1") or base.endswith("/v1beta"):
+        return f"{base}/models"
+    return f"{base}/v1/models"
 
 
 class OpenAIChatAdapter:
     """Adapter for OpenAI Chat Completions API (/v1/chat/completions)."""
+
+    def _emit_non_stream_response(
+        self,
+        body: dict,
+        request: LLMRequest,
+        tools: list,
+    ) -> Iterator[str]:
+        if "error" in body:
+            error = body["error"]
+            message = error.get("message", "Provider failure") if isinstance(error, dict) else error
+            if request.api_key:
+                message = str(message).replace(request.api_key, "[REDACTED]")
+            raise ProviderProtocolError("OpenAI error: " + sanitize_remote_text(message))
+
+        usage = body.get("usage")
+        if isinstance(usage, dict) and request.usage_callback is not None:
+            request.usage_callback({
+                key: value for key, value in usage.items()
+                if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
+                and isinstance(value, int) and not isinstance(value, bool)
+                and value >= 0
+            })
+
+        choices = body.get("choices", [])
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ProviderProtocolError("OpenAI response contained no choices")
+
+        choice = choices[0]
+        finish_reason = choice.get("finish_reason")
+        if finish_reason and str(finish_reason).lower() in {"length", "max_tokens"}:
+            raise ProviderOutputLimitError(
+                "OpenAI output stopped because the configured token limit was reached"
+            )
+
+        message = choice.get("message", {})
+        if not isinstance(message, dict):
+            raise ProviderProtocolError("OpenAI response contained an invalid message")
+
+        tool_calls = message.get("tool_calls") or []
+        if tool_calls:
+            if not isinstance(tool_calls, list):
+                raise ProviderProtocolError("OpenAI returned an invalid tool call")
+            if len(tool_calls) > 1:
+                raise ProviderRecoverableError(
+                    "Multiple native tool calls were rejected; no host action was executed. Return exactly one tool call.",
+                    code="native_tool_call_invalid",
+                )
+            part = tool_calls[0]
+            if not isinstance(part, dict):
+                raise ProviderProtocolError("OpenAI returned an invalid tool call")
+            raw_id = part.get("id")
+            call_id = raw_id if isinstance(raw_id, str) and raw_id else "call_0"
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", call_id):
+                raise ProviderProtocolError("OpenAI returned an invalid tool-call identity")
+            function = part.get("function", {})
+            if not isinstance(function, dict):
+                raise ProviderProtocolError("OpenAI returned an invalid tool function")
+            name = function.get("name", "")
+            raw_args = function.get("arguments", "")
+            if not isinstance(name, str) or name not in {tool["function"]["name"] for tool in tools}:
+                raise ProviderProtocolError("OpenAI returned a tool outside the request allowlist")
+            if isinstance(raw_args, dict):
+                arguments = raw_args
+            elif isinstance(raw_args, str):
+                if len(raw_args.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
+                    raise ProviderProtocolError("OpenAI tool call exceeds protocol limits")
+                try:
+                    arguments = json.loads(raw_args) if raw_args.strip() else {}
+                except (ValueError, RecursionError) as exc:
+                    raise ProviderProtocolError("OpenAI returned invalid tool arguments") from exc
+            else:
+                raise ProviderProtocolError("OpenAI returned invalid tool arguments")
+            if not isinstance(arguments, dict):
+                raise ProviderProtocolError("OpenAI returned non-object tool arguments")
+            bridge = {"id": call_id, "name": name, "arguments": arguments}
+            yield "<kitt-tool>" + json.dumps(bridge, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e") + "</kitt-tool>"
+            return
+
+        content = message.get("content", "")
+        if isinstance(content, str) and content:
+            yield content
 
     def stream(self, request: LLMRequest) -> Iterator[str]:
         # Import lazily: the proxy subclass already uses this adapter for discovery.
@@ -36,13 +153,7 @@ class OpenAIChatAdapter:
             normalize_native_tool_messages, openai_tools_from_definitions,
         )
 
-        base = (request.base_url or DEFAULT_OPENAI_URL).rstrip("/")
-        if base.endswith("/chat/completions"):
-            url = base
-        elif base.endswith("/v1") or base.endswith("/v1beta"):
-            url = f"{base}/chat/completions"
-        else:
-            url = f"{base}/v1/chat/completions"
+        url = openai_chat_completions_url(request.base_url, DEFAULT_OPENAI_URL)
 
         formatted_messages = []
         if request.system_prompt:
@@ -57,8 +168,9 @@ class OpenAIChatAdapter:
             "messages": formatted_messages,
             "stream": True,
             "temperature": request.temperature,
-            "max_tokens": request.max_output_tokens,
         }
+        if request.max_output_tokens and request.max_output_tokens > 0:
+            payload["max_tokens"] = request.max_output_tokens
         if request.response_format == "json":
             payload["response_format"] = {"type": "json_object"}
         if tools:
@@ -66,16 +178,21 @@ class OpenAIChatAdapter:
         if request.usage_callback is not None:
             payload["stream_options"] = {"include_usage": True}
 
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "Kitt-Agent-CLI",
+        }
         if request.api_key:
             headers["Authorization"] = f"Bearer {request.api_key}"
         headers.update(request.extra_headers)
 
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-        )
+        def _open_stream(req_payload: dict):
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(req_payload).encode("utf-8"),
+                headers=headers,
+            )
+            return secure_urlopen(req, timeout=request.timeout_seconds)
 
         stream_complete = False
         output_limited = False
@@ -84,12 +201,42 @@ class OpenAIChatAdapter:
         call_index = None
         content_parts = []
         try:
-            with secure_urlopen(req, timeout=request.timeout_seconds) as resp:
+            try:
+                resp_cm = _open_stream(payload)
+            except urllib.error.HTTPError as e:
+                body = read_error_body(e)
+                has_optional = "stream_options" in payload or "parallel_tool_calls" in payload
+                if e.code == 400 and has_optional and any(h in body.lower() for h in _COMPAT_OPTIONAL_400_HINTS):
+                    compat_payload = {
+                        k: v for k, v in payload.items()
+                        if k not in {"stream_options", "parallel_tool_calls"}
+                    }
+                    resp_cm = _open_stream(compat_payload)
+                else:
+                    handle_http_error(e, url, body=body)
+                    return
+
+            with resp_cm as resp:
+                resp_headers = getattr(resp, "headers", None)
+                content_type = str(resp_headers.get("Content-Type", "") or "").lower() if resp_headers else ""
+                if "application/json" in content_type and "event-stream" not in content_type:
+                    raw_body = resp.read().decode("utf-8", "replace")
+                    try:
+                        parsed_body = json.loads(raw_body)
+                    except json.JSONDecodeError as exc:
+                        raise ProviderProtocolError("OpenAI returned invalid JSON response") from exc
+                    if not isinstance(parsed_body, dict):
+                        raise ProviderProtocolError("OpenAI returned a non-object JSON response")
+                    yield from self._emit_non_stream_response(parsed_body, request, tools)
+                    return
+
                 for line in resp:
-                    line_str = line.decode("utf-8").strip()
-                    if not line_str.startswith("data: "):
+                    line_str = line.decode("utf-8", "replace").strip()
+                    if not line_str.startswith("data:"):
                         continue
-                    data_content = line_str[6:]
+                    data_content = line_str[5:].strip()
+                    if not data_content:
+                        continue
                     if data_content == "[DONE]":
                         stream_complete = True
                         break
@@ -122,7 +269,7 @@ class OpenAIChatAdapter:
                         continue
                     choice = choices[0]
                     finish_reason = choice.get("finish_reason")
-                    if finish_reason is not None:
+                    if finish_reason:
                         stream_complete = True
                         output_limited = str(finish_reason).lower() in {"length", "max_tokens"}
                     delta = choice.get("delta", {})
@@ -146,13 +293,14 @@ class OpenAIChatAdapter:
                                 )
                             call_index = index
                             has_call = True
-                            if isinstance(part.get("id"), str):
-                                if call["id"] and call["id"] != part["id"]:
+                            part_id = part.get("id")
+                            if isinstance(part_id, str) and part_id:
+                                if call["id"] and call["id"] != part_id:
                                     raise ProviderRecoverableError(
                                         "Multiple native tool-call identities were rejected; no host action was executed. Return exactly one tool call.",
                                         code="native_tool_call_invalid",
                                     )
-                                call["id"] = part["id"]
+                                call["id"] = part_id
                                 if len(call["id"]) > 128:
                                     raise ProviderProtocolError("OpenAI tool-call identity exceeds protocol limits")
                             function = part.get("function", {})
@@ -173,12 +321,14 @@ class OpenAIChatAdapter:
                     "OpenAI stream ended before a completion marker"
                 )
             if has_call:
+                if not call["id"]:
+                    call["id"] = f"call_{call_index or 0}"
                 if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", call["id"]):
                     raise ProviderProtocolError("OpenAI returned an invalid tool-call identity")
                 if call["name"] not in {tool["function"]["name"] for tool in tools}:
                     raise ProviderProtocolError("OpenAI returned a tool outside the request allowlist")
                 try:
-                    arguments = json.loads(call["arguments"])
+                    arguments = json.loads(call["arguments"]) if call["arguments"].strip() else {}
                 except (ValueError, RecursionError) as exc:
                     raise ProviderProtocolError("OpenAI returned invalid tool arguments") from exc
                 if not isinstance(arguments, dict):
@@ -199,10 +349,7 @@ class OpenAIChatAdapter:
     def list_models(
         self, base_url: Optional[str] = None, api_key: Optional[str] = None, timeout: float = 5.0
     ) -> ModelDiscoveryResult:
-        base = (base_url or DEFAULT_OPENAI_URL).strip().rstrip("/")
-        if base and not base.startswith(("http://", "https://")):
-            base = f"http://{base}"
-        url = f"{base}/v1/models" if not base.endswith("/v1") else f"{base}/models"
+        url = openai_models_url(base_url, DEFAULT_OPENAI_URL)
         headers = {"User-Agent": "Kitt-Agent-CLI"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"

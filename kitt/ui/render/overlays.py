@@ -237,7 +237,15 @@ def _model_setup_header_text(ui) -> str:
         )
     
     profile = ui._profile_for_role(setup.selected_role)
-    endpoint = setup.base_url_override or (profile.base_url if (profile and profile.backend == setup.selected_provider) else ui._provider_defaults(setup.selected_provider)[0])
+    custom_entry = next(
+        (cp for cp in getattr(setup, "custom_providers", []) if cp.get("name") == setup.selected_provider),
+        None,
+    )
+    endpoint = (
+        setup.base_url_override
+        or (custom_entry.get("base_url") if custom_entry and custom_entry.get("base_url") else None)
+        or (profile.base_url if (profile and profile.backend == setup.selected_provider) else ui._provider_defaults(setup.selected_provider)[0])
+    )
     star = "★" if setup.selected_provider in setup.favorite_providers else "☆"
 
     from kitt.llm.auth import ProviderAuthService

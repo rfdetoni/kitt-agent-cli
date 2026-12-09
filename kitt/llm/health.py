@@ -27,7 +27,9 @@ class ProviderHealthChecker:
 
     @staticmethod
     def check_openai_compatible(base_url: str, api_key: str = "", timeout: float = 2.0) -> Tuple[bool, str]:
-        url = f"{base_url.rstrip('/')}/v1/models"
+        from kitt.llm.providers.openai_chat import openai_models_url
+
+        url = openai_models_url(base_url)
         headers = {"User-Agent": "KITT-Agent-CLI"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"

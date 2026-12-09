@@ -71,9 +71,17 @@ async def _persist_custom_providers(ui) -> None:
         router = getattr(ui.runtime.processor, "router", None)
         if router and hasattr(router, "config") and router.config:
             router.config.custom_providers = list(ui.model_setup_model.custom_providers)
-            if hasattr(ui.runtime.processor, "registry"):
+            provider_registry = getattr(ui.runtime.processor, "provider_registry", None)
+            if not callable(getattr(provider_registry, "register_custom_provider", None)):
+                candidate_registry = getattr(ui.runtime.processor, "registry", None)
+                provider_registry = (
+                    candidate_registry
+                    if callable(getattr(candidate_registry, "register_custom_provider", None))
+                    else None
+                )
+            if provider_registry is not None:
                 for cp in ui.model_setup_model.custom_providers:
-                    ui.runtime.processor.registry.register_custom_provider(
+                    provider_registry.register_custom_provider(
                         provider_id=cp.get("name", ""),
                         name=cp.get("name", ""),
                         protocol=cp.get("protocol", "openai-chat-completions"),
@@ -136,7 +144,7 @@ def _add_provider_help_text(ui) -> str:
     header = f"Editar Provedor Customizado '{ui.editing_provider_name}'" if ui.editing_provider_name else "Cadastrar Novo Provedor Customizado"
     return (
         f"{header}\n"
-        f"Padrão / Protocolo: ◄ {pat['label']} ►  ([P] ou [Ctrl+←/→] para alterar padrão)\n"
+        f"Padrão / Protocolo: ◄ {pat['label']} ►  ([Ctrl+←/→] para alterar padrão)\n"
         f"[Tab] Alternar Nome/URL  |  [Enter] Salvar e Descobrir  |  [Esc] Cancelar\n"
     )
 
@@ -190,9 +198,29 @@ async def _finish_add_provider(ui, name: str, url: str) -> None:
         ui.application.invalidate()
 
 
+def _resolved_provider_base_url(ui, provider: str, profile=None) -> str:
+    custom_entry = None
+    setup = getattr(ui, "model_setup_model", None)
+    if setup is not None and hasattr(setup, "custom_providers"):
+        custom_entry = next(
+            (cp for cp in setup.custom_providers if cp.get("name") == provider),
+            None,
+        )
+    if custom_entry and custom_entry.get("base_url"):
+        return str(custom_entry["base_url"])
+    if profile and getattr(profile, "backend", None) == provider and getattr(profile, "base_url", None):
+        return str(profile.base_url)
+    return ui._provider_defaults(provider)[0]
+
+
 def _open_provider_endpoint_overlay(ui) -> None:
     profile = ui._profile_for_role(ui.model_setup_model.selected_role)
-    ui.provider_endpoint_buffer.text = ui.model_setup_model.base_url_override or (profile.base_url if profile and profile.backend == "ollama" else "http://")
+    provider = ui.model_setup_model.selected_provider
+    ui.provider_endpoint_buffer.text = (
+        ui.model_setup_model.base_url_override
+        or _resolved_provider_base_url(ui, provider, profile)
+        or "http://"
+    )
     ui.open_overlay("provider_endpoint", ui.provider_endpoint_control)
 
 
@@ -423,22 +451,30 @@ async def _apply_pending_model(ui, role: str, model: str, provider: str, base_ur
 
 
 def _is_local_or_no_auth_provider(ui, provider: str, url: str = "") -> bool:
+    import ipaddress
+    import urllib.parse
+
     p = (provider or "").strip().lower()
     u = (url or "").strip().lower()
     if p in ("ollama", "lmstudio", "custom", "kitt-reverse-proxy", "kitt-proxy") or "ollama" in p or "lmstudio" in p or "kitt-reverse-proxy" in p:
         return True
-    if hasattr(ui, "model_setup_model") and any(cp["name"] == p for cp in ui.model_setup_model.custom_providers):
+    if hasattr(ui, "model_setup_model") and any(cp.get("name") == p for cp in getattr(ui.model_setup_model, "custom_providers", [])):
         return True
-    lan_markers = (
-        ":11434", ":1234", ":3000", ":8000", ":8080", ":5000",
-        "localhost", "127.0.0.1", "192.168.", "10.",
-        "172.16.", "172.17.", "172.18.", "172.19.", "172.20.",
-        "172.21.", "172.22.", "172.23.", "172.24.", "172.25.",
-        "172.26.", "172.27.", "172.28.", "172.29.", "172.30.", "172.31.",
-        ".local", ".lan", ".internal"
-    )
-    if any(marker in u for marker in lan_markers):
-        return True
+    if u:
+        probe = u if u.startswith(("http://", "https://")) else f"http://{u}"
+        try:
+            host = (urllib.parse.urlsplit(probe).hostname or "").strip().lower()
+        except ValueError:
+            host = ""
+        if host in {"localhost", "127.0.0.1", "::1"} or host.endswith((".local", ".lan", ".internal")):
+            return True
+        if host:
+            try:
+                ip = ipaddress.ip_address(host.split("%", 1)[0])
+                if ip.is_loopback or ip.is_private:
+                    return True
+            except ValueError:
+                pass
     return False
 
 
@@ -450,7 +486,7 @@ async def _apply_selected_model(ui) -> None:
     role = ui.model_setup_model.selected_role
     provider = ui.model_setup_model.selected_provider
     profile = ui._profile_for_role(role)
-    base_url = ui.model_setup_model.base_url_override or (profile.base_url if profile and profile.backend == provider else ui._provider_defaults(provider)[0])
+    base_url = ui.model_setup_model.base_url_override or _resolved_provider_base_url(ui, provider, profile)
 
     from kitt.llm.auth import ProviderAuthService
     auth_service = ProviderAuthService()

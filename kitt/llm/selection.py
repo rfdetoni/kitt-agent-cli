@@ -91,7 +91,18 @@ class ModelSelectionService:
         has_secret = bool(self.registry.auth_service.resolve(auth_state.credential_ref, pid))
         is_authenticated = (auth_state.auth_type == "none") or has_secret
 
-        if provider.local or pid in ("ollama", "lmstudio", "kitt-reverse-proxy", "kitt-proxy"):
+        candidate_url = (base_url or provider.base_url or "").strip()
+        if candidate_url and not candidate_url.startswith(("http://", "https://")):
+            candidate_url = f"http://{candidate_url}"
+        is_local_endpoint = (
+            provider.local
+            or pid in ("ollama", "lmstudio", "kitt-reverse-proxy", "kitt-proxy")
+            or (
+                bool(candidate_url)
+                and self.registry._is_local_discovery_endpoint(pid, candidate_url, local=provider.local)
+            )
+        )
+        if is_local_endpoint:
             is_authenticated = True
 
         if not is_authenticated:
@@ -152,16 +163,18 @@ class ModelSelectionService:
             )
 
         # 4. Resolve Base URL
-        resolved_base_url = base_url or provider.base_url or "https://api.openai.com"
+        resolved_base_url = candidate_url or "https://api.openai.com"
 
         # 5. Atomic Router Config update
         try:
+            self.registry.endpoint_policy.trust(pid, resolved_base_url)
             current_profile = previous_profile or ModelProfile(backend=pid, model=mid)
             updated_profile = ModelProfile(
                 backend=pid,
                 model=mid,
                 base_url=resolved_base_url,
-                credential_ref=f"auth:{pid}" if not (provider.local or pid in ("ollama", "lmstudio", "kitt-reverse-proxy", "kitt-proxy")) else None,
+                protocol=provider.protocol or current_profile.protocol,
+                credential_ref=f"auth:{pid}" if not is_local_endpoint else None,
                 max_output_tokens=max(current_profile.max_output_tokens, 2048) if role == "principal" else max(current_profile.max_output_tokens, 1024),
                 supports_json=pid in {"openai", "anthropic", "gemini", "deepseek", "groq", "together", "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy"},
             )

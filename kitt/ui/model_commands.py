@@ -68,6 +68,8 @@ async def handle_model_command(app: KittUIApp, arg: str) -> None:
 
     roles = app.model_setup_model.roles if role == "all" else (role,)
     if base_url:
+        if not base_url.startswith(("http://", "https://")):
+            base_url = f"http://{base_url}"
         from kitt.llm.endpoint_security import ProviderEndpointTrustStore
         effective_provider = provider or app._profile_for_role(roles[0]).backend
         ProviderEndpointTrustStore().trust(effective_provider, base_url)
@@ -103,7 +105,9 @@ async def handle_add_provider_command(app: KittUIApp, arg: str) -> None:
         ("http://", "https://", "192.", "10.", "172.", "127.", "localhost")
     ):
         url = pattern
-        pattern = "ollama" if ("11434" in url or "ollama" in name) else "openai"
+        url_lower = url.lower().rstrip("/")
+        explicit_openai = url_lower.endswith(("/v1", "/v1beta", "/chat/completions"))
+        pattern = "ollama" if (not explicit_openai and ("11434" in url_lower or "ollama" in name)) else "openai"
 
     if not url:
         app._show_result(
@@ -125,6 +129,11 @@ async def handle_add_provider_command(app: KittUIApp, arg: str) -> None:
         return
     ProviderEndpointTrustStore().trust(name, url)
 
+    api_key = tokens[3] if len(tokens) > 3 else ""
+    if api_key:
+        from kitt.llm.auth import ProviderAuthService
+        ProviderAuthService().login(name, api_key, method="api_key")
+
     app.model_setup_model.set_pattern_by_id(pattern)
     selected_pattern = app.model_setup_model.selected_pattern
     app.model_setup_model.add_custom_provider(
@@ -132,7 +141,7 @@ async def handle_add_provider_command(app: KittUIApp, arg: str) -> None:
         base_url=url,
         backend=selected_pattern.get("default_backend", "openai"),
         protocol=selected_pattern.get("protocol", "openai-chat-completions"),
-        api_key=tokens[3] if len(tokens) > 3 else "",
+        api_key=api_key,
     )
 
     if hasattr(app, "_persist_custom_providers"):
