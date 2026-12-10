@@ -99,3 +99,28 @@ Focused proof: 27 tests passed (receipts, secret boundaries, output evidence,
 ledger replay and tool-loop decomposition). Security review: durable offload is
 required before eviction; pending calls remain verbatim; receipt text cannot be
 parsed as an executable tool frame. No policy, approval or sandbox path changed.
+
+### P1.2–P1.5 — stable native contract and lean context
+
+The same workload estimates **24,823** input tokens (**78.3% less** than P0);
+round 1 is 1,217 and round 10 is 3,793. The model-visible runtime schema no longer
+depends on the turn's planned operations, edit strategy or sandbox availability.
+The native guidance is under 2KB and omits Python repr, repeated operation enums
+and XML. `runtime.capabilities` lists the host catalog and discloses up to eight
+registered underlying tool argument definitions on demand; operations implemented
+directly by the runtime currently return no argument definition. Policy remains
+the execution authority; disclosure never grants a capability.
+
+Only the execution contract and tool guidance occupy the local system prompt;
+session/turn evidence is labelled in user context, followed by the original user
+request verbatim. Envelope labels are `[CTX:KIND]`; trust, recovery and digests
+remain host metadata. The duplicate persona aliases and legacy prompt-rewriting
+branch were removed. Cross-plan schema stability now passes without xfail.
+Real local model KV reuse has not been measured. Full removal of the internal
+legacy dispatch surface, and complete per-operation deferred argument schemas,
+remain outstanding.
+
+Provider normalization was also checked: native conversion no longer injects
+the entire operation enum when the host intentionally leaves disclosure open.
+The static schema accepts disclosed operation names; runtime authorization is
+still enforced at dispatch.
