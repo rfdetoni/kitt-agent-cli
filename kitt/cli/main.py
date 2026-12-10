@@ -539,6 +539,11 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="Show evidence-backed optimization candidates",
     )
+    learn_probe = learn_sub.add_parser("probe", parents=[common], help="Compare two bounded local harness completions offline")
+    learn_probe.add_argument("manifest", help="Workspace JSON: name, task, expected, candidate, recursion_budget=0")
+    learn_probe.add_argument("--profile", required=True, help="Configured local loopback model profile")
+    learn_undo = learn_sub.add_parser("undo", parents=[common], help="Undo a learned harness revision")
+    learn_undo.add_argument("refinement_id")
     learn_experiment = learn_sub.add_parser(
         "experiment",
         parents=[common],

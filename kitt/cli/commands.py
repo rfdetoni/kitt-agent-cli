@@ -771,6 +771,33 @@ def handle_learn_command(args) -> int:
 
         if action == "summary":
             payload = service.metrics()
+        elif action == "probe":
+            from dataclasses import replace
+            from urllib.parse import urlsplit
+            import ipaddress
+            from kitt.artifacts.store import ArtifactStore
+            from kitt.llm.client import LLMClient
+            from kitt.router.router import TaskRouter
+            from kitt.security.workspace_fs import WorkspaceFileSystem
+            profile = TaskRouter(args.root).config.profiles.get(args.profile)
+            if profile is None:
+                raise ValueError("Unknown local probe profile")
+            hostname = urlsplit(profile.base_url).hostname or ""
+            try:
+                loopback = ipaddress.ip_address(hostname).is_loopback
+            except ValueError:
+                loopback = hostname.casefold() == "localhost"
+            if not loopback or profile.backend.casefold() not in {"local", "ollama", "llamacpp", "llama.cpp", "lmstudio", "lm-studio", "vllm"}:
+                raise ValueError("Offline probes require a local loopback provider")
+            text, _ = WorkspaceFileSystem(args.root).read_text(args.manifest, max_bytes=32000)
+            manifest = json.loads(text)
+            with LLMClient(replace(profile, max_output_tokens=min(512, profile.max_output_tokens),
+                                   request_timeout_seconds=min(60, profile.request_timeout_seconds))) as client:
+                payload = service.probe(client, ArtifactStore(args.root, db), manifest)
+        elif action == "undo":
+            from kitt.harness.refiner import HarnessRefiner
+            from kitt.harness.repository import HarnessRepository
+            payload = {"rolled_back": HarnessRefiner(HarnessRepository(db)).rollback(args.refinement_id, workspace_id=identity.id)}
         elif action == "suggest":
             payload = {
                 "suggestions": service.suggestions(),
