@@ -646,7 +646,7 @@ class TaskPlanCoordinator:
     def context(self, envelope, conversation_id, turn_id):
         if self.ledger is None:
             raise RuntimeError("Agent loop requires durable host evidence")
-        result = copy.deepcopy(envelope or {"schema_version": 1, "epoch": turn_id, "segments": []})
+        result = dict(envelope or {"schema_version": 1, "epoch": turn_id, "segments": []})
         result["segments"] = [
             s for s in result["segments"] if s.get("id") != "host-execution-state"
         ]
@@ -660,6 +660,11 @@ class TaskPlanCoordinator:
                 host_execution=host_execution,
             ),
         }
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        previous = next((s for s in (envelope or {}).get("segments", [])
+                         if s.get("id") == "host-execution-state"), None)
+        if previous is not None and previous.get("provenance_digest") == digest:
+            return envelope
         result["segments"].append(
             {
                 "id": "host-execution-state",
@@ -672,9 +677,7 @@ class TaskPlanCoordinator:
                 "recovery": "EXACT",
                 "cache_region": "LIVE_ZONE",
                 "lifecycle": "turn",
-                "provenance_digest": hashlib.sha256(
-                    json.dumps(body, sort_keys=True).encode()
-                ).hexdigest(),
+                "provenance_digest": digest,
                 "token_cost": len(json.dumps(body)) // 4 + 1,
                 "body_ref": body,
             }
