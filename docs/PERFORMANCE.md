@@ -73,8 +73,8 @@ the production default becomes eight. A failed tool or incomplete turn fails the
 | Reconciliation events read in this small session | 1 |
 
 These are **host token estimates**, not measured model usage. Within this turn the
-system+schema hash is already stable. Cross-turn schema stability is currently an
-expected-failure regression test because the enum depends on the turn's tool plan.
+system+schema hash is already stable. At baseline, cross-turn schema stability was an
+expected-failure regression test because the enum depended on the turn's tool plan.
 The small-session event count does not establish snapshot lookup complexity.
 Real `prompt_eval_count` and cold-storage startup require separate hardware runs.
 
@@ -93,7 +93,7 @@ non-executable receipt with operation, path, digest, head/tail preview and paged
 hydration instruction. A failed artifact write retains the original call.
 Structured arguments are redacted before serialization, avoiding escaped-newline
 boundary bypasses; the ledger uses the same redactor. This does not measure KV
-cache reuse or actual provider tokenization. Overflow retry remains pending.
+cache reuse or actual provider tokenization. P2 subsequently adds bounded overflow recovery.
 
 Focused proof: 27 tests passed (receipts, secret boundaries, output evidence,
 ledger replay and tool-loop decomposition). Security review: durable offload is
@@ -124,3 +124,67 @@ Provider normalization was also checked: native conversion no longer injects
 the entire operation enum when the host intentionally leaves disclosure open.
 The static schema accepts disclosed operation names; runtime authorization is
 still enforced at dispatch.
+
+### P2 — measured accounting and whole-message compaction
+
+The P0 workload after P2 estimates **23,964** input tokens (P0: 114,250;
+**79.0% less**). Rounds 1/10: 1,119/3,717. See
+`benchmarks/token_p2_lean.json`. Fresh-process help median is **97.55 ms**,
+with **9 KITT modules**; filesystem cache remains uncontrolled. This new-session
+workload decodes zero prior events; the indexed lookup microbenchmark below is
+the complexity proof. Mock usage is deliberately absent, so these numbers do
+not claim a calibration or actual KV-cache speedup.
+
+Real input usage now anchors the previous request plus estimated new messages.
+A bounded factor is persisted under provider/endpoint/model identity and restored
+through the indexed ledger query; conversations have independent measured anchors.
+Changing an old message invalidates the anchor. Synthetic regression tests prove
+exact accounting at the measured anchor and bounded rejection of invalid factors;
+real model tokenizer accuracy still requires provider measurements.
+
+History projection preserves the first two messages, latest typed user and live
+pair, evicts complete units, and removes consumed leading thinking blocks.
+Explicit local context overflow permits one projected retry; a second overflow or
+oversized protected content fails closed. Required protocol JSON is never clipped.
+
+Compaction first attempts deterministic reduction and commits only when at least
+10% is removed. It retains first two/recent entries verbatim and a cumulative,
+case-sensitive file set. Maintenance runs on one lazy worker with an eight-job
+bound, explicit shutdown and the independent `summarize` route. The source tree
+remains immutable. A SQLite transaction atomically updates the new view,
+compaction record and `ContextCondensed` event; a changed active cursor discards
+stale work. Projection observation follows commit. Active in-turn transcript
+pressure is handled by deterministic eviction/projection; a completed tree summary
+is consumed by subsequent history construction.
+
+Reserve is 25% for local windows through 32k; larger windows reserve the greater
+of 15% and 16k. Background work may begin at 80% of that threshold. Small explicit
+model windows are preserved; unknown model windows fall back to a shared 32k.
+Defaults are 8 model calls, 24 tool calls, $2, 2,000 harness characters and one
+4,000-character skill. Memory/history budgets are 300/600 tokens. Obsolete
+compaction trigger knobs and the V1 context-pack truncator were removed; JSONL
+uses binary search over complete record prefixes. Envelope fitting prioritizes
+code evidence before auxiliary instructions, independently of prefix placement.
+
+Validation: **1,073 passed, 8 skipped, 142 subtests** in the full suite, followed by
+3 new default/priority/JSONL checks passing. Cleanroom and compileall passed.
+Security/data review: rollback and stale-cursor tests prove no partial view swap;
+original evidence survives projection; pending tool calls and authorization,
+approvals, workspace containment, sandbox and child-capability checks are unchanged.
+
+### P3 — indexed snapshots, copy-on-write plans and lazy startup
+
+On a 10,002-event session, the former 10,000-row scan decoded 10,000 records and
+took **66.8204 ms**; indexed retrieval decoded one in **0.0135 ms**. The old scan
+also returned the earlier snapshot because its first page omitted the latest.
+For a 103,636-byte envelope, deepcopy took **0.1233 ms** versus **0.0090 ms** for
+the copy-on-write projection, including host state; envelope deepcopies fell
+from one to zero. These are component measurements on this host.
+
+The scheduler uses one reusable execution worker, caller-supervised lease renewal,
+event/deadline wakeups and jittered retries of at least five seconds. A 30-second
+SQLite reconciliation fallback handles changes from other processes. Fencing is
+checked before execution and before commit; shutdown/restart/lost-lease tests pass.
+Help fell from 331 KITT modules/517.54 ms to nine/about 98 ms. Doctor dispatch
+loads 45 KITT modules. Update checks run asynchronously behind an atomic one-hour
+TTL cache. Provider call-contract and supported local cache-key work follows.
