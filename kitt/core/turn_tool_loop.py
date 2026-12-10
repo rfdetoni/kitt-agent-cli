@@ -8,6 +8,7 @@ import sqlite3
 import time
 from typing import Iterator, Optional
 
+from kitt.domain.context_projection import compaction_reserve
 from kitt.context_filter.prompt_budget import TokenCounter
 from kitt.context.tool_receipts import compact_executed_tool_calls
 from kitt.core.execution_budget import ExecutionBudgetExceeded
@@ -174,6 +175,13 @@ class TurnToolLoopMixin:
                 return
 
             try:
+                compaction = getattr(self, "compaction_service", None)
+                if compaction is not None and _reverse_proxy_identity(exe_profile) is None:
+                    threshold = int(exe_profile.context_window) - compaction_reserve(exe_profile.context_window)
+                    schema = json.dumps(list(request.tool_definitions or ()))
+                    current = self._calibrated_token_ledger(exe_profile, cmd.conversation_id).estimate_request(request.system_prompt, execution_messages, schema)
+                    if current >= int(threshold * 0.8):
+                        compaction.request_compaction(cmd.conversation_id, keep_recent=self.config.compaction_keep_recent)
                 self._rebudget_execution_messages(
                     execution_messages,
                     request.system_prompt,

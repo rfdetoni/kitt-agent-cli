@@ -80,59 +80,52 @@ def _build_compaction_summarizer(router: TaskRouter):
     def summarize(history: str) -> str:
         fallback = CompactionService._deterministic_summary(history)
         user_prompt = COMPACTION_SUMMARY_USER_TEMPLATE.format(history=history)
-        seen: set[tuple[str, str, str, str]] = set()
+        _, profile = router.resolve_profile_for_task("summarize")
+        if _profile_identity(profile) == execution_identity or _is_reverse_proxy_profile(profile):
+            return fallback
 
-        for route_name in ("summarize", "context-gather"):
-            _, profile = router.resolve_profile_for_task(route_name)
-            identity = _profile_identity(profile)
-            if identity in seen:
-                continue
-            seen.add(identity)
-            if identity == execution_identity or _is_reverse_proxy_profile(profile):
-                continue
+        reserve = max(
+            64,
+            min(int(getattr(profile, "max_output_tokens", 512) or 512), 1024),
+        )
+        window = int(getattr(profile, "context_window", 0) or 0)
+        required = (
+            TokenCounter.count_tokens(COMPACTION_SUMMARY_SYSTEM)
+            + TokenCounter.count_tokens(user_prompt)
+            + reserve
+        )
+        if window > 0 and required > window:
+            return fallback
 
-            reserve = max(
-                64,
-                min(int(getattr(profile, "max_output_tokens", 512) or 512), 1024),
-            )
-            window = int(getattr(profile, "context_window", 0) or 0)
-            required = (
-                TokenCounter.count_tokens(COMPACTION_SUMMARY_SYSTEM)
-                + TokenCounter.count_tokens(user_prompt)
-                + reserve
-            )
-            if window > 0 and required > window:
-                continue
-
-            maintenance_profile = replace(
-                profile,
-                max_output_tokens=reserve,
-                temperature=0.0,
-                request_timeout_seconds=min(
-                    45,
-                    max(1, int(getattr(profile, "request_timeout_seconds", 45) or 45)),
-                ),
-            )
-            try:
-                policy = RetryPolicy(
-                    RetryConfig(
-                        max_retries=1,
-                        base_delay_ms=250,
-                        max_delay_ms=1000,
-                        retry_timeouts=False,
-                    )
+        maintenance_profile = replace(
+            profile,
+            max_output_tokens=reserve,
+            temperature=0.0,
+            request_timeout_seconds=min(
+                45,
+                max(1, int(getattr(profile, "request_timeout_seconds", 45) or 45)),
+            ),
+        )
+        try:
+            policy = RetryPolicy(
+                RetryConfig(
+                    max_retries=1,
+                    base_delay_ms=250,
+                    max_delay_ms=1000,
+                    retry_timeouts=False,
                 )
-                with LLMClient(maintenance_profile, retry_policy=policy) as client:
-                    result = client.chat(
-                        [{"role": "user", "content": user_prompt}],
-                        system_prompt=COMPACTION_SUMMARY_SYSTEM,
-                        reasoning_effort=None,
-                    )
-                visible = TurnProcessor._without_thinking(result).strip()
-                if visible:
-                    return visible
-            except Exception:
-                continue
+            )
+            with LLMClient(maintenance_profile, retry_policy=policy) as client:
+                result = client.chat(
+                    [{"role": "user", "content": user_prompt}],
+                    system_prompt=COMPACTION_SUMMARY_SYSTEM,
+                    reasoning_effort=None,
+                )
+            visible = TurnProcessor._without_thinking(result).strip()
+            if visible:
+                return visible
+        except Exception:
+            return fallback
         return fallback
 
     return summarize
@@ -273,6 +266,8 @@ class KittRuntime:
         goals = GoalService(database)
         queue = InputQueueService(InputQueueRepository(database))
         task_router = TaskRouter(root_dir=canonical_root)
+        from kitt.evidence.ledger import EventLedger
+        event_ledger = EventLedger(database)
         compaction = CompactionService(
             database,
             session_tree,
@@ -280,6 +275,7 @@ class KittRuntime:
             keep_recent=config.compaction_keep_recent,
             artifact_store=artifacts,
             workspace_id=identity.id,
+            event_ledger=event_ledger,
         )
         events = EventBus()
         surface_service = SurfaceService(
@@ -394,9 +390,7 @@ class KittRuntime:
         from kitt.core.resource_coordinator import ResourceCoordinator
         from kitt.core.run_coordinator import RunCoordinator
         from kitt.core.workspace_snapshot import WorkspaceSnapshotService
-        from kitt.evidence.ledger import EventLedger
 
-        event_ledger = EventLedger(database)
         run_coordinator = RunCoordinator(
             event_ledger,
             workspace_coordinator=native.coordinator,
@@ -885,6 +879,7 @@ class KittRuntime:
             ("children", None, getattr(self.children, "close", None)),
             ("run_coordinator", None, getattr(self.run_coordinator, "close", None)),
             ("registry", None, getattr(self.registry, "close", None)),
+            ("compaction", None, getattr(self.compaction, "close", None)),
             ("processor", None, getattr(self.processor, "close", None)),
             ("metrics", None, getattr(self.metrics, "close", None)),
             ("artifacts", None, getattr(self.artifacts, "close", None)),
@@ -934,6 +929,7 @@ class KittRuntime:
             ("children", getattr(self.children, "close", None)),
             ("run_coordinator", getattr(self.run_coordinator, "close", None)),
             ("registry", getattr(self.registry, "close", None)),
+            ("compaction", getattr(self.compaction, "close", None)),
             ("processor", getattr(self.processor, "close", None)),
             ("metrics", getattr(self.metrics, "close", None)),
             ("artifacts", getattr(self.artifacts, "close", None)),

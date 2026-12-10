@@ -5,6 +5,7 @@ import re
 import time
 from typing import Iterator, Optional
 
+from kitt.domain.context_projection import compaction_reserve
 from kitt.context_filter.deterministic_extractor import DeterministicExtractor
 from kitt.context_filter.prompt_budget import TokenCounter
 from kitt.core.execution_request import ExecutionRequest
@@ -217,23 +218,11 @@ class TurnFinalizationMixin:
                         )
                         for entry in path
                     )
-                    max_input_tokens = max(
-                        1,
-                        int(exe_profile.context_window) - int(exe_profile.max_output_tokens),
-                    )
-                    trigger_ratio = max(
-                        0.50,
-                        min(float(self.config.compaction_trigger_ratio), 0.95),
-                    )
-                    trigger_tokens = max(
-                        int(self.config.compaction_min_tokens),
-                        int(max_input_tokens * trigger_ratio),
-                    )
-                    if history_tokens >= trigger_tokens:
-                        self.compaction_service.compact(
-                            cmd.conversation_id,
-                            keep_recent=self.config.compaction_keep_recent,
-                        )
+                    trigger_tokens = max(1, int(exe_profile.context_window) - compaction_reserve(exe_profile.context_window))
+                    if history_tokens >= int(trigger_tokens * 0.8):
+                        self.compaction_service.request_compaction(cmd.conversation_id,
+                            keep_recent=self.config.compaction_keep_recent)
+
             except Exception:
                 pass
 

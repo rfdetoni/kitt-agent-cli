@@ -69,8 +69,6 @@ class RuntimeConfig:
     max_python_calls_per_turn: int = 2
 
     compaction_keep_recent: int = 6
-    compaction_min_tokens: int = 0
-    compaction_trigger_ratio: float = 0.75
     max_compaction_cycles: int = 2
 
     tool_receipt_min_tokens: int = 160

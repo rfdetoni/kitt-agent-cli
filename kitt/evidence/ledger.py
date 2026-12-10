@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import time
@@ -87,6 +88,7 @@ class SessionLedger:
         source: str = "kitt-agent-cli",
         durability: str = "DURABLE",
         parent_event_id: str | None = None,
+        connection=None,
         event_id: str | None = None,
     ) -> SessionEventRecord:
         if not conversation_id:
@@ -96,8 +98,12 @@ class SessionLedger:
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
         now = time.time()
         event_id = str(event_id or f"sev_{uuid.uuid4().hex}")
-        with self.db.get_connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        # A composed transaction publishes projections only after its commit.
+        with (self.db.get_connection() if connection is None else nullcontext(connection)) as conn:
+            if connection is None:
+                conn.execute("BEGIN IMMEDIATE")
+            elif not conn.in_transaction:
+                raise ValueError("Ledger composition requires an active transaction")
             prior = conn.execute(
                 "SELECT * FROM session_events WHERE id=?",
                 (event_id,),
@@ -111,7 +117,8 @@ class SessionLedger:
                     or record.payload_hash != digest
                 ):
                     raise ValueError(f"event_id collision: {event_id}")
-                conn.rollback()
+                if connection is None:
+                    conn.rollback()
                 return record
             exists = conn.execute(
                 "SELECT 1 FROM conversations WHERE id=?",
@@ -164,7 +171,8 @@ class SessionLedger:
             replayable=replayable,
             created_at=now,
         )
-        self.projections.observe(record, force_checkpoint=force_checkpoint)
+        if connection is None:
+            self.projections.observe(record, force_checkpoint=force_checkpoint)
         return record
 
     def append_model_request(

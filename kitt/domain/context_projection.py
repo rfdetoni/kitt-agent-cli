@@ -63,3 +63,9 @@ def project_messages(
         raise ValueError("Protected user intent and live tool evidence exceed the model input budget")
     return MessageProjection(tuple(message for index, message in enumerate(projected) if index not in removed),
                              before, used, len(removed))
+
+
+def compaction_reserve(window_size: int) -> int:
+    """Local 8k–32k windows need proportional room for tool results."""
+    window = max(1, int(window_size))
+    return max(1, window // 4) if window <= 32768 else max(16384, (window * 15 + 99) // 100)

@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import threading
+import logging
 import hashlib
 import json
 import re
@@ -24,6 +28,7 @@ class CompactionService:
         keep_recent: int = 6,
         artifact_store=None,
         workspace_id: str = "",
+        event_ledger=None,
     ):
         self.db = db
         self.tree = tree
@@ -32,6 +37,35 @@ class CompactionService:
         self.artifact_store = artifact_store
         self.workspace_id = str(workspace_id or "")
         self.validator = CompactionValidator()
+        self.event_ledger = event_ledger
+        self._lock = threading.Lock()
+        self._executor = None
+        self._pending = {}
+        self._closed = False
+
+    def request_compaction(self, conversation_id: str, *, keep_recent: int = 6) -> bool:
+        """Bound maintenance work and leave the foreground execution lane free."""
+        with self._lock:
+            if self._closed or conversation_id in self._pending or len(self._pending) >= 8:
+                return False
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kitt-summary")
+            future = self._executor.submit(self.compact, conversation_id, keep_recent)
+            self._pending[conversation_id] = future
+        def finished(done):
+            with self._lock:
+                self._pending.pop(conversation_id, None)
+            if not done.cancelled() and done.exception() is not None:
+                logging.getLogger(__name__).error("Background compaction failed", exc_info=done.exception())
+        future.add_done_callback(finished)
+        return True
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            executor, self._executor = self._executor, None
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
 
     def _checkpoint(
         self,
@@ -86,17 +120,34 @@ class CompactionService:
         mandatory_facts: Optional[List[str]] = None,
     ) -> Optional[CompactionResult]:
         path = [e for e in self.tree.get_active_path(conversation_id) if e.include_in_context]
-        if len(path) <= keep_recent:
+        keep_recent = max(1, int(keep_recent))
+        if len(path) <= keep_recent + 2:
             return None
-        old = path[:-keep_recent]
+        old = path[2:-keep_recent]
         kept = path[-keep_recent:]
         raw = "\n".join(
             str(e.payload.get("content") or e.payload.get("summary") or e.payload)
             for e in old
         )
-        narrative = self.summarizer(raw) if self.summarizer else self._deterministic_summary(raw)
+        before = TokenCounter.count_tokens(raw)
+        narrative = self._deterministic_summary(raw)
         working_state = self._working_state(raw, narrative, mandatory_facts or [])
+        all_text = "\n".join(str(item.payload.get("content") or item.payload.get("summary") or "") for item in path)
+        artifacts = list(self._working_state(all_text, "", []).affected_artifacts)
+        for item in path:
+            state = item.payload.get("working_state") or {}
+            if isinstance(state, dict):
+                artifacts.extend(str(value) for value in state.get("affected_artifacts", ()) if isinstance(value, str))
+        working_state = replace(working_state, affected_artifacts=tuple(dict.fromkeys(artifacts)))
         summary = working_state.render() or narrative
+        if TokenCounter.count_tokens(summary) > before * 0.9 and self.summarizer:
+            narrative = self.summarizer(raw)
+            revised = self._working_state(raw, narrative, mandatory_facts or [])
+            working_state = replace(revised, affected_artifacts=working_state.affected_artifacts)
+            summary = working_state.render() or narrative
+        after = TokenCounter.count_tokens(summary)
+        if before <= 0 or after > before * 0.9:
+            return None
         checkpoint = self._checkpoint(
             conversation_id=conversation_id,
             raw=raw,
@@ -128,34 +179,24 @@ class CompactionService:
         valid, details = self.validator.validate(summary, mandatory_facts or [])
         if not valid:
             raise ValueError(f"Unsafe compaction: {details}")
-        entry = self.tree.append_entry(
-            conversation_id,
-            "COMPACTION",
-            {
-                "summary": summary,
-                "working_state": working_state.to_dict(),
-                "checkpoint": checkpoint_payload,
-                "compacted_entry_ids": [e.id for e in old],
-                "recovery_refs": list(recovery_refs),
-            },
-            parent_entry_id=old[0].parent_entry_id,
-            use_active_parent=False,
-        )
-        parent = entry.id
-        for recent in kept:
-            cloned = self.tree.append_entry(
-                conversation_id,
-                recent.entry_type,
-                recent.payload,
-                turn_id=recent.turn_id,
-                parent_entry_id=parent,
-                include_in_context=recent.include_in_context,
-            )
-            parent = cloned.id
         cid = f"cmp_{uuid.uuid4().hex}"
-        before = TokenCounter.count_tokens(raw)
-        after = TokenCounter.count_tokens(summary)
+        event = None
         with self.db.get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            active = conn.execute("SELECT active_entry_id FROM conversations WHERE id=?", (conversation_id,)).fetchone()
+            if active is None or active[0] != path[-1].id:
+                return None  # A concurrent turn advanced the cursor: discard stale work.
+            entry = self.tree.append_entry(conversation_id, "COMPACTION", {
+                "summary": summary, "working_state": working_state.to_dict(),
+                "checkpoint": checkpoint_payload, "compacted_entry_ids": [e.id for e in old],
+                "recovery_refs": list(recovery_refs),
+            }, parent_entry_id=old[0].parent_entry_id, use_active_parent=False, connection=conn)
+            parent = entry.id
+            for recent in kept:
+                cloned = self.tree.append_entry(conversation_id, recent.entry_type, recent.payload,
+                    turn_id=recent.turn_id, parent_entry_id=parent,
+                    include_in_context=recent.include_in_context, connection=conn)
+                parent = cloned.id
             conn.execute(
                 """INSERT INTO compactions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
@@ -178,6 +219,13 @@ class CompactionService:
                     time.time(),
                 ),
             )
+            if self.event_ledger is not None:
+                event = self.event_ledger.append(conversation_id, "ContextCondensed", {
+                    "compaction_id": cid, "entry_id": entry.id,
+                    "before": before, "after": after, "checkpoint": checkpoint_payload,
+                }, source="maintenance", connection=conn)
+        if event is not None:
+            self.event_ledger.projections.observe(event)
         return CompactionResult(
             cid,
             conversation_id,
@@ -280,7 +328,7 @@ class CompactionService:
             objective=objective[:500],
             current_state=cls._dedupe(current, 10),
             constraints_and_decisions=cls._dedupe(decisions, 12),
-            affected_artifacts=cls._dedupe(artifacts, 20),
+            affected_artifacts=tuple(dict.fromkeys(artifacts)),
             errors_and_corrections=cls._dedupe(errors, 10),
             pending_work=cls._dedupe(pending, 10),
             validation_state=cls._dedupe(validation, 10),

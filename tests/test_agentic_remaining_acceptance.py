@@ -216,7 +216,7 @@ def test_runtime_compaction_preserves_critical_execution_evidence(tmp_path: Path
         )
         result = service.compact(conversation["id"], keep_recent=2)
         assert result is not None
-        compacted = result.summary.casefold()
+        compacted = "\n".join(str(entry.payload.get("content") or entry.payload.get("summary") or "") for entry in tree.get_active_path(conversation["id"])).casefold()
         for expected in (
             "pytest -q tests/test_checkout.py",
             "assertionerror: checkout mismatch",

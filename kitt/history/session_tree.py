@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import hashlib
 import json
 import time
@@ -34,10 +35,13 @@ class SessionTreeRepository:
                      payload: Dict[str, Any], turn_id: Optional[str] = None,
                      parent_entry_id: Optional[str] = None,
                      include_in_context: bool = True,
-                     use_active_parent: bool = True) -> SessionEntry:
+                     use_active_parent: bool = True, *, connection=None) -> SessionEntry:
         now = time.time()
-        with self.db.get_connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with (self.db.get_connection() if connection is None else nullcontext(connection)) as conn:
+            if connection is None:
+                conn.execute("BEGIN IMMEDIATE")
+            elif not conn.in_transaction:
+                raise ValueError("Entry composition requires an active transaction")
             conv = conn.execute(
                 "SELECT active_entry_id FROM conversations WHERE id = ?", (conversation_id,)
             ).fetchone()
