@@ -43,6 +43,24 @@ class SessionReplayService:
         ).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
 
+    def transcript(self, conversation_id: str, *, turn_id: str | None = None) -> list[dict[str, Any]]:
+        """Canonical UTF-8 host requests, after the ledger's secret redaction.
+
+        Transport framing and provider-specific HTTP serialization are outside
+        this snapshot. Segment order and native schemas are replayed verbatim.
+        """
+        transcript = []
+        for request in self.model_requests(conversation_id, turn_id=turn_id):
+            body = {key: request.get(key, default) for key, default in (
+                ("system_prompt", ""), ("messages", []), ("tool_definitions", []),
+            )}
+            encoded = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":")).encode("utf-8")
+            transcript.append({"request_utf8": encoded.decode("utf-8"),
+                "request_bytes": len(encoded), "request_sha256": hashlib.sha256(encoded).hexdigest(),
+                "segment_order": request.get("segment_order", [])})
+        return transcript
+
     def matches(
         self,
         conversation_id: str,
@@ -80,6 +98,7 @@ class SessionReplayService:
             "conversation_id": conversation_id,
             "turn_id": turn_id,
             "requests": requests,
+            "transcript": self.transcript(conversation_id, turn_id=turn_id),
         }
         with self.ledger.db.get_connection() as conn:
             conn.execute(

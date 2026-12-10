@@ -198,6 +198,8 @@ class SessionLedger:
         profile: str = "",
         model: str = "",
         episode_id: str | None = None,
+        tool_definitions: list[dict[str, Any]] | None = None,
+        context_envelope: dict[str, Any] | None = None,
     ) -> SessionEventRecord:
         payload = {
             "system_prompt": system_prompt,
@@ -205,6 +207,12 @@ class SessionLedger:
             "route": route,
             "profile": profile,
             "model": model,
+            "tool_definitions": _jsonable(tool_definitions or []),
+            "segment_order": [
+                str(segment.get("kind", ""))
+                for segment in (context_envelope or {}).get("segments", [])
+                if isinstance(segment, dict)
+            ],
         }
         # The append-only event is the authoritative durable record. Projection
         # checkpoints are rebuildable and must remain sparse so model dispatch does

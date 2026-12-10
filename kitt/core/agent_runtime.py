@@ -688,6 +688,8 @@ class DurableTurnJournal:
         route: str = "",
         profile: str = "",
         model: str = "",
+        tool_definitions: list[dict[str, Any]] | None = None,
+        context_envelope: dict[str, Any] | None = None,
     ) -> None:
         if self.ledger is None or not conversation_id or not _turn(self.processor, turn_id):
             return
@@ -700,6 +702,8 @@ class DurableTurnJournal:
                 route=route,
                 profile=profile,
                 model=model,
+                tool_definitions=tool_definitions,
+                context_envelope=context_envelope,
                 episode_id=self._episode_for_turn(turn_id),
             )
         except Exception:

@@ -196,6 +196,8 @@ class TurnModelMixin:
                     route=str(route or ""),
                     profile=str(getattr(profile, "name", "") or ""),
                     model=str(getattr(profile, "model", "") or ""),
+                    tool_definitions=tool_definitions,
+                    context_envelope=context_envelope,
                 )
             except Exception:
                 pass
