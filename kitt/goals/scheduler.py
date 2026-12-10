@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor, wait
 import inspect
 import json
 import logging
+import random
 import threading
 import time
 import uuid
@@ -37,11 +39,18 @@ class GoalScheduler:
         self.db = db
         self.goals = goal_service
         self.executor = runtime_step_executor
+        self._executor_supports_fence = False
+        self.set_executor(runtime_step_executor)
         self._token_budget_enforced = token_budget_enforced or (lambda: True)
         self.poll_interval = max(0.1, float(poll_interval_seconds))
         self.lease_duration = max(1.0, float(lease_duration_seconds))
         self._running = False
         self._task = None
+        self._loop_ref = None
+        self._wake = asyncio.Event()
+        self._execution_pool = None
+        self._pool_lock = threading.Lock()
+        self._pool_stopped = False
         self._active_run_done = threading.Event()
         self._active_run_done.set()
         self.worker_id = f"scheduler_{uuid.uuid4().hex[:12]}"
@@ -49,6 +58,19 @@ class GoalScheduler:
 
     def set_executor(self, executor):
         self.executor = executor
+        try:
+            parameters = inspect.signature(executor).parameters.values()
+            self._executor_supports_fence = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD or p.name == "lease_id"
+                for p in parameters
+            )
+        except (TypeError, ValueError):
+            self._executor_supports_fence = False
+
+    def wake(self):
+        loop = self._loop_ref
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self._wake.set)
 
     def schedule_goal(
         self,
@@ -79,7 +101,10 @@ class GoalScheduler:
                     goal_id,
                 ),
             )
-        return cursor.rowcount == 1
+        updated = cursor.rowcount == 1
+        if updated:
+            self.wake()
+        return updated
 
     def claim_lease(
         self,
@@ -151,57 +176,48 @@ class GoalScheduler:
             )
         return cursor.rowcount == 1
 
-    def _heartbeat_loop(
-        self,
-        goal_id: str,
-        lease_id: str,
-        stop_event: threading.Event,
-        lease_lost: threading.Event,
-    ) -> None:
-        interval = max(0.25, min(10.0, self.lease_duration / 3.0))
-        while not stop_event.wait(interval):
-            try:
-                if not self._heartbeat_lease_once(goal_id, lease_id):
-                    lease_lost.set()
-                    return
-            except Exception:
-                lease_lost.set()
-                logger.exception("Goal lease heartbeat failed for %s", goal_id)
-                return
-
     def _call_executor(self, goal, lease_id: str):
-        try:
-            parameters = inspect.signature(self.executor).parameters.values()
-            supports_fence = any(
-                p.kind == inspect.Parameter.VAR_KEYWORD or p.name == "lease_id"
-                for p in parameters
-            )
-        except (TypeError, ValueError):
-            supports_fence = False
-        if supports_fence:
+        if self._executor_supports_fence:
             return self.executor(goal, lease_id=lease_id, lease_owner_id=self.worker_id)
         return self.executor(goal)
 
+    def _run_leased_executor(self, goal, lease_id):
+        if self._pool_stopped or not self._owns_lease(goal.id, lease_id):
+            raise LeaseLostError(f"Scheduler lease lost before executing goal {goal.id}")
+        return self._call_executor(goal, lease_id)
+
     def _execute_with_heartbeat(self, goal, lease_id: str):
-        stop_event = threading.Event()
-        lease_lost = threading.Event()
-        heartbeat = threading.Thread(
-            target=self._heartbeat_loop,
-            args=(goal.id, lease_id, stop_event, lease_lost),
-            name=f"kitt-goal-heartbeat-{goal.id[:8]}",
-            daemon=True,
-        )
-        heartbeat.start()
-        try:
-            result = self._call_executor(goal, lease_id)
-            if lease_lost.is_set() or not self._owns_lease(goal.id, lease_id):
-                raise LeaseLostError(
-                    f"Scheduler lease lost while executing goal {goal.id}"
-                )
-            return result
-        finally:
-            stop_event.set()
-            heartbeat.join(timeout=1.0)
+        # Reuse one blocking executor worker. The scheduling caller supervises
+        # its lease; no per-goal heartbeat thread or event loop is required.
+        with self._pool_lock:
+            if self._pool_stopped:
+                raise LeaseLostError("Scheduler execution is stopped")
+            if self._execution_pool is None:
+                self._execution_pool = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="kitt-goal-executor")
+            future = self._execution_pool.submit(self._run_leased_executor, goal, lease_id)
+        interval = max(0.25, min(10.0, self.lease_duration / 3.0))
+        lease_lost = False
+        while not wait((future,), timeout=interval).done:
+            if lease_lost:
+                continue
+            try:
+                lease_lost = not self._heartbeat_lease_once(goal.id, lease_id)
+            except Exception:
+                lease_lost = True
+                logger.exception("Goal lease heartbeat failed for %s", goal.id)
+            if lease_lost:
+                future.cancel()
+        if lease_lost or not self._owns_lease(goal.id, lease_id):
+            raise LeaseLostError(
+                f"Scheduler lease lost while executing goal {goal.id}"
+            )
+        return future.result()
+
+    @staticmethod
+    def _continuation_delay(attempts):
+        return min(300.0, max(5.0, 5.0 * (2 ** min(max(0, attempts), 5))
+                   * random.uniform(0.8, 1.2)))
 
     def _release(
         self,
@@ -309,7 +325,6 @@ class GoalScheduler:
 
         # Use the existing host-owned classification, not a model instruction.
         from kitt.goals.executor import GoalStepExecutor
-        import random
 
         category = GoalStepExecutor._blocked_category(error)
         if category == "POLICY":
@@ -374,7 +389,7 @@ class GoalScheduler:
                     goal.id,
                     lease_id,
                     state="ACTIVE",
-                    next_run=now + self.poll_interval,
+                    next_run=now + max(5.0, self.poll_interval),
                     error="scheduler executor unavailable",
                 )
                 results.append(
@@ -425,7 +440,7 @@ class GoalScheduler:
                 self.goals.charge(goal.id, tokens, turn=True, cost=cost)
 
                 if contract_item is not None:
-                    retry_in = max(0.1, min(self.poll_interval, 1.0))
+                    retry_in = self._continuation_delay(contract_item.attempts)
                     if status == "ITEM_DONE":
                         if not self._contract_done_evidence_valid(result):
                             raise RuntimeError(
@@ -575,7 +590,7 @@ class GoalScheduler:
                     # infrastructure failure. Requeue without consuming the
                     # failure/retry budgets; max_turns/max_wall_seconds/cost
                     # remain the hard bounds for autonomous completion.
-                    retry_in = max(0.1, min(self.poll_interval, 1.0))
+                    retry_in = self._continuation_delay(goal.turns_used)
                     message = (
                         result.get("error", "completion verification incomplete")
                         if isinstance(result, dict)
@@ -703,7 +718,22 @@ class GoalScheduler:
             self._task = None
             return
         self._running = True
+        with self._pool_lock:
+            self._pool_stopped = False
+        self._loop_ref = loop
         self._task = loop.create_task(self._loop())
+
+    def _next_delay(self):
+        now = time.time()
+        with self.db.get_connection() as connection:
+            deadline = connection.execute(
+                "SELECT MIN(MAX(COALESCE(next_run_at,?),COALESCE(lease_expires_at,?))) "
+                "FROM goals WHERE state IN ('ACTIVE','RETRY_WAIT','RUNNING') "
+                "AND heartbeat_enabled=1", (now, now),
+            ).fetchone()[0]
+        # Other processes can change SQLite without an in-process wake event.
+        reconcile_interval = max(30.0, self.poll_interval)
+        return min(reconcile_interval, max(0.01, deadline - now)) if deadline is not None else reconcile_interval
 
     def _run_due_blocking(self):
         self._active_run_done.clear()
@@ -715,6 +745,7 @@ class GoalScheduler:
     async def _loop(self):
         try:
             while self._running:
+                self._wake.clear()
                 try:
                     # LLM-backed goal steps are blocking. Keep them off the daemon
                     # event loop so IPC/attach/cancel remain responsive.
@@ -723,12 +754,22 @@ class GoalScheduler:
                     raise
                 except Exception:
                     logger.exception("GoalScheduler loop failure")
-                await asyncio.sleep(self.poll_interval)
+                delay = await asyncio.to_thread(self._next_delay)
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=delay)
+                except TimeoutError:
+                    pass
         finally:
-            self._running = False
+            if self._task is asyncio.current_task():
+                self._running = False
+                self._loop_ref = None
 
     def stop(self, wait_timeout: float = 30.0):
         self._running = False
+        with self._pool_lock:
+            self._pool_stopped = True
+        self.wake()
+        self._loop_ref = None
         if self._task and not self._task.done():
             self._task.cancel()
         self._task = None
@@ -736,3 +777,7 @@ class GoalScheduler:
             logger.warning(
                 "GoalScheduler shutdown timed out while an execution is still active"
             )
+        with self._pool_lock:
+            pool, self._execution_pool = self._execution_pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)

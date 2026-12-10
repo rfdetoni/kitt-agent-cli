@@ -958,7 +958,9 @@ class GoalContractTests(unittest.TestCase):
         self.assertEqual(self.goals.contract_items(goal.id)[0].attempts, 0)
         self.assertEqual(self.goals.get(goal.id).turns_used, 1)
 
-        time.sleep(0.12)
+        self.assertGreater(self.goals.get(goal.id).next_run_at, time.time() + 4)
+        with self.db.get_connection() as connection:
+            connection.execute("UPDATE goals SET next_run_at=0 WHERE id=?", (goal.id,))
         second = scheduler.check_and_execute_due()[0]
         self.assertEqual(second["status"], "ITEM_DONE")
         self.assertEqual(self.goals.contract_items(goal.id)[0].status, "DONE")
