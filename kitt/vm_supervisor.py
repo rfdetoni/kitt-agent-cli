@@ -123,7 +123,8 @@ def _check_image(info: dict, qemu_img: str) -> None:
 
 def _ssh_args(info: dict, local_port: int, ssh: str) -> list[str]:
     return [
-        ssh, "-T", "-i", info["ssh_key"], "-p", str(local_port),
+        ssh, "-F", "/dev/null", "-T", "-i", info["ssh_key"], "-p", str(local_port),
+        "-o", "GlobalKnownHostsFile=/dev/null",
         "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "IdentitiesOnly=yes", "-o", "ClearAllForwardings=yes",
         "-o", "ConnectionAttempts=1", "-o", "ConnectTimeout=4",
@@ -196,6 +197,32 @@ def _run_guest(args: list[str], payload: bytes, timeout: int) -> tuple[int, byte
         return code, stdout_file.read(MAX_RESPONSE)
 
 
+def _wait_for_guest(vm, ssh_args: list[str], boot_seconds: int) -> None:
+    """Authenticate and probe the read-only worker before sending any mission."""
+    deadline = time.monotonic() + boot_seconds
+    probe = b'{"version":1,"method":"vm.health"}\n'
+    while time.monotonic() < deadline:
+        if vm.poll() is not None:
+            raise VMError("VM exited before SSH became ready")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            code, raw = _run_guest(ssh_args, probe, min(5, remaining))
+            response = json.loads(raw) if code == 0 else None
+            if (
+                isinstance(response, dict)
+                and type(response.get("version")) is int
+                and response["version"] == 1
+                and response.get("status") == "READY"
+            ):
+                return
+        except (OSError, ValueError, VMError):
+            pass
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+    raise VMError("Guest SSH worker unavailable at boot deadline")
+
+
 def run_vm_job(profile: Path, goal: str, *, qemu: str | None = None,
                qemu_img: str | None = None, ssh: str | None = None) -> dict:
     """Run goal in operator-provisioned immutable VM. Never a model-callable tool."""
@@ -223,19 +250,7 @@ def run_vm_job(profile: Path, goal: str, *, qemu: str | None = None,
         vm = subprocess.Popen(vm_args, stdin=subprocess.DEVNULL, stdout=vm_log,
                               stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            deadline = time.monotonic() + info["boot_seconds"]
-            while time.monotonic() < deadline:
-                if vm.poll() is not None:
-                    raise VMError("VM exited before SSH became ready")
-                # SSH forced-command accepts one JSON request. Do not send probes
-                # for readiness, as a probe might accidentally start agent work.
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=1):
-                        break
-                except OSError:
-                    time.sleep(0.5)
-            else:
-                raise VMError("Guest SSH port unavailable at boot deadline")
+            _wait_for_guest(vm, ssh_args, info["boot_seconds"])
             code, raw = _run_guest(ssh_args, request, info["timeout_seconds"])
             if code != 0:
                 raise VMError(f"Guest job failed with status {code}")

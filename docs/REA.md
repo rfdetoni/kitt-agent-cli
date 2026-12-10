@@ -4,7 +4,7 @@ KITT Agent CLI can expose an installed [REA](https://github.com/morluto/rea) ins
 
 ## Enable
 
-The KITT root installer `--preset full` includes REA 6.4.0 in a private prefix by default; use `--skip-rea` to omit it, or `--with-rea` with other presets. You may instead install upstream REA manually. Only enabling `kitt-rea` registers it as an MCP server.
+The KITT root installer `--preset full` includes REA in a private prefix by default; use `--skip-rea` to omit it, or `--with-rea` with other presets. You may instead install upstream REA manually. Only enabling `kitt-rea` registers it as an MCP server.
 
 
 After installing REA via KITT root installer or upstream instructions, enable the bundled KITT plugin:
@@ -41,9 +41,9 @@ The task-plan coordinator separately projects verification obligations and resid
 
 ## REA included in the Linux RE `full` toolbox (Agent 0.86.10+)
 
-The Docker/Podman `full` toolbox now installs the published **REA 6.4.0** CLI
-with a supported **Node.js 24.11.0** runtime, in addition to pinned Ghidra,
-Frida, Wine, MinGW and the base debugging toolchain. Other profiles do not
+The Docker/Podman `full` toolbox now installs the current published **REA** CLI
+with **Node.js LTS**, Wine, MinGW and the base debugging toolchain.
+Ghidra and Frida use independent images. Other profiles do not
 install Node or REA. Debian Trixie's distro Node.js 20 does not meet REA's
 Node engine requirement, so the image copies only the required runtime and
 REA installation from a separate build stage.

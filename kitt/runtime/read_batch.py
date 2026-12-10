@@ -11,7 +11,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from kitt.runtime.core_runtime import SafeRuntimeResult
+from kitt.runtime.models import SafeRuntimeResult
 
 _ALLOWED = frozenset({'repo.read', 'repo.list', 'repo.search'})
 _ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,63}\Z')

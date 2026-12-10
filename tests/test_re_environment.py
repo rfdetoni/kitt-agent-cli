@@ -122,7 +122,7 @@ def test_same_process_cannot_lease_guest_twice(configured, monkeypatch):
                 pass
 
 
-def test_re_setup_uses_selected_container_engine_in_next_command(monkeypatch):
+def test_re_setup_uses_selected_container_engine_in_next_command(configured, monkeypatch):
     monkeypatch.setattr(vm_container, "resolve_runtime", lambda runtime: "docker")
     guide = re.setup("linux")
     assert guide["ready"] is False

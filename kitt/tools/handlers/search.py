@@ -221,7 +221,7 @@ def indexed_literal_search(
 
 class SearchHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         pattern = str(args.get("pattern", args.get("query", "")) or "")
         if not pattern or len(pattern) > 500:
@@ -351,7 +351,7 @@ class SearchHandler:
 
 class RepositoryMapHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         if ctx.registry.repository_index is None:
             return ToolResult(False, "", "Repository index unavailable.")

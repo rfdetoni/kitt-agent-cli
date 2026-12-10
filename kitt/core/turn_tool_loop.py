@@ -38,7 +38,7 @@ from kitt.llm.http_security import TransportCancelled
 from kitt.llm.domain import ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
 from kitt.security.context import ExecutionSecurityContext
 from kitt.tools.protocol import extract_tool_reasoning_summary, parse_tool_call
-from kitt.tools.registry import ToolResult
+from kitt.tools.models import ToolResult
 from kitt.tools.safe_python import parse_python_compute_call
 
 

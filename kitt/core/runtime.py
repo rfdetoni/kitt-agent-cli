@@ -195,7 +195,7 @@ class KittRuntime:
     def build(
         cls, root_dir: str, config: Optional[RuntimeConfig] = None, state_root_dir: Optional[str] = None
     ) -> KittRuntime:
-        from kitt.core.workspace_identity import canonical_workspace_path
+        from kitt.history.repository import canonical_workspace_path
 
         config = config or RuntimeConfig.from_env()
         canonical_root = canonical_workspace_path(root_dir)
@@ -605,7 +605,7 @@ class KittRuntime:
             if self.extensions is not None:
                 await self.extensions.start()
             try:
-                from kitt.runtime.core_runtime import OPERATION_SPECS
+                from kitt.runtime.operations import OPERATION_SPECS
                 manifests = (
                     self.extensions.plugins.list_manifests()
                     if self.extensions is not None

@@ -22,7 +22,7 @@ def create_backend(runtime, mode: str = "auto", **kwargs):
         if not pt_available:
             sys.stderr.write(
                 "Error: prompt-toolkit is required for TUI mode.\n"
-                "Install it using: pip install -e '.[tui]' (or pip install 'prompt-toolkit>=3.0.52,<4')\n"
+                "Install it using: pip install -e '.[tui]' (or pip install 'prompt-toolkit>=3.0.52')\n"
             )
             sys.exit(2)
         from kitt.ui.backend import PromptToolkitBackend

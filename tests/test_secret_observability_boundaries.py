@@ -120,3 +120,25 @@ def test_secret_sentinel_is_removed_from_observability_boundaries(tmp_path):
     assert store.kwargs["metadata"]["redacted"] is True
 
     db.close()
+
+
+def test_optional_observer_failure_never_blocks_subscribers():
+    import asyncio
+    from kitt.core.event_bus import EventBus
+
+    class BrokenObserver:
+        def observe(self, *_):
+            raise RuntimeError("telemetry unavailable")
+
+        def close(self):
+            raise RuntimeError("telemetry unavailable")
+
+    received = []
+    bus = EventBus(observer=BrokenObserver())
+    bus.subscribe("event", lambda _name, data: received.append(data))
+    try:
+        bus.publish("event", "sync")
+        asyncio.run(bus.async_publish("event", "async"))
+        assert received == ["sync", "async"]
+    finally:
+        bus.close()

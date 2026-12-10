@@ -85,7 +85,7 @@ class BoundedProgramRuntime:
         capabilities: set[str],
         security_context,
     ):
-        from kitt.runtime.safe_runtime import SafeRuntimeResult
+        from kitt.runtime.models import SafeRuntimeResult
 
         program = arguments.get("program")
         if not isinstance(program, list) or not program:

@@ -11,7 +11,7 @@ from typing import Any, Optional
 from kitt.core.turn_events import ApprovalRequired
 from kitt.ui.commands import CommandRegistry
 from kitt.ui.event_bridge import TurnEventBridge
-from kitt.ui.git import read_git_branch_name
+from kitt.integrations.git import load_git_diff, read_git_branch_name
 from kitt.ui.keymap import KeyMap
 from kitt.ui.interaction import InteractionMap
 from kitt.ui.layout import LayoutDimensions, build_root_container
@@ -50,7 +50,7 @@ class KittUIApp:
         )
         self.session_picker_model = SessionPickerModel(runtime)
         self.timeline_model = TimelineModel(runtime)
-        self.diff_model = DiffViewerModel(str(root))
+        self.diff_model = DiffViewerModel(lambda: load_git_diff(self.runtime.canonical_root))
         self.model_setup_model = ModelSetupModel()
         self.reverse_proxy_model = _reverse_proxy_panel.ReverseProxyPanelModel()
         self.re_selected = "windows"

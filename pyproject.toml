@@ -4,20 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kitt-agent-cli"
-version = "0.89.16"
+version = "1.0.0"
 description = "K.I.T.T. autonomous AI coding agent CLI"
 readme = "README.md"
 requires-python = ">=3.14"
 license = {text = "MIT"}
 dependencies = [
-    "prompt-toolkit>=3.0.52,<4",
-    "defusedxml>=0.7.1,<1",
-    "kitt-protocol @ git+https://github.com/rfdetoni/kitt-protocol.git@2cb05bb03e54eb2dc5f81bf151edcbd207ff194e#subdirectory=sdk/python",
+    "prompt-toolkit>=3.0.52",
+    "defusedxml>=0.7.1",
+    "kitt-protocol @ git+https://github.com/rfdetoni/kitt-protocol.git#subdirectory=sdk/python",
 ]
 
 [project.optional-dependencies]
 tui = [
-    "prompt-toolkit>=3.0.52,<4",
+    "prompt-toolkit>=3.0.52",
 ]
 dev = [
     "pytest>=8.0",
@@ -38,6 +38,8 @@ include = ["kitt*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+markers = ["real_debian_download: allow official Debian HTTPS downloads for the opt-in QEMU integration"]
 
 [tool.ruff]
 target-version = "py314"

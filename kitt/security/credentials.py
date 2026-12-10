@@ -51,7 +51,8 @@ class CredentialRef:
         return self.ref.startswith("env:") or self.ref.startswith("session:")
 
     def __repr__(self) -> str:
-        return f"<CredentialRef ref={self.ref!r} resolved='[REDACTED]'>"
+        reference = self.ref if self.is_reference() else "[REDACTED]"
+        return f"<CredentialRef ref={reference!r} resolved='[REDACTED]'>"
 
     def __str__(self) -> str:
         return "[REDACTED]"

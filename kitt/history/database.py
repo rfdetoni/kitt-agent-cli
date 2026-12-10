@@ -6,6 +6,7 @@ from kitt.history.migrations import CURRENT_SCHEMA_STATEMENTS, CURRENT_SCHEMA_VE
 
 SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
 CREATE_TABLES_SQL = "\n".join(CURRENT_SCHEMA_STATEMENTS)
+MIN_SQLITE_VERSION = (3, 35, 0)
 
 
 class _FileConnection(sqlite3.Connection):
@@ -50,6 +51,12 @@ class HistoryDatabase:
     """SQLite database manager for persistent workspace conversation history."""
 
     def __init__(self, root_dir: str = ".", in_memory: bool = False):
+        if sqlite3.sqlite_version_info < MIN_SQLITE_VERSION:
+            raise RuntimeError(
+                "KITT requires SQLite >= 3.35.0 for atomic RETURNING queries; "
+                f"Python is linked to SQLite {sqlite3.sqlite_version}. "
+                "Upgrade Python's SQLite runtime before opening agent state."
+            )
         self.in_memory = in_memory or root_dir == ":memory:"
         self._mem_lock = threading.RLock()
         if self.in_memory:

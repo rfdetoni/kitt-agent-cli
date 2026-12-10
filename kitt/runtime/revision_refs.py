@@ -10,7 +10,7 @@ import re
 import secrets
 from typing import Any
 
-from kitt.runtime.core_runtime import SafeRuntimeResult
+from kitt.runtime.models import SafeRuntimeResult
 from kitt.security.workspace_fs import WorkspaceFileSystem
 
 _REF = re.compile(r'ref:[A-Za-z0-9_-]{24,64}\Z')

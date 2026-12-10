@@ -1,8 +1,7 @@
 # REA has a Node 22.19+/24.11+ runtime requirement; Debian Trixie ships Node 20.
 # Install the published version in an isolated, build-time-only Node stage.
-FROM node:24.11.0-bookworm-slim AS rea-cli
-ARG REA_VERSION=6.4.0
-RUN npm install --global --prefix /opt/rea --no-audit --no-fund "rea-agents@${REA_VERSION}" \
+FROM node:lts-bookworm-slim AS rea-cli
+RUN npm install --global --prefix /opt/rea --no-audit --no-fund rea-agents@latest \
  && /opt/rea/bin/rea --version
 
 # Prebuilt Linux RE toolbox: analysis tools run in a *container*, not a VM.
@@ -75,19 +74,32 @@ RUN wine --version && wine64 --version && wine-staging --version \
 CMD ["/bin/sh"]
 
 # Dedicated static analyzer. No Wine, Frida, REA, or guest OS virtualization.
-FROM debian:trixie-slim AS ghidra
+FROM eclipse-temurin:latest AS ghidra
 ENV DEBIAN_FRONTEND=noninteractive
-ARG GHIDRA_SHA256=ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl unzip default-jdk-headless \
+    ca-certificates curl jq unzip \
  && rm -rf /var/lib/apt/lists/*
-RUN curl --fail --location --retry 3 --proto '=https' \
-    https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip \
-    --output /tmp/ghidra.zip \
- && echo "$GHIDRA_SHA256  /tmp/ghidra.zip" | sha256sum --check - \
+# Resolve the current official release and require its published SHA-256 digest.
+RUN curl --fail --location --retry 3 --max-time 120 --max-filesize 2097152 --proto '=https' --proto-redir '=https' \
+    https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest \
+    --output /tmp/ghidra-release.json \
+ && jq -er '[.assets[] | select(.name | test("^ghidra_[0-9.]+_PUBLIC_[0-9]+[.]zip$"))] \
+    | if length == 1 then .[0] else error("Expected one Ghidra archive") end \
+    | select(.browser_download_url | test("^https://github.com/NationalSecurityAgency/ghidra/releases/download/[^/]+/ghidra_[0-9.]+_PUBLIC_[0-9]+[.]zip$")) \
+    | select(.digest | test("^sha256:[0-9a-f]{64}$")) \
+    | [.browser_download_url, (.digest | ltrimstr("sha256:"))] | @tsv' \
+    /tmp/ghidra-release.json > /tmp/ghidra-asset \
+ && read -r url digest < /tmp/ghidra-asset \
+ && curl --fail --location --retry 3 --max-time 900 --max-filesize 2147483648 --proto '=https' --proto-redir '=https' \
+    "$url" --output /tmp/ghidra.zip \
+ && echo "$digest  /tmp/ghidra.zip" | sha256sum --check - \
  && unzip -q /tmp/ghidra.zip -d /opt \
- && rm /tmp/ghidra.zip \
- && ln -s /opt/ghidra_12.1.4_PUBLIC /opt/ghidra \
+ && set -- /opt/ghidra_*_PUBLIC \
+ && test "$#" -eq 1 && test -d "$1" \
+ && ln -s "$1" /opt/ghidra \
+ && install -d /usr/share/kitt \
+ && cp /tmp/ghidra-asset /usr/share/kitt/ghidra-source.tsv \
+ && rm /tmp/ghidra.zip /tmp/ghidra-release.json /tmp/ghidra-asset \
  && test -x /opt/ghidra/support/analyzeHeadless
 ENV GHIDRA_HOME=/opt/ghidra
 ENV GHIDRA_INSTALL_DIR=/opt/ghidra
@@ -96,12 +108,10 @@ WORKDIR /workspace
 CMD ["/bin/sh"]
 
 # Dedicated Frida instrumentor. Ptrace is opt-in at job launch, not at build.
-FROM python:3.14.4-slim-trixie AS frida
-ARG FRIDA_VERSION=17.23.3
-ARG FRIDA_TOOLS_VERSION=14.11.0
+FROM python:3-slim-trixie AS frida
 RUN python -m venv /opt/frida \
  && /opt/frida/bin/pip install --no-cache-dir \
-    "frida==$FRIDA_VERSION" "frida-tools==$FRIDA_TOOLS_VERSION" \
+    frida frida-tools \
  && /opt/frida/bin/python -c 'import frida; print(frida.__version__)'
 ENV PATH="/opt/frida/bin:$PATH"
 WORKDIR /workspace

@@ -813,6 +813,7 @@ def build_parser() -> argparse.ArgumentParser:
     vm_prepare = vm_commands.add_parser("prepare", help="Provision a pinned Debian autonomous Agent guest")
     vm_prepare.add_argument("--destination", type=Path, default=Path.home() / ".local/share/kitt/vm/debian-agent")
     vm_prepare.add_argument("--gateway-port", type=int, default=3000)
+    vm_prepare.add_argument("--ollama-model", dest="vm_ollama_model", help="Configure a prepared Ollama model through the explicit host gateway")
     vm_prepare.add_argument("--agent-sha", required=True, help="Immutable Agent revision")
     vm_prepare.add_argument("--image-sha512", required=True, help="Independently trusted Debian image SHA512")
     vm_prepare.add_argument("--image-url", help="Optional pinned official Debian cloud directory URL")
@@ -1451,7 +1452,8 @@ def main(argv=None) -> int:
                 profile = prepare_debian(args.destination, gateway_port=args.gateway_port,
                                          timeout_seconds=args.timeout, agent_sha=args.agent_sha,
                                          image_sha512=args.image_sha512,
-                                         image_url=args.image_url, gpg_keyring=args.gpg_keyring)
+                                         image_url=args.image_url, gpg_keyring=args.gpg_keyring,
+                                         ollama_model=args.vm_ollama_model)
                 print(_json.dumps({"ready": True, "profile": str(profile)}))
                 return 0
             if args.vm_action == "lab":

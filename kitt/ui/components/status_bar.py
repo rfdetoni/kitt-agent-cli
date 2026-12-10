@@ -1,6 +1,6 @@
 import time
 from kitt.ui.theme import DEFAULT_THEME
-from kitt.ui.git import read_git_branch_name
+from kitt.integrations.git import read_git_branch_name
 from kitt.ui.state import UIState
 
 

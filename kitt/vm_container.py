@@ -154,7 +154,7 @@ def build_image(*, runtime: str, image: str, profile: str = "full") -> dict:
     if not dockerfile.is_file():
         raise VMError("VM container assets are missing from installation")
     tag = IMAGES[profile] if image == "toolbox" else IMAGES[image]
-    argv = [executable, "build", "-f", str(dockerfile), "-t", tag]
+    argv = [executable, "build", "--pull", "--no-cache", "-f", str(dockerfile), "-t", tag]
     if image == "toolbox":
         argv.extend(["--target", profile])
     elif image in ("ghidra", "frida"):

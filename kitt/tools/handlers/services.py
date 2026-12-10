@@ -23,7 +23,7 @@ class ChildSpawnHandler(_CoreChildSpawnHandler):
         if not backend:
             return super().execute(args, ctx)
 
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         mgr = ctx.registry.child_tools or ctx.registry.child_manager
         if not mgr:

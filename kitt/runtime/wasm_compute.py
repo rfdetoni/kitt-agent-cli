@@ -97,7 +97,7 @@ if __name__ == "__main__" and sys.argv[1:] == ["--worker"]:
             raise ValueError("WASM request too large")
         output = _compute(json.loads(payload))
     except ImportError:
-        output = {"error": "Install optional wasmtime==51.0.0 in the Agent environment"}
+        output = {"error": "Install optional wasmtime in the Agent environment"}
     except Exception as exc:
         # Never copy arbitrarily large guest diagnostics into the model context.
         output = {"error": f"WASM rejected or trapped: {type(exc).__name__}"}

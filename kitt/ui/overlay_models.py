@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-import subprocess
+import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -63,20 +64,18 @@ class TimelineModel:
 
 
 class DiffViewerModel:
-    def __init__(self, workspace_path: str):
-        self.workspace_path = workspace_path
+    def __init__(self, load_diff: Callable[[], str]):
+        self._load_diff = load_diff
         self.diff_text: str = ""
         self.files: list[str] = []
         self.scroll_offset: int = 0
 
     async def reload(self) -> None:
-        def _get_diff():
-            try:
-                res = subprocess.run(["git", "diff"], cwd=self.workspace_path, capture_output=True, text=True, timeout=5)
-                return res.stdout or "No uncommitted changes."
-            except Exception as exc:
-                return f"Failed to get diff: {exc}"
-        self.diff_text = _get_diff()
+        try:
+            self.diff_text = await asyncio.to_thread(self._load_diff)
+        except Exception as exc:
+            self.diff_text = f"Failed to get diff: {exc}"
+        self.scroll_offset = 0
 
     def scroll(self, delta: int) -> None:
         lines = self.diff_text.splitlines()

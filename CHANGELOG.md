@@ -1,5 +1,14 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 1.0.0 — architecture and runtime reliability
+
+- Consolidate workspace identity and independent runtime/tool contracts; remove import cycles and move Git I/O to its integration adapter.
+- Make harness refinement atomic, bound worker and artifact streams, serialize runtime flag updates, and isolate presentation I/O.
+- Require SQLite 3.35 or newer and validate the linked runtime before database changes.
+- Allow dependencies to update through compatible declarations and refreshable lock resolutions; retain hashes, source revisions, and image verification for integrity.
+- Breaking imports: use `kitt.domain.entities.WorkspaceIdentity` and `kitt.integrations.git`; the former `kitt.core.workspace_identity` and `kitt.ui.git` modules were removed.
+- QEMU autonomous mission validation remains pending; see `docs/AGENT_IMPROVEMENTS.md`.
+
 ## 0.89.13 — coordinated Protocol 0.14.3 dependency
 
 - Pin Python Protocol to the same immutable revision as the Rust and TypeScript ecosystem consumers; synchronize the lock and release metadata.

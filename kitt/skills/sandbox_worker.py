@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-import ast
 import json
 import math
 import re
 import sys
 from typing import Any, Dict, List
 
-ALLOWED_MODULES = {"json", "math", "re"}
-FORBIDDEN_ATTRIBUTES = {
-    "__subclasses__", "__bases__", "__globals__", "__code__", "__closure__",
-    "__mro__", "__import__", "__builtins__", "__dict__", "__class__",
-}
+# -I excludes the script directory. Add only this host-owned sibling path,
+# never the caller's cwd or the untrusted skill directory.
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from validation import ALLOWED_MODULES, validate_skill_ast
 
 
 def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
@@ -23,41 +23,63 @@ def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
 
 SAFE_BUILTINS = {
     "__import__": _safe_import,
-    "abs": abs, "all": all, "any": any, "bool": bool, "bytes": bytes,
-    "chr": chr, "dict": dict, "divmod": divmod, "enumerate": enumerate,
-    "filter": filter, "float": float, "format": format, "frozenset": frozenset,
-    "hash": hash, "hex": hex, "int": int, "isinstance": isinstance,
-    "iter": iter, "len": len, "list": list, "map": map, "max": max, "min": min,
-    "next": next, "oct": oct, "ord": ord, "pow": pow, "range": range,
-    "repr": repr, "reversed": reversed, "round": round, "set": set,
-    "slice": slice, "sorted": sorted, "str": str, "sum": sum, "tuple": tuple,
-    "zip": zip, "Exception": Exception, "ValueError": ValueError,
-    "TypeError": TypeError, "KeyError": KeyError, "IndexError": IndexError,
-    "RuntimeError": RuntimeError, "PermissionError": PermissionError,
-    "None": None, "True": True, "False": False,
+    "abs": abs,
+    "all": all,
+    "any": any,
+    "bool": bool,
+    "bytes": bytes,
+    "chr": chr,
+    "dict": dict,
+    "divmod": divmod,
+    "enumerate": enumerate,
+    "filter": filter,
+    "float": float,
+    "format": format,
+    "frozenset": frozenset,
+    "hash": hash,
+    "hex": hex,
+    "int": int,
+    "isinstance": isinstance,
+    "iter": iter,
+    "len": len,
+    "list": list,
+    "map": map,
+    "max": max,
+    "min": min,
+    "next": next,
+    "oct": oct,
+    "ord": ord,
+    "pow": pow,
+    "range": range,
+    "repr": repr,
+    "reversed": reversed,
+    "round": round,
+    "set": set,
+    "slice": slice,
+    "sorted": sorted,
+    "str": str,
+    "sum": sum,
+    "tuple": tuple,
+    "zip": zip,
+    "Exception": Exception,
+    "ValueError": ValueError,
+    "TypeError": TypeError,
+    "KeyError": KeyError,
+    "IndexError": IndexError,
+    "RuntimeError": RuntimeError,
+    "PermissionError": PermissionError,
+    "None": None,
+    "True": True,
+    "False": False,
 }
-
-
-def _validate_source(source: str) -> None:
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
-            for name in names:
-                root = name.split(".")[0]
-                if root not in ALLOWED_MODULES:
-                    raise PermissionError(f"Import '{root}' is not allowed")
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id in {"eval", "exec", "open", "compile", "__import__", "globals", "locals", "vars", "getattr", "setattr", "delattr"}:
-                raise PermissionError(f"Call '{node.func.id}' is not allowed")
-        elif isinstance(node, ast.Attribute) and (node.attr.startswith("_") or node.attr in FORBIDDEN_ATTRIBUTES):
-            raise PermissionError(f"Private/dangerous attribute '{node.attr}' is not allowed")
 
 
 def _emit(payload: dict) -> None:
     raw = json.dumps(payload, ensure_ascii=False)
     if len(raw.encode("utf-8")) > 1_000_000:
-        raw = json.dumps({"type": "RESULT", "success": False, "error": "Skill output exceeds 1 MB limit"})
+        raw = json.dumps(
+            {"type": "RESULT", "success": False, "error": "Skill output exceeds 1 MB limit"}
+        )
     sys.stdout.write(raw + "\n")
     sys.stdout.flush()
 
@@ -67,7 +89,9 @@ class SubprocessSkillContextProxy:
         self.declared_caps = frozenset(declared_caps)
 
     def _rpc(self, method: str, params: Dict[str, Any]) -> Any:
-        sys.stdout.write(json.dumps({"type": "RPC_CALL", "method": method, "params": params}) + "\n")
+        sys.stdout.write(
+            json.dumps({"type": "RPC_CALL", "method": method, "params": params}) + "\n"
+        )
         sys.stdout.flush()
         line = sys.stdin.readline()
         if not line:
@@ -80,7 +104,9 @@ class SubprocessSkillContextProxy:
         return res.get("data")
 
     def read_file(self, path, start_line=1, end_line=100):
-        return self._rpc("repo.read", {"path": path, "start_line": start_line, "end_line": end_line})
+        return self._rpc(
+            "repo.read", {"path": path, "start_line": start_line, "end_line": end_line}
+        )
 
     def search_repo(self, pattern, regex=False):
         return self._rpc("repo.search", {"pattern": pattern, "regex": regex})
@@ -88,21 +114,46 @@ class SubprocessSkillContextProxy:
     def apply_patch(self, patch):
         return self._rpc("patch.apply", {"patch": patch})
 
-    def run_process(self, command):
-        return self._rpc("process.run", {"command": command})
+    def run_process(self, argv):
+        return self._rpc("process.run", {"argv": argv})
 
     def spawn_child(self, name, task, allowed_paths=None):
-        return self._rpc("children.spawn", {"name": name, "task": task, "allowed_paths": allowed_paths or []})
+        return self._rpc(
+            "children.spawn", {"name": name, "task": task, "allowed_paths": allowed_paths or []}
+        )
+
+
+def _apply_resource_limits():
+    if sys.platform == "win32":
+        return
+    import resource
+
+    for kind, soft, hard in (
+        (resource.RLIMIT_CPU, 10, 12),
+        (resource.RLIMIT_AS, 256 * 1024 * 1024, 256 * 1024 * 1024),
+        (resource.RLIMIT_NOFILE, 32, 32),
+        (resource.RLIMIT_FSIZE, 2 * 1024 * 1024, 2 * 1024 * 1024),
+    ):
+        try:
+            resource.setrlimit(kind, (soft, hard))
+        except ValueError, OSError:
+            pass
+    if hasattr(resource, "RLIMIT_NPROC"):
+        try:
+            resource.setrlimit(resource.RLIMIT_NPROC, (8, 8))
+        except ValueError, OSError:
+            pass
 
 
 def main():
     try:
+        _apply_resource_limits()
         init = json.loads(sys.stdin.readline())
         source = init.get("source", "")
         args = init.get("arguments", {})
         caps = init.get("capabilities", [])
 
-        _validate_source(source)
+        validate_skill_ast(source)
         compiled = compile(source, "<skill_sandbox>", "exec")
         g = {"__builtins__": SAFE_BUILTINS, "json": json, "math": math, "re": re}
         loc: Dict[str, Any] = {}

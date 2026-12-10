@@ -24,12 +24,12 @@ SandboxProfile = Literal[
 ]
 
 DEFAULT_PROCESS_SANDBOX_PROFILE: SandboxProfile = "workspace-write"
-# Fixed, operator-controlled toolchain catalog. Never accept an image from tool input.
+# Operator-controlled toolchain channels. Never accept an image from tool input.
 _TOOLCHAIN_IMAGES = {
-    "java": "maven:3.9-eclipse-temurin-25-noble",
-    "gradle": "gradle:9-jdk25-noble",
-    "node": "node:24-bookworm",
-    "rust": "rust:1.99-bookworm",
+    "java": "maven:latest",
+    "gradle": "gradle:latest",
+    "node": "node:lts",
+    "rust": "rust:latest",
 }
 _JAVA_TOOLS = frozenset({"mvn", "mvnw", "java", "javac"})
 _GRADLE_TOOLS = frozenset({"gradle", "gradlew"})
@@ -282,7 +282,7 @@ class ExecutionSandbox:
         try:
             if not Path(path).is_socket():
                 return None
-            from kitt.security.autopilot_broker import send
+            from kitt.security.broker_client import send
             if send(path, {"op": "ping"}, timeout=1).get("stdout") == "pong":
                 self._broker_cache = path
         except (OSError, ValueError, TimeoutError, ConnectionError, json.JSONDecodeError):

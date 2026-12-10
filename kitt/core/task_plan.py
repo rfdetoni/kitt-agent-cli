@@ -432,10 +432,10 @@ class TaskPlanCoordinator:
             return
         metadata = dict(getattr(result, "metadata", {}) or {})
         report = metadata.get("verification") or {}
-        from kitt.core.agent_runtime import _file_mutation
+        from kitt.domain.tool_effects import is_file_mutation
 
         authoritative_verification = (
-            _file_mutation(name, args) or args.get("operation") == "plan.verify"
+            is_file_mutation(name, args) or args.get("operation") == "plan.verify"
         )
         verified = bool(
             authoritative_verification

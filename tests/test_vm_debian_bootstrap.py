@@ -47,3 +47,37 @@ def test_official_checksum_parser_rejects_duplicate_entries():
     with patch("kitt.vm_debian._read_https", return_value=line + line):
         with pytest.raises(VMError):
             expected_sha512()
+
+
+def test_debian_redirect_accepts_current_official_mirror_but_not_arbitrary_hosts():
+    import urllib.request
+    from kitt.vm_debian import _DebianRedirectHandler
+
+    handler = _DebianRedirectHandler()
+    request = urllib.request.Request("https://cloud.debian.org/images/cloud/trixie/latest/" + IMAGE)
+    target = "https://chuangtzu.ftp.acc.umu.se/images/cloud/trixie/latest/" + IMAGE
+    redirected = handler.redirect_request(request, None, 302, "Found", {}, target)
+    assert redirected.full_url == target
+    for bad in ("https://example.com/" + IMAGE, "http://chuangtzu.ftp.acc.umu.se/images/cloud/" + IMAGE):
+        with pytest.raises(VMError, match="outside"):
+            handler.redirect_request(request, None, 302, "Found", {}, bad)
+
+
+def test_guest_model_configuration_is_explicit_and_uses_only_the_forwarded_gateway(tmp_path):
+    import shlex
+    from kitt.vm_debian import _bootstrap_script
+
+    script = _bootstrap_script("a" * 40, "qwen2.5-coder:14b")
+    config_line = next(line for line in script.splitlines() if line.startswith("runuser "))
+    argv = shlex.split(config_line)
+    assert argv[:6] == ["runuser", "-u", "kitt", "--", "/opt/kitt/venv/bin/python", "-c"]
+    assert "http://10.0.2.100:3000" in argv[6]
+    assert "ProviderEndpointTrustStore().trust('ollama',url)" in argv[6]
+    assert script.index(config_line) < script.index("/var/lib/kitt-bootstrap-ok")
+    with pytest.raises(VMError, match="gateway"):
+        prepare_debian(tmp_path / "not-created", gateway_port=0, agent_sha="a" * 40,
+                       image_sha512="a" * 128, ollama_model="model")
+    assert not (tmp_path / "not-created").exists()
+    for invalid in ("model; touch /tmp/unsafe", "$(id)", "model\ncommand"):
+        with pytest.raises(VMError, match="model identifier"):
+            _bootstrap_script("a" * 40, invalid)

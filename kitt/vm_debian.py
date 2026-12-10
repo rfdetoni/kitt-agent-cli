@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import stat
 import subprocess
 import sys
@@ -27,12 +28,14 @@ MIRROR = "https://cloudfront.debian.net/cdimage/cloud/trixie/latest/"
 _ALLOWED_BASE_PREFIXES = (
     "https://cloud.debian.org/images/cloud/",
     "https://cloudfront.debian.net/cdimage/cloud/",
+    # Current official Debian download redirect targets; image SHA512 is still mandatory.
+    "https://chuangtzu.ftp.acc.umu.se/images/cloud/",
+    "https://chuangtzu.ftp.acc.umu.se/cdimage/cloud/",
 )
 IMAGE = "debian-13-genericcloud-amd64.qcow2"
 MAX_IMAGE_BYTES = 2 * 1024 ** 3
 MAX_SUMS_BYTES = 128 * 1024
 MIN_FREE_DISK_BYTES = 4 * 1024 ** 3
-UV_VERSION = "0.10.0"
 _ALLOWED_HEX = re.compile(r"^[0-9a-f]{128}$")
 _SYSTEM_DEBIAN_KEYRING = Path("/usr/share/keyrings/debian-archive-keyring.gpg")
 
@@ -155,15 +158,33 @@ def download_debian(destination: Path, expected: str, *, base_url: str = BASE) -
         raise VMError("Debian cloud image does not match pinned SHA512")
 
 
-def _bootstrap_script(agent_sha: str) -> str:
+def _bootstrap_script(agent_sha: str, ollama_model: str | None = None) -> str:
     if not re.fullmatch(r"[a-f0-9]{40}", agent_sha):
         raise VMError("Agent source must use immutable Git SHA")
+    model_setup = ""
+    if ollama_model is not None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,180}", ollama_model):
+            raise VMError("Invalid Ollama model identifier")
+        config = (
+            "from kitt.router.router import TaskRouter; "
+            "from kitt.domain.entities import ModelProfile, RouterConfig; "
+            "from kitt.llm.endpoint_security import ProviderEndpointTrustStore; "
+            "root='/home/kitt/workspace'; url='http://10.0.2.100:3000'; "
+            f"profile=ModelProfile(backend='ollama', model={ollama_model!r}, base_url=url, "
+            "supports_tools=True, request_timeout_seconds=120); "
+            "router=TaskRouter(root); "
+            "router.config=RouterConfig(profiles={'context':profile,'execute':profile}, "
+            "routing={'context-gather':'context','summarize':'context',"
+            "'code-generation':'execute','code-edit':'execute','validate-diff':'context'}); "
+            "router.save_config(root); ProviderEndpointTrustStore().trust('ollama',url)"
+        )
+        model_setup = "runuser -u kitt -- /opt/kitt/venv/bin/python -c " + shlex.quote(config) + "\n"
     return (
         "#!/bin/sh\n"
         "set -eu\n"
         "export DEBIAN_FRONTEND=noninteractive\n"
         "python3 -m venv /opt/kitt-bootstrap\n"
-        f"/opt/kitt-bootstrap/bin/pip install --no-cache-dir uv=={UV_VERSION}\n"
+        "/opt/kitt-bootstrap/bin/pip install --upgrade --no-cache-dir uv\n"
         "export UV_PYTHON_INSTALL_DIR=/opt/kitt-python\n"
         "/opt/kitt-bootstrap/bin/uv python install 3.14\n"
         "/opt/kitt-bootstrap/bin/uv venv --python 3.14 /opt/kitt/venv\n"
@@ -172,6 +193,7 @@ def _bootstrap_script(agent_sha: str) -> str:
         "/opt/kitt/venv/bin/python -c 'import sys, kitt; "
         "assert sys.version_info >= (3,14); print(kitt.__version__)'\n"
         "install -d -m 0700 -o kitt -g kitt /home/kitt/workspace\n"
+        f"{model_setup}"
         "/usr/sbin/sshd -t\n"
         "systemctl restart ssh\n"
         "rm -rf /opt/kitt-bootstrap /root/.cache /tmp/* /var/lib/apt/lists/*\n"
@@ -181,7 +203,8 @@ def _bootstrap_script(agent_sha: str) -> str:
     )
 
 
-def cloud_config(public_key: str, agent_sha: str, *, host_private: str, host_public: str) -> str:
+def cloud_config(public_key: str, agent_sha: str, *, host_private: str, host_public: str,
+                 ollama_model: str | None = None) -> str:
     def key_fields(value):
         fields = value.strip().split()
         if len(fields) < 2 or fields[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/=]+", fields[1]):
@@ -215,7 +238,7 @@ def cloud_config(public_key: str, agent_sha: str, *, host_private: str, host_pub
             {"path": "/etc/ssh/sshd_config.d/00-kitt.conf", "permissions": "0644",
              "owner": "root:root", "content": ssh_config},
             {"path": "/usr/local/sbin/kitt-bootstrap", "permissions": "0755",
-             "owner": "root:root", "content": _bootstrap_script(agent_sha)},
+             "owner": "root:root", "content": _bootstrap_script(agent_sha, ollama_model)},
         ],
         "runcmd": [["/usr/local/sbin/kitt-bootstrap"]],
     }
@@ -234,7 +257,6 @@ def _health(key: Path, known: Path, port: int, ssh: str, version: str, agent_sha
     info = {"ssh_key": str(key), "known_hosts": str(known),
             "host_key_alias": "kitt-sandbox", "ssh_user": "kitt"}
     argv = _ssh_args(info, port, ssh)
-    argv[1:1] = ["-F", "/dev/null", "-o", "GlobalKnownHostsFile=/dev/null"]
     try:
         result = subprocess.run(argv, input=b'{"version":1,"method":"vm.health"}\n',
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -267,7 +289,8 @@ def _file_sha256(path: Path) -> str:
 
 def prepare_debian(destination: Path, *, gateway_port: int = 3000,
                    timeout_seconds: int = 1200, agent_sha: str, image_sha512: str,
-                   image_url: str | None = None, gpg_keyring: Path | None = None) -> Path:
+                   image_url: str | None = None, gpg_keyring: Path | None = None,
+                   ollama_model: str | None = None) -> Path:
     """Create an immutable Debian guest and private supervisor profile once.
 
     Never edits an existing profile or installs privileged packages on host.
@@ -276,6 +299,10 @@ def prepare_debian(destination: Path, *, gateway_port: int = 3000,
         raise VMError("Debian VM bootstrap requires Linux host")
     if type(gateway_port) is not int or not 0 <= gateway_port <= 65535:
         raise VMError("Gateway port must be an integer between 0 and 65535")
+    if ollama_model is not None:
+        if gateway_port == 0:
+            raise VMError("An Ollama model requires an explicit host gateway port")
+        _bootstrap_script(agent_sha, ollama_model)
     if type(timeout_seconds) is not int or not 180 <= timeout_seconds <= 3600:
         raise VMError("Bootstrap timeout must be 180..3600 seconds")
     resolved_base = _validate_base_url(image_url)
@@ -335,7 +362,7 @@ def prepare_debian(destination: Path, *, gateway_port: int = 3000,
         known.chmod(0o600)
         user_data = stage / "user-data"
         user_data.write_text(cloud_config(public, agent_sha, host_private=host_key.read_text("ascii"),
-                                          host_public=host_public), encoding="utf-8")
+                                          host_public=host_public, ollama_model=ollama_model), encoding="utf-8")
         user_data.chmod(0o600)
         (stage / "meta-data").write_text("instance-id: kitt-debian-seed\nlocal-hostname: kitt-agent\n", encoding="utf-8")
         seed = stage / "seed.iso"
@@ -416,6 +443,7 @@ def prepare_debian(destination: Path, *, gateway_port: int = 3000,
             "agent_sha": agent_sha,
             "agent_version": expected_version,
             "kvm_host": os.access("/dev/kvm", os.R_OK | os.W_OK),
+            "ollama_model": ollama_model,
         }
         (stage / "bootstrap-attestation.json").write_text(
             json.dumps(attestation, indent=2) + "\n", encoding="utf-8"

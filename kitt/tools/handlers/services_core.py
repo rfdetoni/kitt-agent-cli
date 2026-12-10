@@ -8,7 +8,7 @@ from kitt.tools.handlers import ToolContext
 
 class ArtifactStoreHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
         if args.get("path"):
             return ToolResult(
                 False,
@@ -30,7 +30,7 @@ class ArtifactStoreHandler:
 
 class ArtifactReadHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
         if not ctx.registry.artifact_tools:
             return ToolResult(False, "", "Artifact tools service unavailable.")
         raw = ctx.registry.artifact_tools.read_text(
@@ -43,7 +43,7 @@ class ArtifactReadHandler:
 
 class ArtifactListHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
         if not ctx.registry.artifact_tools:
             return ToolResult(False, "", "Artifact tools service unavailable.")
         items = ctx.registry.artifact_tools.list(
@@ -56,7 +56,7 @@ class ArtifactListHandler:
 
 class QueueInputHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
         if not ctx.registry.queue_service:
             return ToolResult(False, "", "Queue service unavailable.")
         kind = str(args.get("kind", "FOLLOW_UP")).upper()
@@ -70,7 +70,7 @@ class QueueInputHandler:
 
 class GoalCreateHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
         service = ctx.registry.goal_tools or ctx.registry.goal_service
         if not service:
             return ToolResult(False, "", "Goal service unavailable.")
@@ -88,7 +88,7 @@ class GoalCreateHandler:
 
 class GoalAddGateHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
         if not ctx.registry.goal_service:
             return ToolResult(False, "", "Goal service unavailable.")
         gate = ctx.registry.goal_service.add_gate(
@@ -102,7 +102,7 @@ class GoalAddGateHandler:
 
 class ChildSpawnHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
         mgr = ctx.registry.child_tools or ctx.registry.child_manager
         if not mgr:
             return ToolResult(False, "", "Child manager unavailable.")
@@ -143,7 +143,7 @@ class ChildSpawnHandler:
 
 class HarnessRememberHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
         if not ctx.registry.harness_service:
             return ToolResult(False, "", "Harness service unavailable.")
         evidence_raw = args.get("evidence", {})

@@ -12,6 +12,7 @@ import time
 from dataclasses import fields, is_dataclass
 from typing import Any
 
+from kitt.domain.tool_effects import FILE_MUTATIONS, is_file_mutation
 from kitt.core.execution_budget import ExecutionBudgetExceeded, ExecutionBudgetLedger
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.turn_command import TurnCommand
@@ -40,7 +41,6 @@ EVENT_STATE = {
     "TurnFailed": "FAILED", "TurnBlocked": "BLOCKED", "TurnCancelled": "CANCELLED",
 }
 MUTATING_LEGACY = {"write_file", "apply_patch", "run_command", "child_spawn", "goal_create", "goal_add_gate", "harness_remember", "queue_input"}
-FILE_MUTATIONS = {"write_file", "apply_patch", "move", "rename", "delete", "create_directory"}
 TOOL_LEASE_HEARTBEAT_SECONDS = 60.0
 
 
@@ -442,17 +442,11 @@ def _is_mutating(name: str, args: dict[str, Any]) -> bool:
         return False
     op = str(args.get("operation") or "")
     try:
-        from kitt.runtime.safe_runtime import OPERATION_SPECS
+        from kitt.runtime.operations import OPERATION_SPECS
         spec = OPERATION_SPECS.get(op)
         return bool(spec and spec.sensitive)
     except Exception:
         return op in {"repo.edit_symbol", "patch.apply", "process.run", "state.set"}
-
-
-def _file_mutation(name: str, args: dict[str, Any]) -> bool:
-    return name in FILE_MUTATIONS or (
-        name == "kitt_runtime" and str(args.get("operation") or "") in {"repo.edit_symbol", "patch.apply", "repo.write_file", "repo.move", "repo.rename", "repo.delete", "repo.create_directory"}
-    )
 
 
 def _affected_paths(processor, name: str, args: dict[str, Any], result: Any) -> list[str]:
@@ -954,7 +948,7 @@ def execute_tool_with_engineering(
 
     role_policy = getattr(processor, "_agent_role_policies", {}).get(turn)
     if role_policy is not None and not role_policy.allows_tool(name, arguments):
-        from kitt.tools.registry_core import ToolResult
+        from kitt.tools.models import ToolResult
 
         return ToolResult(
             False,
@@ -1067,7 +1061,7 @@ def execute_tool_with_engineering(
             and coordinator is not None
             and conv
             and turn
-            and _file_mutation(name, arguments)
+            and is_file_mutation(name, arguments)
         ):
             planned_paths = coordinator.mutation_paths(name, arguments)
             if (
@@ -1110,7 +1104,7 @@ def execute_tool_with_engineering(
 
         if (
             getattr(result, "success", False)
-            and _file_mutation(name, arguments)
+            and is_file_mutation(name, arguments)
             and paths
         ):
             rollback_guard = None

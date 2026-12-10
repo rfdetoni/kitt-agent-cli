@@ -25,7 +25,7 @@ def test_autonomous_docker_workspace_and_readonly(tmp_path: Path):
     sandbox = ExecutionSandbox(root, auto_detect=False)
     runner = ProcessRunner(str(root), sandbox=sandbox)
     with patch.object(sandbox, "_probe_bwrap", return_value=None), patch.object(
-        sandbox, "_probe_docker", return_value=(docker, "alpine:3.20")
+        sandbox, "_probe_docker", return_value=(docker, "alpine:latest")
     ):
         result = runner.run(
             ["sh", "-c", "mkdir -p generated && printf ready > generated/status "

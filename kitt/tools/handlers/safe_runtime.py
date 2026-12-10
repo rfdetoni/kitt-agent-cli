@@ -44,7 +44,7 @@ class SafeRuntimeHandler(ToolHandler):
         return affected, before_hashes
 
     def execute(self, args: Dict[str, Any], ctx: ToolContext) -> Any:
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         operation = str(args.get("operation", "")).strip()
         operation_args = args.get("arguments", {})

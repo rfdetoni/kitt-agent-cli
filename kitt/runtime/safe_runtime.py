@@ -9,23 +9,11 @@ from kitt.runtime import core_runtime as _core
 from kitt.runtime.search_fallback import full_scan_search
 from kitt.runtime.read_batch import execute_read_batch, POSITIONAL_DIGEST
 from kitt.runtime.revision_refs import execute_revision_ref
-from kitt.security.capabilities import CAP_REPO_READ, CAP_REPO_WRITE
 from kitt.security.workspace_fs import WorkspaceFileSystem
 from kitt.security.workspace_mutations import delete_path, list_entries, move_path
 
-RuntimeOperationSpec = _core.RuntimeOperationSpec
-RuntimeOperationRegistry = _core.RuntimeOperationRegistry
-SafeRuntimeResult = _core.SafeRuntimeResult
-OPERATION_REGISTRY = _core.OPERATION_REGISTRY.extend({
-        'runtime.capabilities': RuntimeOperationSpec('runtime.capabilities', None),
-        'repo.batch_read': RuntimeOperationSpec('repo.batch_read', CAP_REPO_READ),
-        'repo.ref.create': RuntimeOperationSpec('repo.ref.create', CAP_REPO_READ, 'read_file'),
-        'repo.ref.read': RuntimeOperationSpec('repo.ref.read', CAP_REPO_READ),
-        'repo.ref.write': RuntimeOperationSpec(
-            'repo.ref.write', CAP_REPO_WRITE, 'write_file', sensitive=True, risk_cost=1,
-        ),
-})
-OPERATION_SPECS = OPERATION_REGISTRY
+from kitt.runtime.models import RuntimeOperationSpec, SafeRuntimeResult
+from kitt.runtime.operations import OPERATION_REGISTRY, OPERATION_SPECS
 
 
 class SafeRuntime(_core.SafeRuntime):

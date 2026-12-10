@@ -37,7 +37,7 @@ def test_real_container_lifecycle_replacement_persistence_and_secret_sanitizatio
         first = manager.provision(
             _backend(),
             {
-                "image": os.getenv("KITT_RUNTIME_TEST_IMAGE", "alpine:3.20"),
+                "image": os.getenv("KITT_RUNTIME_TEST_IMAGE", "alpine:latest"),
                 "password": "fake-password-must-not-persist",
                 "token": "fake-token-must-not-persist",
             },
@@ -51,7 +51,7 @@ def test_real_container_lifecycle_replacement_persistence_and_secret_sanitizatio
         assert restored is not None
         assert restored.runtime_id == first.runtime_id
         reconnected.attach(
-            _backend(), first.runtime_id, {"image": "alpine:3.20"}
+            _backend(), first.runtime_id, {"image": "alpine:latest"}
         )
 
         created = reconnected.execute(["touch", "runtime-state.txt"])
@@ -71,7 +71,7 @@ def test_real_container_lifecycle_replacement_persistence_and_secret_sanitizatio
         reconnected.terminate()
         replacement = reconnected.provision(
             _backend(),
-            {"image": os.getenv("KITT_RUNTIME_TEST_IMAGE", "alpine:3.20")},
+            {"image": os.getenv("KITT_RUNTIME_TEST_IMAGE", "alpine:latest")},
         )
         assert reconnected.execute(["test", "-f", "runtime-state.txt"])["success"] is True
 

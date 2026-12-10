@@ -17,20 +17,18 @@ _IMAGE_SPECS = (
     ("frida", "full", "frida"),
 )
 _PROBES = {
-    # Presence alone is insufficient: an operator can retag an old local image
-    # as the current executor version. Verify the actual pinned executables.
+    # Probe capabilities offline; resolved versions belong to build provenance.
     "full": ["sh", "-ec",
-             "command -v rea; command -v wine; command -v wine-staging; "
-             "case \"$(rea --version)\" in *6.4.0*) ;; *) exit 11;; esac"],
+             "command -v rea; command -v wine; command -v wine-staging; rea --version"],
     "ghidra": ["sh", "-ec",
-               "test -x /opt/ghidra_12.1.4_PUBLIC/support/analyzeHeadless; "
                "test -x /opt/ghidra/support/analyzeHeadless; "
-               "test \"$(readlink /opt/ghidra)\" = /opt/ghidra_12.1.4_PUBLIC"],
+               "test -s /usr/share/kitt/ghidra-source.tsv; "
+               "/opt/ghidra/support/analyzeHeadless /tmp kitt-smoke "
+               "-import /bin/true -noanalysis -deleteProject"],
     "frida": ["sh", "-ec",
               "command -v frida; python -c 'import frida; "
               "from importlib.metadata import version; "
-              "assert frida.__version__ == \"17.23.3\"; "
-              "assert version(\"frida-tools\") == \"14.11.0\"'"],
+              "print(frida.__version__); print(version(\"frida-tools\"))'"],
 }
 
 
@@ -65,13 +63,14 @@ def status(*, runtime: str = "docker") -> dict:
 
 
 def _smoke(binary: str, image_id: str, profile: str) -> None:
-    """Run only a fixed, offline binary-availability check for each image."""
+    """Run only a fixed, offline executable check for each image."""
     args = [
         binary, "run", "--rm", "--pull", "never", "--network", "none",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--read-only", "--pids-limit", "128",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
-        "--env", "HOME=/tmp", image_id, *_PROBES[profile],
+        "--env", "HOME=/tmp", "--env", "XDG_CONFIG_HOME=/tmp/.config",
+        image_id, *_PROBES[profile],
     ]
     try:
         result = subprocess.run(args, capture_output=True, timeout=90, check=False)
@@ -119,7 +118,7 @@ def prepare(*, runtime: str = "docker") -> dict:
                 break
             if not repaired:
                 raise VMError(
-                    f"{profile} RE image could not be repaired: pinned pull and "
+                    f"{profile} RE image could not be repaired: published-image pull and "
                     "local build both failed verification. Check Docker build "
                     "logs, disk space and access to the image registry. "
                     + "; ".join(recovery_failures)

@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any, Optional, Set
 
 from kitt.security.context import ExecutionSecurityContext
-from kitt.skills.executable import SkillResult, validate_skill_ast
+from kitt.skills.models import SkillResult
+from kitt.skills.validation import validate_skill_ast
 
 _MAX_SOURCE_BYTES = 512 * 1024
 _MAX_REQUEST_BYTES = 1024 * 1024
@@ -27,29 +28,6 @@ class SubprocessSkillSandbox:
     def _minimal_env():
         keep = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL"}
         return {key: value for key, value in os.environ.items() if key in keep}
-
-    @staticmethod
-    def _unix_resource_limits():
-        if sys.platform == "win32":
-            return None
-        def apply_limits():
-            import resource
-            for kind, soft, hard in (
-                (resource.RLIMIT_CPU, 10, 12),
-                (resource.RLIMIT_AS, 256 * 1024 * 1024, 256 * 1024 * 1024),
-                (resource.RLIMIT_NOFILE, 32, 32),
-                (resource.RLIMIT_FSIZE, 2 * 1024 * 1024, 2 * 1024 * 1024),
-            ):
-                try:
-                    resource.setrlimit(kind, (soft, hard))
-                except (ValueError, OSError):
-                    pass
-            if hasattr(resource, "RLIMIT_NPROC"):
-                try:
-                    resource.setrlimit(resource.RLIMIT_NPROC, (8, 8))
-                except (ValueError, OSError):
-                    pass
-        return apply_limits
 
     @staticmethod
     def _kill_tree(proc):
@@ -94,15 +72,18 @@ class SubprocessSkillSandbox:
         if len(source.encode("utf-8")) > _MAX_SOURCE_BYTES:
             return SkillResult(False, error="Executable skill source exceeds size limit")
         validate_skill_ast(source)
-        request = json.dumps(
-            {
-                "skill_name": skill_name,
-                "source": source,
-                "arguments": arguments,
-                "capabilities": capabilities,
-            },
-            ensure_ascii=False,
-        ) + "\n"
+        request = (
+            json.dumps(
+                {
+                    "skill_name": skill_name,
+                    "source": source,
+                    "arguments": arguments,
+                    "capabilities": capabilities,
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
         if len(request.encode("utf-8")) > _MAX_REQUEST_BYTES:
             return SkillResult(False, error="Executable skill request exceeds size limit")
 
@@ -116,16 +97,32 @@ class SubprocessSkillSandbox:
             bufsize=1,
             env=self._minimal_env(),
             start_new_session=(sys.platform != "win32"),
-            preexec_fn=self._unix_resource_limits(),
         )
-        msg_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+        msg_queue: queue.Queue[tuple[str, str]] = queue.Queue(maxsize=8)
+        stop_readers = threading.Event()
+
+        def enqueue(kind: str, value: str):
+            while not stop_readers.is_set():
+                try:
+                    msg_queue.put((kind, value), timeout=0.1)
+                    return
+                except queue.Full:
+                    continue
 
         def reader(stream, stream_name: str):
             try:
-                for line in iter(stream.readline, ""):
-                    msg_queue.put((stream_name, line))
-            except Exception:
-                pass
+                while not stop_readers.is_set():
+                    line = stream.readline(_MAX_LINE_CHARS + 1)
+                    if not line:
+                        break
+                    if len(line) > _MAX_LINE_CHARS:
+                        enqueue("error", "Skill worker emitted an oversized line")
+                        break
+                    enqueue(stream_name, line)
+            except OSError, ValueError:
+                enqueue("error", "Skill worker output could not be read")
+            finally:
+                enqueue("eof", stream_name)
 
         t_out = threading.Thread(target=reader, args=(process.stdout, "stdout"), daemon=True)
         t_err = threading.Thread(target=reader, args=(process.stderr, "stderr"), daemon=True)
@@ -133,6 +130,7 @@ class SubprocessSkillSandbox:
         t_err.start()
 
         stderr_tail = ""
+        closed_streams = 0
         deadline = time.monotonic() + self.timeout
         try:
             process.stdin.write(request)
@@ -144,12 +142,15 @@ class SubprocessSkillSandbox:
                 try:
                     stream_name, line = msg_queue.get(timeout=min(0.2, remaining))
                 except queue.Empty:
-                    if process.poll() is not None and msg_queue.empty():
-                        break
                     continue
 
-                if len(line) > _MAX_LINE_CHARS:
-                    raise RuntimeError("Skill worker emitted an oversized line")
+                if stream_name == "eof":
+                    closed_streams += 1
+                    if closed_streams == 2:
+                        break
+                    continue
+                if stream_name == "error":
+                    raise RuntimeError(line)
                 if stream_name == "stderr":
                     stderr_tail = (stderr_tail + line)[-_MAX_STDERR_CHARS:]
                     continue
@@ -175,10 +176,15 @@ class SubprocessSkillSandbox:
                     )
                     encoded = json.dumps(response, ensure_ascii=False) + "\n"
                     if len(encoded.encode("utf-8")) > _MAX_REQUEST_BYTES:
-                        encoded = json.dumps({
-                            "success": False,
-                            "error": "RPC response exceeds size limit",
-                        }) + "\n"
+                        encoded = (
+                            json.dumps(
+                                {
+                                    "success": False,
+                                    "error": "RPC response exceeds size limit",
+                                }
+                            )
+                            + "\n"
+                        )
                     process.stdin.write(encoded)
                     process.stdin.flush()
             return SkillResult(
@@ -186,13 +192,14 @@ class SubprocessSkillSandbox:
                 error=f"Skill worker exited without result: {stderr_tail}",
                 duration_ms=(time.perf_counter() - start) * 1000,
             )
-        except TimeoutError as exc:
+        except (TimeoutError, RuntimeError, OSError, ValueError) as exc:
             return SkillResult(
                 False,
                 error=str(exc),
                 duration_ms=(time.perf_counter() - start) * 1000,
             )
         finally:
+            stop_readers.set()
             self._kill_tree(process)
             try:
                 process.wait(timeout=1)
@@ -205,6 +212,8 @@ class SubprocessSkillSandbox:
                     process.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     pass
+            for reader_thread in (t_out, t_err):
+                reader_thread.join(timeout=1)
             for pipe in (process.stdin, process.stdout, process.stderr):
                 if pipe is not None:
                     try:
@@ -214,6 +223,7 @@ class SubprocessSkillSandbox:
 
     def _handle_rpc(self, method, params, declared_caps, security_context):
         from kitt.runtime.safe_runtime import SafeRuntime
+
         safe_runtime = (
             self.runtime
             if hasattr(self.runtime, "execute")

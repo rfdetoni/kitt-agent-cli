@@ -107,7 +107,7 @@ def _tool_execution_identity(
 
 def _side_effecting_tool_call(tool_name: str, tool_args: object) -> bool:
     if tool_name == "kitt_runtime" and isinstance(tool_args, dict):
-        from kitt.runtime.core_runtime import OPERATION_SPECS
+        from kitt.runtime.operations import OPERATION_SPECS
 
         operation = str(tool_args.get("operation") or "")
         spec = OPERATION_SPECS.get(operation)

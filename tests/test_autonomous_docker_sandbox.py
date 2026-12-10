@@ -106,7 +106,7 @@ def test_numeric_network_flag_is_not_accepted_without_network_capability(tmp_pat
             assert "network must be a boolean" in (result.error or "")
 
 
-def test_fixed_language_toolchain_selection(tmp_path: Path):
+def test_operator_controlled_language_toolchain_selection(tmp_path: Path):
     root = tmp_path / "workspace"
     root.mkdir()
     (root / "pom.xml").write_text("<project/>")
@@ -119,22 +119,22 @@ def test_fixed_language_toolchain_selection(tmp_path: Path):
     choose = ExecutionSandbox._select_toolchain_image
     with patch.dict("os.environ", {"KITT_AUTOPILOT_IMAGE": ""}):
         assert choose("prepared:image", ["bash", "-lc", "./mvnw test"], root) == (
-            "maven:3.9-eclipse-temurin-25-noble"
+            "maven:latest"
         )
-        assert choose("prepared:image", ["npm", "test"], frontend) == "node:24-bookworm"
-        assert choose("prepared:image", ["cargo", "test"], rust) == "rust:1.99-bookworm"
+        assert choose("prepared:image", ["npm", "test"], frontend) == "node:lts"
+        assert choose("prepared:image", ["cargo", "test"], rust) == "rust:latest"
         assert choose("prepared:image", ["echo", "hi"], root) == "prepared:image"
         assert choose("prepared:image", ["git", "status"], root) == "prepared:image"
         assert choose("prepared:image", ["bash", "-lc", "git status"], root) == "prepared:image"
-        assert choose("prepared:image", ["./gradlew", "test"], root) == "gradle:9-jdk25-noble"
+        assert choose("prepared:image", ["./gradlew", "test"], root) == "gradle:latest"
         assert choose("prepared:image", ["bash", "-lc", "./gradlew test"], root) == (
-            "gradle:9-jdk25-noble"
+            "gradle:latest"
         )
     with patch.dict("os.environ", {"KITT_AUTOPILOT_IMAGE": "custom:trusted"}):
         assert choose("custom:trusted", ["npm", "test"], frontend) == "custom:trusted"
 
 
-def test_docker_toolchain_provisioning_uses_only_fixed_images(tmp_path: Path):
+def test_docker_toolchain_provisioning_uses_only_trusted_channels(tmp_path: Path):
     from types import SimpleNamespace
     from kitt.security.execution_sandbox import SandboxUnavailable
 
@@ -146,10 +146,10 @@ def test_docker_toolchain_provisioning_uses_only_fixed_images(tmp_path: Path):
         return SimpleNamespace(returncode=1 if "inspect" in argv else 0, stderr=b"")
 
     with patch("kitt.security.execution_sandbox.subprocess.run", side_effect=run):
-        sandbox._ensure_toolchain_image("/usr/bin/docker", "node:24-bookworm")
-        sandbox._ensure_toolchain_image("/usr/bin/docker", "node:24-bookworm")
+        sandbox._ensure_toolchain_image("/usr/bin/docker", "node:lts")
+        sandbox._ensure_toolchain_image("/usr/bin/docker", "node:lts")
     assert len(calls) == 2
-    assert calls[-1] == ["/usr/bin/docker", "pull", "node:24-bookworm"]
+    assert calls[-1] == ["/usr/bin/docker", "pull", "node:lts"]
     with patch("kitt.security.execution_sandbox.subprocess.run") as runner:
         try:
             sandbox._ensure_toolchain_image("/usr/bin/docker", "malicious/unknown:latest")
@@ -176,7 +176,7 @@ def test_autonomous_build_prefers_docker_when_bubblewrap_is_present(tmp_path: Pa
             require_strong=True,
         )
     assert build.backend == "docker"
-    assert "maven:3.9-eclipse-temurin-25-noble" in build.argv
+    assert "maven:latest" in build.argv
     assert host.backend == "bubblewrap"
 
 

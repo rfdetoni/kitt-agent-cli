@@ -117,6 +117,8 @@ class ContainerVMTests(unittest.TestCase):
             r = build_image(runtime="docker", image="toolbox", profile="wine")
         self.assertEqual(r["image"], IMAGES["wine"])
         cmd = self.executed[-1]
+        self.assertIn("--pull", cmd)
+        self.assertIn("--no-cache", cmd)
         self.assertIn("--target", cmd)
         self.assertIn("wine", cmd)
         self.assertNotIn("--privileged", cmd)

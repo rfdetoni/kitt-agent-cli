@@ -1,8 +1,12 @@
+from __future__ import annotations
+
 import time
 from dataclasses import dataclass, field
-from typing import Dict, Any, Optional, List
-from kitt.context_filter.semantic_filter import SemanticFilterResult
-from kitt.edit_format.applier import EditResult
+from typing import TYPE_CHECKING, Dict, Any, Optional, List
+from kitt.domain.entities import EditResult
+
+if TYPE_CHECKING:
+    from kitt.context_filter.semantic_filter import SemanticFilterResult
 
 @dataclass
 class TurnEvent:
