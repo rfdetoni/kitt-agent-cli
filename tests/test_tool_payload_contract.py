@@ -5,16 +5,16 @@ from kitt.llm.providers.kitt_reverse_proxy import (
     _reject_legacy_tool_contract,
     openai_tools_from_definitions,
 )
-from kitt.prompts import AGENT_EXECUTION_PERSONA
+from kitt.prompts import EXECUTION_CONTRACT
 from kitt.tools.protocol import parse_tool_call
 
 
 class ToolPayloadContractTests(unittest.TestCase):
     def test_execution_persona_keeps_only_host_authority_contract(self):
-        self.assertIn("user request", AGENT_EXECUTION_PERSONA)
-        self.assertIn("host policy", AGENT_EXECUTION_PERSONA)
-        self.assertIn("host confirmation", AGENT_EXECUTION_PERSONA)
-        self.assertLess(len(AGENT_EXECUTION_PERSONA), 160)
+        self.assertIn("user request", EXECUTION_CONTRACT)
+        self.assertIn("host policy", EXECUTION_CONTRACT)
+        self.assertIn("host confirmation", EXECUTION_CONTRACT)
+        self.assertLess(len(EXECUTION_CONTRACT.split()), 100)
 
     def test_reverse_proxy_tool_turn_uses_structural_schema_only(self):
         tools = openai_tools_from_definitions([

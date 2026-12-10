@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import json
 import re
 import time
 from difflib import SequenceMatcher
@@ -36,6 +37,7 @@ from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.prompts import (
     CONTEXT_SUMMARY_SYSTEM as CONTEXT_SUMMARY_PROMPT,
     CONTEXT_SUMMARY_USER_TEMPLATE,
+    EXECUTION_CONTRACT,
 )
 
 
@@ -597,19 +599,7 @@ class TurnContextMixin:
             planned_tools=plan.enabled_tools,
         )
 
-        if plan.enabled_tools:
-            base_sys = (
-                "You are K.I.T.T., an autonomous coding agent."
-                if agent_addressed
-                else "You are an execution agent. Follow the original user request and host policy."
-            )
-        elif use_agent_prompt:
-            base_sys = (
-                "You are K.I.T.T., the autonomous coding agent. "
-                "Answer in one direct, concise sentence. Do not expose reasoning."
-            )
-        else:
-            base_sys = "Answer in one direct, concise sentence. Do not expose reasoning."
+        base_sys = EXECUTION_CONTRACT
 
         # Browser-backed execution is LLM-first: the original human request is
         # authoritative and is never replaced by a KITT-generated semantic summary.
@@ -707,7 +697,7 @@ class TurnContextMixin:
                 tools_for_contract,
                 planned_tools=plan.enabled_tools,
                 agent_envelope=llm_first_proxy,
-                capability_snapshot=capability_snapshot,
+                capability_snapshot="",
             )
             if plan.enabled_tools
             else ""
@@ -811,6 +801,7 @@ class TurnContextMixin:
             {
                 "instructions": "\n".join(
                     item for item in (
+                        capability_snapshot,
                         execution_instruction,
                         planning_instruction,
                         (
@@ -996,36 +987,32 @@ class TurnContextMixin:
         allocated["context_reconciliation"] = reconciliation
         allocated["context_cache_plan"] = cache_plan
 
-        # Reverse-proxy requests carry the typed envelope as data. Text-only
-        # providers receive a deterministic one-way lowering of the same IR.
-        has_project_context = bool(
-            context_map_str.strip()
-            or explicit_str.strip()
-            or agents_str.strip()
+        # Only the build contract is system-level. Session/turn context stays
+        # behind that byte-stable prefix as explicitly labelled user evidence.
+        sys_prompt = base_sys if llm_first_proxy else lower_context_envelope(
+            context_envelope, cache_regions=frozenset({CacheRegion.FROZEN_PREFIX}),
         )
-        sys_prompt = (
-            base_sys
-            if llm_first_proxy or (not plan.enabled_tools and not has_project_context)
-            else lower_context_envelope(context_envelope)
+        live_context = "" if llm_first_proxy else lower_context_envelope(
+            context_envelope, cache_regions=frozenset({
+                CacheRegion.SESSION_PREFIX, CacheRegion.LIVE_ZONE, CacheRegion.UNCACHED,
+            }),
         )
+        request_messages = []
+        if live_context:
+            request_messages.append({"role": "user", "content": live_context})
+        request_messages.append({"role": "user", "content": principal_task_prompt})
         allocated["total_input_tokens"] = (
-            TokenCounter.count_tokens(principal_task_prompt)
-            + (
-                # USER_INTENT is retained for provenance; the proxy lowers it
-                # from the user message, so it must not be charged twice.
-                sum(
-                    segment.token_cost for segment in context_envelope.segments
-                    if segment.kind != ContextKind.USER_INTENT
-                )
-                if llm_first_proxy
-                else TokenCounter.count_tokens(sys_prompt)
-            )
+            sum(TokenCounter.count_tokens(m["content"]) for m in request_messages)
+            + (sum(segment.token_cost for segment in context_envelope.segments
+                   if segment.kind != ContextKind.USER_INTENT)
+               if llm_first_proxy else TokenCounter.count_tokens(sys_prompt)
+               + TokenCounter.count_tokens(json.dumps(tool_definitions)))
         )
         allocated["context_envelope_tokens"] = envelope_token_cost(context_envelope)
 
         request = ExecutionRequest(
             system_prompt=sys_prompt,
-            messages=[{"role": "user", "content": principal_task_prompt}],
+            messages=request_messages,
             enabled_tools=tools_for_contract,
             tool_definitions=tool_definitions,
             max_output_tokens=0 if llm_first_proxy else exe_profile.max_output_tokens,

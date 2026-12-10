@@ -47,4 +47,3 @@ def redact_value(value: Any, key: str = "") -> Any:
     if isinstance(value, (list, tuple, set)):
         return [redact_value(item) for item in value]
     return value
-
