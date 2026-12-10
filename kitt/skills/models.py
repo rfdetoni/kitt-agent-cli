@@ -9,9 +9,7 @@ from typing import Any, List, Optional, Tuple
 class SkillDescriptor:
     """Metadata used by the lazy skill selector.
 
-    The descriptor intentionally keeps routing metadata separate from the skill
-    body. `selected_content` is populated only after a skill is selected for a
-    turn, so callers do not need to inject every active SKILL.md into context.
+    Skill bodies are recovered through the bounded skill.call reader.
     """
 
     name: str
@@ -28,8 +26,6 @@ class SkillDescriptor:
     depends_on: Tuple[str, ...] = ()
     keywords: Tuple[str, ...] = ()
     body_hint: str = ""
-    selected_content: str = ""
-    relevance_score: float = 0.0
 
 
 @dataclass

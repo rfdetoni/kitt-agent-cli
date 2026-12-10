@@ -247,7 +247,7 @@ class KittRuntime:
         registry.runtime_config = config
 
         skills = SkillManager(
-            canonical_root, persistence_enabled=persistence_enabled
+            canonical_root, persistence_enabled=persistence_enabled, requirements_config=vars(config)
         )
         skills.executable_enabled = config.executable_skills_enabled
 

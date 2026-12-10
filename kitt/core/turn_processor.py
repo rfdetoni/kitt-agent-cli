@@ -134,7 +134,8 @@ class TurnProcessor(
         self.memory = memory_service or MemoryManager(
             root_dir=root_dir, persistence_enabled=self.config.persistence_enabled)
         self.skill_manager = skill_manager or SkillManager(
-            root_dir=root_dir, persistence_enabled=self.config.persistence_enabled)
+            root_dir=root_dir, persistence_enabled=self.config.persistence_enabled,
+            requirements_config=vars(self.config))
         self.context_engine = context_engine or ContextEngine(
             persistence_enabled=self.config.persistence_enabled
         )
@@ -145,6 +146,7 @@ class TurnProcessor(
         self.context_resolver = ContextResolver(root_dir=root_dir)
         self.deterministic_extractor = DeterministicExtractor()
         self.skill_discovery = SkillDiscovery(
+            manager=self.skill_manager,
             max_roots=self.config.skill_discovery_max_roots,
             max_depth=self.config.skill_discovery_max_depth,
             max_files=self.config.skill_discovery_max_files,

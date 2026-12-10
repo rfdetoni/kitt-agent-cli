@@ -9,6 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
+from kitt.skills.requirements import requirements_met
 
 from kitt.cli.ui import prompt_dropdown
 from kitt.security.private_state import (
@@ -91,9 +92,10 @@ author: K.I.T.T. Core
 class SkillManager:
     """Skills manager separating repository content from user authorization."""
 
-    def __init__(self, root_dir: str = ".", persistence_enabled: bool = True):
+    def __init__(self, root_dir: str = ".", persistence_enabled: bool = True, *, requirements_config=None):
         self.root_dir = Path(root_dir).resolve()
         self.persistence_enabled = persistence_enabled
+        self.requirements_config = requirements_config or {}
         self.workspace_skills_dir = self.root_dir / ".kitt" / "skills"  # read-only/untrusted
         state = workspace_state_dir(self.root_dir, "skills")
         self.project_skills_dir = state / "installed"  # user-managed project scope
@@ -239,6 +241,8 @@ class SkillManager:
             return None
         try:
             content = self._regular_bounded_text(skill_md, _MAX_SKILL_MD)
+            if not requirements_met(content, self.requirements_config):
+                return None
             front = self._parse_yaml_frontmatter(content)
             name = self._validate_name(front.get("name", skill_dir.name))
             trusted = source != "workspace" or self.is_workspace_skill_trusted(skill_dir.name)
@@ -259,9 +263,9 @@ class SkillManager:
         result: List[SkillMetadata] = []
         seen: set[str] = set()
         for base, source in (
+            (self.workspace_skills_dir, "workspace"),
             (self.project_skills_dir, "managed"),
             (self.global_skills_dir, "global"),
-            (self.workspace_skills_dir, "workspace"),
         ):
             if base.is_symlink() or not base.exists():
                 continue
@@ -352,7 +356,6 @@ class SkillManager:
         if not skills:
             return ""
         summary = ["Installed Agent Skills:"]
-        mandatory = []
         for skill in skills:
             enabled = skill.name in active
             trust_label = "trusted" if skill.trusted else "UNTRUSTED"
@@ -360,13 +363,17 @@ class SkillManager:
                 f"- **{skill.name}** {'ACTIVE' if enabled else 'INACTIVE'} "
                 f"[{skill.source}/{trust_label}] (v{skill.version}): {skill.description}"
             )
-            if enabled and skill.trusted:
-                mandatory.append(
-                    f"--- Mandatory Skill: {skill.name} ---\n{skill.skill_md_content}"
-                )
-        if mandatory:
-            summary.extend(["", *mandatory])
         return sanitize_prompt_text("\n".join(summary))
+
+    def read_skill(self, name: str, *, offset: int = 0, limit: int = 4000) -> str:
+        name = self._validate_name(name)
+        if type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= 4000:
+            raise ValueError("Skill read requires offset >= 0 and limit in 1..4000")
+        active = set(self.get_active_skills())
+        skill = next((skill for skill in self.list_skills() if skill.name == name), None)
+        if skill is None or name not in active or not skill.trusted:
+            raise PermissionError("Skill is unavailable, inactive or untrusted")
+        return sanitize_prompt_text(skill.skill_md_content)[offset:offset + limit]
 
     def run_interactive_checkbox_config(self):
         skills = self.list_skills()

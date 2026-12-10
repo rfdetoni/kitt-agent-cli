@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Tuple
 
 from kitt.skills.models import SkillDescriptor
+from kitt.skills.requirements import requirements_met
 from kitt.skills.skill_manager import DEFAULT_SKILLS, SkillManager, SkillMetadata
 
 
@@ -125,7 +126,9 @@ class SkillDiscovery:
         max_files: int = 256,
         max_file_bytes: int = 256 * 1024,
         max_total_bytes: int = 4 * 1024 * 1024,
+        manager: SkillManager | None = None,
     ) -> None:
+        self.manager = manager
         self.max_roots = max(1, min(int(max_roots), 64))
         self.max_depth = max(1, min(int(max_depth), 16))
         self.max_files = max(1, min(int(max_files), 4096))
@@ -236,7 +239,7 @@ class SkillDiscovery:
         bounded_roots = self._bounded_roots(roots)
         workspace = _workspace_root(bounded_roots)
         if workspace is not None:
-            manager = self._manager_for(workspace)
+            manager = self.manager or self._manager_for(workspace)
             active = set(manager.get_active_skills())
             result: list[SkillDescriptor] = []
             for skill in self._bounded_descriptors(manager.list_skills()):
@@ -268,6 +271,8 @@ class SkillDiscovery:
                     break
                 total_loaded += len(raw)
                 text = raw.decode("utf-8", errors="ignore")
+                if not requirements_met(text):
+                    continue
                 meta = _frontmatter(text)
                 name = meta.get("name", md.parent.name)
                 if name in found:

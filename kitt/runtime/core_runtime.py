@@ -2784,6 +2784,17 @@ class SafeRuntime:
         skill_name = args.get("name") or args.get("skill_name")
         if not skill_name:
             return SafeRuntimeResult(False, "skill.call", error="Skill name required")
+        if args.get("mode") == "read":
+            if not self.skills or not hasattr(self.skills, "read_skill"):
+                return SafeRuntimeResult(False, "skill.call", error="Skill reader unavailable")
+            try:
+                text = self.skills.read_skill(skill_name, offset=args.get("offset", 0), limit=args.get("limit", 4000))
+            except (ValueError, PermissionError, OSError) as exc:
+                return SafeRuntimeResult(False, "skill.call", error=str(exc))
+            return SafeRuntimeResult(True, "skill.call", data={"name": skill_name, "text": text,
+                "offset": args.get("offset", 0), "next_offset": args.get("offset", 0) + len(text)})
+        if args.get("mode", "execute") != "execute":
+            return SafeRuntimeResult(False, "skill.call", error="Skill mode must be read or execute")
         if not self.skills or not hasattr(self.skills, "execute_skill"):
             return SafeRuntimeResult(False, "skill.call", error=f"Executable skill '{skill_name}' not available")
         result = self.skills.execute_skill(

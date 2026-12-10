@@ -558,9 +558,9 @@ class TurnContextMixin:
             max_skills=self.config.max_skills_per_prompt,
         )
         skills_str = "\n\n".join(
-            self.skill_loader.load(s, max_chars=self.config.max_skill_body_chars)
+            f"{s.name}: {s.description[:200]} (read with skill.call name={s.name}, mode=read)"
             for s in selected_skills
-        ) if selected_skills else "No specific skills loaded."
+        ) if selected_skills else ""
 
         return context_map_str, explicit_str, agents_str, skills_str, context_blocks, explicit_items, build_stats, needs_project_context
 
