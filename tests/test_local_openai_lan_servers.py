@@ -572,7 +572,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
                 self.calls += 1
                 return ToolResult(success=False, output="missing", error="Command exited with code 1")
 
-            def _rebudget_execution_messages(self, *_a):
+            def _rebudget_execution_messages(self, *_a, **_kw):
                 return None
 
             def _compact_consumed_tool_results(self, *_a, **_kw):

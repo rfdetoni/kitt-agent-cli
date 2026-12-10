@@ -393,43 +393,29 @@ class TurnProcessor(
         return prompt_budget._truncate_to_tokens(output, remaining)
 
     def _rebudget_execution_messages(
-        self, messages: List[Dict[str, str]], system_prompt: str, profile
+        self, messages: List[Dict[str, str]], system_prompt: str, profile,
+        *, tool_definitions=(), max_input_tokens: int | None = None,
+        conversation_id: str | None = None, turn_id: str | None = None,
     ) -> None:
-        """Keep each follow-up request inside provider input budget."""
+        """Project whole historical messages; never truncate a protocol frame."""
         if _reverse_proxy_identity(profile) is not None:
             return
-        available = PromptBudget(
-            profile.context_window, profile.max_output_tokens
-        ).max_input_tokens
-        used = self._token_ledger_instance().total_input_tokens(system_prompt, messages)
-        if used <= available:
-            return
-        excess = used - available
-        for index in range(1, len(messages)):
-            if excess <= 0:
-                break
-            message = messages[index]
-            current = message.get("content", "")
-            # The browser proxy uses user history to identify conversation resets.
-            # Keep that identity stable across follow-up tool requests.
-            if _reverse_proxy_identity(profile) is not None and message.get("role") == "user":
-                continue
-            # Preserve structural tool envelopes: truncating bridge tags or tool result
-            # envelopes corrupts JSON/tool protocol and causes reverse-proxy session resets.
-            if message.get("role") == "assistant" and ("<kitt-tool>" in current or "</kitt-tool>" in current):
-                continue
-            if message.get("role") == "user" and "result from the host" in current[:512].lower():
-                continue
-            current_tokens = TokenCounter.count_tokens(current)
-            if current_tokens <= 64:
-                continue
-            target = max(64, current_tokens - excess)
-            trimmed = PromptBudget(profile.context_window, profile.max_output_tokens)._truncate_to_tokens(current, target)
-            message["content"] = trimmed
-            excess -= max(0, current_tokens - TokenCounter.count_tokens(trimmed))
-        # Synchronize once after in-place mutations so subsequent tool-loop passes
-        # reuse estimates for every unchanged message.
-        self._token_ledger_instance().total_input_tokens(system_prompt, messages)
+        from kitt.domain.context_projection import project_messages
+        available = PromptBudget(profile.context_window, profile.max_output_tokens).max_input_tokens
+        if max_input_tokens is not None:
+            available = min(available, max_input_tokens)
+        ledger = self._token_ledger_instance()
+        counter = ledger.count_text
+        projection = project_messages(messages,
+            fixed_tokens=ledger.system_tokens(system_prompt) + counter(json.dumps(list(tool_definitions))),
+            max_input_tokens=available, count=counter, message_costs=ledger.message_costs(messages))
+        if projection.removed_messages and conversation_id and self.event_ledger is not None:
+            self.event_ledger.append_event(conversation_id, "ContextProjected", {
+                "before_tokens": projection.before_tokens, "after_tokens": projection.after_tokens,
+                "removed_messages": projection.removed_messages,
+                "recovery": "model-input ledger; original requests remain immutable",
+            }, turn_id=turn_id, source="context-projection")
+        messages[:] = projection.messages
 
     def _token_ledger_instance(self) -> TokenLedger:
         ledger = getattr(self, "_token_ledger", None)

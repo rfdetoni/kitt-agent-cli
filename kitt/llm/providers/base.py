@@ -19,6 +19,7 @@ from kitt.llm.domain import (
     ProviderRateLimitError,
     ProviderTimeoutError,
     ProviderProtocolError,
+    ProviderContextOverflowError,
     ProviderModelNotFoundError,
 )
 from kitt.llm.http_security import read_error_body
@@ -118,6 +119,11 @@ def handle_http_error(e: urllib.error.HTTPError, url: str, body: Optional[str] =
         body = read_error_body(e)
     msg = f"HTTP {e.code}: {e.reason}" + (f" - {body}" if body else "")
 
+    if e.code in (400, 413, 422) and any(marker in str(body or "").lower() for marker in (
+        "context_length_exceeded", "maximum context length", "context window exceeded",
+        "exceeds the available context", "input length exceeds", "prompt is too long",
+    )):
+        raise ProviderContextOverflowError(f"Provider context overflow ({msg})")
     if e.code in (401, 403):
         raise ProviderAuthError(f"Authentication failed for provider endpoint ({msg})")
     if e.code == 404:

@@ -120,6 +120,10 @@ class ProviderRecoverableError(ProviderProtocolError):
         self.recovery_action = recovery_action
 
 
+class ProviderContextOverflowError(ProviderProtocolError):
+    """The provider rejected input that exceeds its context window."""
+
+
 class ProviderOutputLimitError(ProviderProtocolError):
     """Raised when a provider explicitly reports max-output truncation."""
 

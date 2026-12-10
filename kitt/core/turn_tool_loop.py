@@ -36,7 +36,7 @@ from kitt.edit_format.strategy import (
 from kitt.llm.attachments import AttachmentError
 from kitt.llm.client import LLMClient
 from kitt.llm.http_security import TransportCancelled
-from kitt.llm.domain import ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
+from kitt.llm.domain import ProviderContextOverflowError, ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
 from kitt.security.context import ExecutionSecurityContext
 from kitt.tools.protocol import extract_tool_reasoning_summary, parse_tool_call
 from kitt.tools.models import ToolResult
@@ -158,6 +158,7 @@ class TurnToolLoopMixin:
         discovery_streak = 0
         discovery_total = 0
         output_limit_recoveries = 0
+        context_overflow_retried = False
         edit_repairs_pending: set[str] = set()
 
         thinking_started_at = time.time()
@@ -177,6 +178,8 @@ class TurnToolLoopMixin:
                     execution_messages,
                     request.system_prompt,
                     exe_profile,
+                    tool_definitions=request.tool_definitions,
+                    conversation_id=cmd.conversation_id, turn_id=cmd.turn_id,
                 )
                 plans = getattr(self, "task_plans", None)
                 context_envelope = (
@@ -267,6 +270,24 @@ class TurnToolLoopMixin:
                         if isinstance(event, ThinkingCompleted):
                             thinking_completed = True
                         yield event, None, None
+            except ProviderContextOverflowError as exc:
+                if context_overflow_retried or _reverse_proxy_identity(exe_profile) is not None:
+                    yield TurnFailed(error=str(exc)), None, None
+                    return
+                context_overflow_retried = True
+                self._compact_consumed_tool_results(execution_messages, exe_profile,
+                    conversation_id=cmd.conversation_id, turn_id=cmd.turn_id)
+                previous = self._token_ledger_instance().total_input_tokens(request.system_prompt, execution_messages)
+                try:
+                    self._rebudget_execution_messages(execution_messages, request.system_prompt,
+                        exe_profile, tool_definitions=request.tool_definitions,
+                        max_input_tokens=int(previous * 0.75),
+                        conversation_id=cmd.conversation_id, turn_id=cmd.turn_id)
+                except ValueError as projection_error:
+                    yield TurnFailed(error=str(projection_error)), None, None
+                    return
+                full_response = ""
+                continue
             except ProviderOutputLimitError as exc:
                 output_limit_recoveries += 1
                 trace_event(

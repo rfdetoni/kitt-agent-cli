@@ -49,7 +49,10 @@ class TokenLedger:
         return self._system_tokens
 
     def message_tokens(self, messages: Sequence[dict[str, Any]]) -> int:
-        total = 0
+        return sum(self.message_costs(messages))
+
+    def message_costs(self, messages: Sequence[dict[str, Any]]) -> list[int]:
+        costs: list[int] = []
         next_entries: dict[int, _MessageEntry] = {}
         for message in messages:
             role = str(message.get("role", ""))
@@ -67,9 +70,9 @@ class TokenLedger:
                 )
                 self.recomputed_entries += 1
             next_entries[key] = entry
-            total += entry.tokens
+            costs.append(entry.tokens)
         self._messages = next_entries
-        return total
+        return costs
 
     def total_input_tokens(
         self,
