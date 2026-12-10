@@ -9,6 +9,19 @@ from kitt.evidence.replay import SessionReplayService
 from tests.test_event_ledger_replay import _ledger
 
 
+def test_all_models_use_only_the_canonical_surface():
+    from kitt.domain.entities import ContextPlan
+    from kitt.tools.surface_selector import ToolSurfaceSelector
+
+    selector = ToolSurfaceSelector()
+    plan = ContextPlan(enabled_tools=["read_file", "write_file", "run_command"])
+    exposed = selector.select_tools(plan)
+    assert type(exposed) is list
+    assert exposed == ["kitt_runtime"]
+    assert "write_file" not in exposed
+    assert selector.select_tools(ContextPlan(enabled_tools=[])) == []
+
+
 def test_replay_captures_redacted_request_bytes_schema_and_segment_order(tmp_path):
     db, ledger, conversation = _ledger(tmp_path)
     try:

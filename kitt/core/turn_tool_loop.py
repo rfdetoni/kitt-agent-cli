@@ -39,6 +39,7 @@ from kitt.llm.client import LLMClient
 from kitt.llm.http_security import TransportCancelled
 from kitt.llm.domain import ProviderContextOverflowError, ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
 from kitt.security.context import ExecutionSecurityContext
+from kitt.security.capabilities import CAP_REPO_WRITE
 from kitt.tools.protocol import extract_tool_reasoning_summary, parse_tool_call
 from kitt.tools.models import ToolResult
 from kitt.tools.safe_python import parse_python_compute_call
@@ -444,15 +445,15 @@ class TurnToolLoopMixin:
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
                     if not candidate_files:
                         candidate_files = re.findall(r'\b([a-zA-Z0-9_\-./\\]+\.(?:html|htm|py|js|ts|jsx|tsx|css|json|md|txt|sh|bash|toml|yaml|yml|rs|go|sql))\b', cmd.prompt)
-                    if candidate_files and ("write_file" in request.enabled_tools or "apply_patch" in request.enabled_tools):
+                    if candidate_files and ("kitt_runtime" in request.enabled_tools and CAP_REPO_WRITE in security_context.capabilities):
                         cb_match = re.search(r'```(?:[a-zA-Z0-9_-]+)?\s*\n([\s\S]*?)```', full_response)
                         if cb_match:
                             content = cb_match.group(1)
                             target_path = candidate_files[0]
                             if "<<<<<<< SEARCH" in content and "=======" in content and ">>>>>>> REPLACE" in content:
-                                general_call = ("apply_patch", {"patch": f"{target_path}\n{content}"})
+                                general_call = ("kitt_runtime", {"operation": "patch.apply", "arguments": {"patch": f"{target_path}\n{content}"}})
                             else:
-                                general_call = ("write_file", {"path": target_path, "content": content})
+                                general_call = ("kitt_runtime", {"operation": "repo.write_file", "arguments": {"path": target_path, "content": content}})
 
                 if general_call is None:
                     if effective_agent_route == "agent-loop" and full_response.strip() in ("", "{}"):
@@ -462,11 +463,11 @@ class TurnToolLoopMixin:
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
                     if not candidate_files:
                         candidate_files = re.findall(r'\b([a-zA-Z0-9_\-./\\]+\.(?:html|htm|py|js|ts|jsx|tsx|css|json|md|txt|sh|bash|toml|yaml|yml|rs|go|sql))\b', cmd.prompt)
-                    if effective_agent_route != "agent-loop" and tool_calls == 0 and malformed_calls == 0 and candidate_files and cmd.mode == "code" and ("write_file" in request.enabled_tools or "apply_patch" in request.enabled_tools):
+                    if effective_agent_route != "agent-loop" and tool_calls == 0 and malformed_calls == 0 and candidate_files and cmd.mode == "code" and ("kitt_runtime" in request.enabled_tools and CAP_REPO_WRITE in security_context.capabilities):
                         malformed_calls += 1
                         execution_messages.extend([
                             {"role": "assistant", "content": full_response},
-                            {"role": "user", "content": f"You did not call any tools to modify {candidate_files[0]}. You MUST emit a <kitt-tool> write_file or apply_patch tool call now so K.I.T.T. can apply the changes to the file."},
+                            {"role": "user", "content": f"You did not call any tools to modify {candidate_files[0]}. Call kitt_runtime with operation repo.write_file or patch.apply and the complete arguments so the host can apply the change."},
                         ])
                     limit_msg = detect_chat_limit_message(full_response)
                     if limit_msg:

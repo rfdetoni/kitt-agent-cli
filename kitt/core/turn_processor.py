@@ -159,7 +159,7 @@ class TurnProcessor(
         self.log_reducer = LogReducer()
         self.registry = registry or ToolRegistry(root_dir=root_dir)
         self.diff_applier = self.registry.applier
-        self.surface_selector = ToolSurfaceSelector(config=self.config)
+        self.surface_selector = ToolSurfaceSelector()
         self.session_state = SessionState()
         self.pending_actions: Dict[str, PendingAction] = {}
         self.cancelled_turns: set[str] = set()
@@ -1088,10 +1088,7 @@ class TurnProcessor(
             for authority in browser_authorities:
                 if authority not in planned_authorities:
                     planned_authorities.append(authority)
-            exposed_tools = self.surface_selector.select_tools(
-                plan,
-                model_capabilities=getattr(exe_client, "capabilities", None),
-            )
+            exposed_tools = self.surface_selector.select_tools(plan)
             if browser_authorities:
                 exposed_tools = ["kitt_runtime"]
             if contract_planning:
