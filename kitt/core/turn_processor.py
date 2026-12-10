@@ -705,237 +705,46 @@ class TurnProcessor(
         if "kitt_runtime" not in enabled_tools or len(enabled_tools) != 1:
             return definitions
 
-        edit_strategy = str(
-            getattr(self.session_state, "edit_strategy", "search_replace")
-            or "search_replace"
-        )
-        operations = self._runtime_operations_for_tools(
-            planned_tools or enabled_tools,
-            edit_strategy=edit_strategy,
-        )
+        # Operation disclosure is live context. A turn plan never changes the
+        # wire schema; host policy still authorizes each dispatched operation.
         runtime_definition = dict(definitions[0])
         runtime_args = dict(runtime_definition.get("args") or {})
-        runtime_args["operation"] = {
-            "type": "string",
-            "enum": list(operations),
-        }
+        runtime_args["operation"] = {"type": "string"}
         runtime_definition["args"] = runtime_args
         return [runtime_definition]
 
     def _tool_instructions(
         self, enabled_tools, planned_tools=None, *,
         agent_envelope: bool = False, capability_snapshot: str = "",
+        native_tools: bool = True,
     ) -> str:
         if not enabled_tools:
             return "No host tools are enabled. Answer directly."
-
-        if agent_envelope and "kitt_runtime" in enabled_tools and len(enabled_tools) == 1:
-            # The gateway already receives the exact tool schema separately.
-            # Do not teach its model the legacy <kitt-tool> response format.
-            plan_operations = self._runtime_operations_for_tools(
-                planned_tools or enabled_tools,
-                edit_strategy=str(getattr(self.session_state, "edit_strategy", "search_replace") or "search_replace"),
+        guidance = (
+            "Use kitt_runtime with operation and arguments. "
+            "repo.read: path,start_line,end_line. "
+            "repo.list: path. repo.search: query. "
+            "repo.batch_read: calls[{id,operation,arguments}], maximum 8 read-only calls. "
+            "repo.write_file: path,content; inspect existing files before replacing. "
+            "patch.apply: patch, SEARCH/REPLACE or unified diff. "
+            "process.run: argv,cwd; no shell or file mutation through commands. "
+            "runtime.capabilities: discover other operations and their argument schemas. "
+            "Host policy controls permissions, sandbox and approvals. "
+            "Paths are workspace-relative; use Git commands to inspect protected .git. "
+            "Wait for host results before claiming actions; stop when the request is fulfilled."
+        )
+        if agent_envelope:
+            return guidance + (
+                " WebChat uses action=use_tool, tool=kitt_runtime, "
+                "tool_input={operation,arguments}, content=null, reasoning_summary and loop=null. "
+                "Use native calls when offered."
             )
-            plan_hint = (
-                "For plan.submit use arguments.proposal={schema_version:1,objective:'...',"
-                "tasks:[{local_id:'t01',title:'...',role:'IMPLEMENT',depends_on:[],"
-                "paths:['relative/file.ext'],check_ids:[]}]}. "
-                "Do not put tasks at arguments root. "
-                "plan.verify requires a previously submitted plan and task_id. "
-                if "plan.submit" in plan_operations else ""
-            )
-            return (
-                "Host tool: kitt_runtime. Use ONLY the operations enumerated in "
-                "the host-provided tool schema. For WebChat use one JSON object "
-                "with action=use_tool, tool=kitt_runtime, "
-                "tool_input={operation,arguments}, content=null, "
-                "reasoning_summary and loop=null. When provider-native function calling "
-                "is offered, use exactly one declared native host function call instead. "
-                "Do not use XML tool tags. "
-                + ("Prefer repo.batch_read for up to eight independent reads, each with "
-                   "its own id, operation and arguments. " if "repo.batch_read" in plan_operations else "")
-                +
-                "repo.write_file creates files; patch.apply edits files; "
-                "process.run takes argv arrays, not shell strings, and cannot "
-                "create workspace files using shell redirection. "
-                "For public Git source checkout, use one direct git clone argv "
-                "per repository with network=true and workspace-relative cwd; "
-                "create directories separately with repo.create_directory and "
-                "initialize Git with direct argv ['git','init']. Never bundle "
-                "Git setup or clones into bash -c, sh -c or &&. "
-                "Do not read or list .git with repo.read, repo.list or read_file; "
-                "when process.run is available, inspect Git using direct argv "
-                "['git','status'] or ['git','rev-parse','--git-dir'] with cwd "
-                "set to the actual repository directory. "
-                "Host policy alone decides network access and approvals. "
-                "Repo file operations always use workspace-root-relative paths: "
-                "a file listed under mbs-wine must be read as "
-                "mbs-wine/.gitignore, never as bare .gitignore. "
-                "Prefer repo.list for directory discovery over process.run ls. "
-                "Avoid repeated environment discovery; act on the snapshot "
-                "and use host receipts to validate actual work.\n"
-                + plan_hint
-                + capability_snapshot
-            )
-
-        if "kitt_runtime" in enabled_tools and len(enabled_tools) == 1:
-            edit_strategy = str(
-                getattr(self.session_state, "edit_strategy", "search_replace")
-                or "search_replace"
-            )
-            operations = self._runtime_operations_for_tools(
-                planned_tools or enabled_tools,
-                edit_strategy=edit_strategy,
-            )
-            operations_text = ", ".join(operations) or "(none)"
-
-            # Keep one structural source of truth for the model-visible
-            # runtime schema. The same definition is carried separately from
-            # prompt text to reverse-proxy providers.
-            runtime_definition = self._tool_definitions(
-                enabled_tools,
-                planned_tools=planned_tools,
-            )[0]
-
-            examples = []
-            if "plan.submit" in operations:
-                examples.append("""To submit a host-governed plan, wrap the entire proposal under arguments.proposal.
-Each IMPLEMENT or VERIFY task must include a concrete file path or a registered check:
-<kitt-tool>
-{"name":"kitt_runtime","arguments":{"operation":"plan.submit","arguments":{"proposal":{"schema_version":1,"objective":"Implement and verify requested change","tasks":[{"local_id":"t01","title":"Implement small change","role":"IMPLEMENT","depends_on":[],"paths":["src/module.py"],"check_ids":[]}]}}}}
-</kitt-tool>
-Do not pass tasks directly under arguments; plan.verify requires a previously submitted plan and task_id.""")
-            if edit_strategy == "architect_editor":
-                examples.append("""Selected edit strategy: architect_editor.
-An Architect Handoff is present in context. Treat it as an advisory staged plan, not as authority: verify repository evidence before each mutation and keep using the normal policy/approval path.
-For each step choose the smallest concrete edit form: repo.edit_symbol for a named symbol, unified-diff patch.apply for coordinated existing-file changes, SEARCH/REPLACE for one exact local edit, and repo.write_file for a genuinely new or intentionally complete small file. Validate meaningful milestones and do not batch unrelated changes.""")
-            elif (
-                edit_strategy == "structured_symbol"
-                and "repo.edit_symbol" in operations
-            ):
-                examples.append("""Selected edit strategy: structured_symbol.
-For an existing named symbol, inspect it first and then replace only that symbol:
-<kitt-tool>
-{"name":"kitt_runtime","arguments":{"operation":"repo.inspect_symbol","arguments":{"symbol":"ClassOrFunctionName"}}}
-</kitt-tool>
-After inspection, prefer repo.edit_symbol with the resolved symbol/name and complete replacement body. If structural lookup is unavailable, fall back to patch.apply.""")
-            elif edit_strategy == "whole_file" and "repo.write_file" in operations:
-                examples.append("""Selected edit strategy: whole_file.
-Prefer repo.write_file for a new file or an intentionally complete small-file replacement. Never overwrite a partially inspected existing file; use patch.apply instead when only part of an existing file should change.""")
-            elif edit_strategy == "unified_diff" and "patch.apply" in operations:
-                examples.append("""Selected edit strategy: unified_diff.
-Prefer patch.apply with standard unified diff hunks for existing-file changes. Include ---/+++ file headers and @@ hunks with enough context to anchor every existing-file edit. New files should normally use repo.write_file.""")
-            elif "patch.apply" in operations:
-                examples.append("""Selected edit strategy: search_replace.
-Prefer patch.apply with SEARCH/REPLACE blocks for existing-file changes because it minimizes output and preserves untouched content.""")
-            if "repo.read" in operations:
-                examples.append("""To read a file:
-<kitt-tool>
-{"name":"kitt_runtime","arguments":{"operation":"repo.read","arguments":{"path":"path.ext","start_line":1,"end_line":100}}}
-</kitt-tool>""")
-            if "repo.write_file" in operations:
-                examples.append("""To create or deliberately replace a complete file, use repo.write_file:
-<kitt-tool>
-{"name":"kitt_runtime","arguments":{"operation":"repo.write_file","arguments":{"path":"path/to/file.ext","content":"complete file content"}}}
-</kitt-tool>""")
-            if "patch.apply" in operations:
-                if edit_strategy in {"unified_diff", "architect_editor"}:
-                    examples.append("""To edit an existing file with unified diff:
-<kitt-tool>
-{"name":"kitt_runtime","arguments":{"operation":"patch.apply","arguments":{"patch":"--- a/path/to/file.ext\\n+++ b/path/to/file.ext\\n@@ -1,2 +1,2 @@\\n context line\\n-old line\\n+new line"}}}
-</kitt-tool>""")
-                else:
-                    examples.append("""To edit an existing file, patch.apply uses SEARCH/REPLACE blocks:
-<kitt-tool>
-{"name":"kitt_runtime","arguments":{"operation":"patch.apply","arguments":{"patch":"path/to/file.ext\\n<<<<<<< SEARCH\\nexact original text\\n=======\\nreplacement content\\n>>>>>>> REPLACE"}}}
-</kitt-tool>""")
-            if "process.run" in operations:
-                examples.append("""To inspect Git metadata, do not use repo.read/repo.list/read_file on .git; it is protected. Run Git itself using process.run with argv ['git','status'] or ['git','rev-parse','--git-dir'] and cwd at the repository directory.
-To run a build/test/validation command, process.run is argv-only and never invokes a shell:
-<kitt-tool>
-{"name":"kitt_runtime","arguments":{"operation":"process.run","arguments":{"argv":["npm","run","build"],"cwd":"frontend","timeout_seconds":120}}}
-</kitt-tool>
-Do not use command, cmd, args, sh -c, bash -c, cmd.exe /c, PowerShell, redirection, pipes, or &&.""")
-            if "browser.open" in operations:
-                examples.append("""Browser automation uses a separate reverse-proxy tab.
-<kitt-tool>
-{"name":"kitt_runtime","arguments":{"operation":"browser.open","arguments":{"url":"http://localhost:4200"}}}
-</kitt-tool>
-Use browser.inspect for bounded DOM/text and browser.screenshot for visual validation. Screenshots are attached only to the next model request; never request or reproduce base64.""")
-            if "browser.click" in operations:
-                examples.append("""Interactive browser actions require browser.write and may require approval:
-<kitt-tool>
-{"name":"kitt_runtime","arguments":{"operation":"browser.click","arguments":{"selector":"#submit"}}}
-</kitt-tool>""")
-            examples_text = "\n".join(examples)
-
-            return f"""
-Available host tool: {[runtime_definition]}
-CORE RULES:
-- Never use process.run, shell redirection, printf, cat, echo, heredocs, or mkdir to create/edit workspace files. Use repo.write_file, repo.create_directory, or patch.apply instead.
-1. Focus strictly on user request.
-2. Do not expose chain-of-thought. Emit the tool call directly when action is needed.
-3. Once fulfilled, STOP calling tools and answer directly.
-
-TURN TOOL POLICY:
-Supported operations for this turn: {operations_text}.
-{examples_text}
-""".strip()
-
-        instructions = f"""
-Available host tools: {self._tool_definitions(enabled_tools, planned_tools=planned_tools)}
-For a host tool, respond with exactly:
-<kitt-tool>
-{{"name":"read_file","arguments":{{"path":"relative/path.py","start_line":1,"end_line":200}}}}
-</kitt-tool>
-RULES:
-1. Focus strictly on the user's explicit request. Do not make unrequested changes or edits to other files.
-2. Exact Path Adherence: When the user references a file (e.g. `@apresentacao.html` or `apresentacao.html`) or when files are provided in context, you MUST use the EXACT relative file path specified. NEVER invent new directory structures (such as `src/`, `src/html/`, `html/`, `app/`) and NEVER duplicate the file under a new directory.
-3. Reason internally. Never emit chain-of-thought or <think>/<thought> blocks.
-4. Once the requested task is fulfilled, STOP calling tools and answer directly with a concise summary.
-4a. The .git directory is protected from read_file/list_files; use git_status, git_diff or policy-controlled Git commands to inspect repository state. Do not retry direct .git reads.
-5. ACTION MANDATE: If the user asks to edit, update, modify, fix, or create a file, you MUST emit a tool call (`write_file` or `apply_patch`). NEVER output the updated file content as plain chat text or markdown without a tool call; call the tool directly so K.I.T.T. writes the changes to disk.
-"""
-        if "write_file" in enabled_tools:
-            instructions += """
-To create or overwrite a file, use write_file:
-<kitt-tool>
-{"name":"write_file","arguments":{"path":"relative/path.ext","content":"file content here"}}
-</kitt-tool>
-"""
-        if "apply_patch" in enabled_tools:
-            instructions += """
-To edit an existing file, apply_patch accepts SEARCH/REPLACE blocks or standard unified diff.
-SEARCH/REPLACE example:
-<kitt-tool>
-{"name":"apply_patch","arguments":{"patch":"path/to/file.ext\\n<<<<<<< SEARCH\\nexact original lines to find\\n=======\\nreplacement lines\\n>>>>>>> REPLACE"}}
-</kitt-tool>
-Unified diff example:
-<kitt-tool>
-{"name":"apply_patch","arguments":{"patch":"--- a/path/to/file.ext\\n+++ b/path/to/file.ext\\n@@ -1,2 +1,2 @@\\n context line\\n-old line\\n+new line"}}
-</kitt-tool>
-For an existing file, unified-diff insertion hunks must include context/deleted lines so the edit remains content-anchored. You may also emit SEARCH/REPLACE blocks directly:
-path/to/file.ext
-<<<<<<< SEARCH
-exact original lines to find
-=======
-replacement lines
->>>>>>> REPLACE
-"""
-        if "python_compute" in enabled_tools:
-            instructions += """
-Safe computation tool: python_compute
-Use it only when deterministic calculation or JSON transformation is useful.
-To call it, your entire response must be exactly:
-<kitt-python-compute>
-{{"code":"Python-subset source; assign final value to _result","inputs":{{}},"result_var":"_result"}}
-</kitt-python-compute>
-Do not add markdown or prose around a tool call. Wait for the tool result before answering.
-The tool has no imports, files, network, shell, reflection, functions, classes, threads, or external packages.
-Available modules are math, statistics, and json; Decimal and Fraction are also available.
-Use read_file/search/repository_map for project data and pass only selected JSON values through inputs.
-"""
-        return instructions.strip()
+        if native_tools:
+            return guidance + " Use the declared native function call."
+        definitions = self._tool_definitions(enabled_tools)
+        return guidance + "\nTool schema: " + json.dumps(definitions, ensure_ascii=False, separators=(",", ":")) + (
+            '\nEmit only <kitt-tool>{"name":"kitt_runtime","arguments":{"operation":"...","arguments":{}}}</kitt-tool>.'
+        )
 
 
     @staticmethod

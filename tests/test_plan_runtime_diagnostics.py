@@ -51,7 +51,7 @@ class PlanRuntimeContractRegressionTests(unittest.TestCase):
                 SimpleNamespace(), None, None,
             )
 
-    def test_prompt_uses_host_owned_proposal_schema(self):
+    def test_prompt_defers_plan_schema_discovery(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             registry = ToolRegistry(root_dir=tmp)
             processor = TurnProcessor(
@@ -65,11 +65,9 @@ class PlanRuntimeContractRegressionTests(unittest.TestCase):
                             ["kitt_runtime"], planned_tools=["kitt_runtime"],
                             agent_envelope=agent_envelope,
                         )
-                        self.assertIn("plan.submit", prompt)
-                        self.assertIn("proposal", prompt)
-                        self.assertIn("schema_version", prompt)
-                        self.assertIn("check_ids", prompt)
-                        self.assertIn("Do not", prompt)
+                        self.assertIn("runtime.capabilities", prompt)
+                        self.assertNotIn("schema_version", prompt)
+                        self.assertNotIn("<kitt-tool>", prompt)
             finally:
                 processor.close()
                 registry.close()

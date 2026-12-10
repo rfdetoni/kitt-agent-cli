@@ -46,7 +46,7 @@ class ReadBatchTests(unittest.TestCase):
             with patch.object(registry.process_runner.sandbox, 'is_strong_available', return_value=False):
                 tools = registry.get_tool_definitions()
                 tool = next(x for x in tools if x['name'] == 'kitt_runtime')
-                self.assertIn('sandbox UNAVAILABLE', tool['description'])
+                self.assertIn('runtime.capabilities', tool['description'])
                 runtime = SafeRuntime(Path(self.tmp.name), 'ws', 'conv', tool_registry=registry)
                 details = runtime.execute('runtime.capabilities', {})
                 self.assertTrue(details.success)

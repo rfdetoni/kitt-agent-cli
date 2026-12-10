@@ -70,52 +70,11 @@ class ToolRegistry(_core.ToolRegistry):
                 # Retain only the mutation guidance
                 # that prevents common misrouting (artifact storage vs workspace
                 # writes, or unified diff vs SEARCH/REPLACE patches).
-                sandbox = getattr(getattr(self, "process_runner", None), "sandbox", None)
-                strong_available = bool(
-                    sandbox is not None and sandbox.is_strong_available("workspace-write")
-                )
-                sandbox_note = (
-                    " Host process sandbox UNAVAILABLE (requires functional bubblewrap>=0.12); "
-                    "do not retry process.run unchanged or bypass host isolation; "
-                    "workspace file tools remain independently available. "
-                    + (
-                        sandbox.bubblewrap_diagnostic()
-                        if sandbox is not None and hasattr(sandbox, "bubblewrap_diagnostic")
-                        else ""
-                    )
-                    if not strong_available else ""
-                )
                 tool["description"] = (
-                    "Safe runtime. process.run {argv:[...],cwd?,timeout_seconds?,network?:bool=false}; "
-                    "argv-only/no shell; for autonomous public Git checkout use "
-                    "repo.create_directory then direct argv ['git','init'] and one "
-                    "argv ['git','clone',HTTPS_URL,DEST] per call (network:true,cwd:project); "
-                    "never use bash -c or chained Git commands; "
-                    "for independent read/search/list calls use "
-                    "repo.batch_read {calls:[{id,operation,arguments:{path}}]} (max 8); "
-                    "batch can partially fail; reuse successful entries and retry only failed IDs. "
-                    "batch never permits writes; for independent read-only multi-step searches "
-                    "use flow.execute {steps:[{id,operation,arguments}],parallel:true,max_tokens:1200}, "
-                    "or program.execute for bounded read-only repetition; never use these for writes. "
-                    "Prefer repo.context_map/inspect_symbol/read_symbol/references when native "
-                    "code indexing is available; use handles.resolve for existing context handles, "
-                    "memory.query for stored project findings before rereading unchanged files. "
-                    "handles.resolve requires arguments:{handle:\"ctx:file:path:1-50\"}; "
-                    "do not repeat unchanged repo.read results; use supplied context handles. "
-                    "plan.inspect/plan.next inspect orchestrator task IDs such as T01; "
-                    "goal.inspect requires a persisted goal_id, never T01. "
-                    "For focused tests use test.run {paths:[...],dry_run?:bool}; "
-                    "for Git stage/commit use git.action {action:status|diff|stage|commit,paths?,message?,dry_run?}; "
-                    "or direct process.run argv:['git',...]; do NOT use python3 -c/subprocess/shell wrappers "
-                    "around Git mutations because .git is read-only to other executables in strong sandbox. "
-                    "Do not retry wrapped Git on EROFS; report BLOCKED_ENV if direct, policy-checked Git fails. "
-                    "Both still require host process permissions and sandbox. "
-                    "Discover registered MCP tools with mcp.discover {query?,server_id?,limit?} "
-                    "before mcp.call (never bypass host authority). "
-                    "file edits use repo.write_file or patch.apply; "
-                    "patch.apply accepts SEARCH/REPLACE, unified diff, or *** Begin Patch (Update File only); "
-                    "sandbox.python {code,inputs?,result_var?} runs AST-only compute, "
-                    "no imports/files/network/shell." + sandbox_note
+                    "Workspace runtime. Start with repo.read, repo.list, repo.search, "
+                    "repo.batch_read, patch.apply, repo.write_file, process.run. "
+                    "Discover other operations and schemas using runtime.capabilities. "
+                    "Arguments follow the discovered operation schema. Host policy authorizes every call."
                 )
                 tool["args"] = {
                     "operation": "runtime operation",

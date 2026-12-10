@@ -53,7 +53,7 @@ def test_reverse_proxy_tool_envelope_has_no_legacy_xml(tmp_path):
         agent_envelope=True, capability_snapshot="snapshot=test",
     )
     assert "action=use_tool" in instr
-    assert "snapshot=test" in instr
+    assert "snapshot=test" not in instr  # Capability deltas belong in live context.
     assert "<kitt-tool>" not in instr
 
 

@@ -31,7 +31,6 @@ def test_replay_captures_redacted_request_bytes_schema_and_segment_order(tmp_pat
         db.close()
 
 
-@pytest.mark.xfail(strict=True, reason="P1.3: schema currently depends on per-turn planned tools")
 def test_native_schema_prefix_stable_across_turn_plans(tmp_path):
     from kitt.core.runtime_config import RuntimeConfig
     from kitt.core.turn_processor import TurnProcessor
@@ -44,3 +43,36 @@ def test_native_schema_prefix_stable_across_turn_plans(tmp_path):
     finally:
         processor.close()
         processor.registry.close()
+
+
+def test_native_guidance_has_one_schema_and_text_fallback_reuses_it(tmp_path):
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.core.turn_processor import TurnProcessor
+    processor = TurnProcessor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False))
+    try:
+        native = processor._tool_instructions(["kitt_runtime"])
+        assert "<kitt-tool>" not in native and "\"args\"" not in native
+        assert len(native.encode()) < 2048
+        fallback = processor._tool_instructions(["kitt_runtime"], native_tools=False)
+        assert json.dumps(processor._tool_definitions(["kitt_runtime"]), ensure_ascii=False,
+                          separators=(",", ":")) in fallback
+    finally:
+        processor.close()
+        processor.registry.close()
+
+
+def test_disclosure_is_bounded_and_does_not_grant_capabilities(tmp_path):
+    from kitt.runtime.safe_runtime import SafeRuntime
+    from kitt.tools.registry import ToolRegistry
+    registry = ToolRegistry(root_dir=str(tmp_path))
+    try:
+        runtime = SafeRuntime(tmp_path, "ws", "conv", tool_registry=registry)
+        result = runtime.execute("runtime.capabilities", {"operations": ["repo.write_file"]})
+        assert result.success
+        assert "repo.read" in result.data["operations"]
+        assert result.data["disclosed"][0]["authorized"] is False
+        assert "path" in result.data["disclosed"][0]["arguments"]
+        assert not runtime.execute("runtime.capabilities", {"operations": ["repo.read"] * 9}).success
+        assert not runtime.execute("runtime.capabilities", {"operations": ["invalid"]}).success
+    finally:
+        registry.close()

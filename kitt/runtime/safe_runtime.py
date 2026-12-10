@@ -288,8 +288,18 @@ class SafeRuntime(_core.SafeRuntime):
         automatic_budget_reserved: bool = False,
     ):
         if op == "runtime.capabilities":
-            if args:
-                return SafeRuntimeResult(False, op, error="runtime.capabilities requires no arguments")
+            requested = args.get("operations", [])
+            if (set(args) - {"operations"} or not isinstance(requested, list)
+                or len(requested) > 8 or any(not isinstance(name, str) or name not in OPERATION_SPECS for name in requested)):
+                return SafeRuntimeResult(False, op, error="runtime.capabilities accepts operations: up to 8 registered names")
+            disclosed = []
+            for name in requested:
+                spec = OPERATION_SPECS[name]
+                tool = spec.policy_tool_action
+                definitions = self.registry.get_tool_definitions([tool]) if self.registry is not None and tool else []
+                disclosed.append({"operation": name, "required_capability": spec.required_capability,
+                    "arguments": definitions[0]["args"] if definitions else {},
+                    "authorized": spec.required_capability is None or spec.required_capability in capabilities})
             sandbox = getattr(getattr(self.registry, "process_runner", None), "sandbox", None)
             strong_sandbox = bool(
                 sandbox is not None and sandbox.is_strong_available("workspace-write")
@@ -307,6 +317,8 @@ class SafeRuntime(_core.SafeRuntime):
                 },
                 "format": AGENT_WIRE_FORMAT,
                 "host_tool": "kitt_runtime",
+                "operations": sorted(OPERATION_SPECS),
+                "disclosed": disclosed,
                 "features": ["repo.batch_read", "repo.ref.create", "repo.ref.read",
                              "repo.ref.write", "plan.patch", "plan.inspect", "sandbox.python",
                              "sandbox.run", "test.run", "git.action", "mcp.discover", "mcp.describe",
