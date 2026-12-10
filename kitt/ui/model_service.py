@@ -95,16 +95,53 @@ async def _set_model_role(ui, role: str, model: str, provider: str | None = None
             protocol = fallback.protocol
         else:
             protocol = "openai-chat-completions"
+    from kitt.llm.providers.openai_chat import resolve_openai_profile_defaults
+
+    is_local_provider = False
+    if hasattr(ui, "_is_local_or_no_auth_provider"):
+        try:
+            is_local_provider = bool(ui._is_local_or_no_auth_provider(provider, target_url))
+        except Exception:
+            is_local_provider = False
+
+    api_key_val = fallback.api_key if same_provider else ""
+    openai_defaults = resolve_openai_profile_defaults(
+        protocol=protocol,
+        base_url=target_url,
+        model_id=model,
+        role=role,
+        current_context_window=fallback.context_window,
+        current_max_output_tokens=fallback.max_output_tokens,
+        current_timeout_seconds=getattr(fallback, "request_timeout_seconds", 300),
+        api_key=api_key_val or None,
+        is_local=is_local_provider,
+    )
+    default_max_output = (
+        max(fallback.max_output_tokens, 2048)
+        if role == "principal"
+        else max(fallback.max_output_tokens, 1024)
+    )
+    default_supports_json = (
+        provider in {"openai", "anthropic", "gemini", "deepseek", "groq", "together", "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy"}
+        or "ollama" in provider_lower
+        or is_kitt_proxy
+    )
     router.config.profiles[profile_name] = replace(
         fallback, model=model, backend=provider,
         base_url=target_url,
         protocol=protocol,
-        api_key=fallback.api_key if same_provider else "",
+        api_key=api_key_val,
         credential_ref=(
             fallback.credential_ref if same_provider else None
         ),
-        max_output_tokens=max(fallback.max_output_tokens, 2048) if role == "principal" else max(fallback.max_output_tokens, 1024),
-        supports_json=provider in {"openai", "anthropic", "gemini", "deepseek", "groq", "together", "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy"} or "ollama" in provider_lower or is_kitt_proxy,
+        context_window=openai_defaults.get("context_window", fallback.context_window),
+        max_output_tokens=openai_defaults.get("max_output_tokens", default_max_output),
+        supports_tools=openai_defaults.get("supports_tools", fallback.supports_tools),
+        supports_json=openai_defaults.get("supports_json", default_supports_json),
+        request_timeout_seconds=openai_defaults.get(
+            "request_timeout_seconds",
+            getattr(fallback, "request_timeout_seconds", 300),
+        ),
         enforce_local_limits=(
             getattr(fallback, "enforce_local_limits", True)
             if same_provider

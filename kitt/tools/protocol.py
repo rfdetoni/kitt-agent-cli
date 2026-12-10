@@ -92,6 +92,16 @@ def _strip_think_blocks(text: str) -> str:
     return cleaned.strip()
 
 
+def _strip_leading_think_blocks(text: str) -> str:
+    """Strip only leading <think>/<thought> blocks so outer boundaries stay intact."""
+    return re.sub(
+        r"^(?:\s*<(?:think|thought)>.*?</(?:think|thought)>\s*)+",
+        "",
+        text.strip(),
+        flags=re.DOTALL | re.IGNORECASE,
+    ).strip()
+
+
 def _strip_markdown_fences(s: str) -> str:
     """Strips outer markdown code fences from a string."""
     cleaned = s.strip()
@@ -160,7 +170,7 @@ def parse_tool_call(text: str, *, explicit_only: bool = False) -> Optional[Tuple
     if not text:
         return None
 
-    canonical = _strip_markdown_fences(text.strip())
+    canonical = _strip_markdown_fences(_strip_leading_think_blocks(text))
     if canonical.startswith("{"):
         # Decode before legacy heuristics: malformed or competing JSON must
         # never turn into a different executable tool call.

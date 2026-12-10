@@ -328,8 +328,14 @@ class TurnContextMixin:
                     stage="classifier",
                 )
 
+        principal_type = str(getattr(cmd.security_context, "principal_type", "") or "").upper()
+        deterministic_contract_step = (
+            self.context_client is None
+            and principal_type in {"CONTRACT_PLANNER", "CONTRACT_VALIDATOR", "GOAL"}
+        )
         filter_res = semantic_filter.filter_and_plan(
             cmd.prompt,
+            deterministic_only=deterministic_contract_step,
             session_key=self._provider_session_key(
                 ctx_profile,
                 cmd.conversation_id,

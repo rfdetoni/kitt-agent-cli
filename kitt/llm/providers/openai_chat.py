@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from kitt.llm.domain import (
     ModelDescriptor,
@@ -34,6 +35,136 @@ _COMPAT_OPTIONAL_400_HINTS = (
     "unknown parameter",
     "unsupported",
 )
+_DISCOVERED_MODELS_LOCK = threading.Lock()
+_DISCOVERED_MODELS_CACHE: Dict[Tuple[str, str], ModelDescriptor] = {}
+
+
+def _positive_int(value: object) -> Optional[int]:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def extract_openai_model_capabilities(item: dict) -> Tuple[int, int, bool, bool]:
+    """Extract context_window, max_output_tokens, supports_tools, supports_reasoning from /v1/models item."""
+    meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+    limit = item.get("limit") if isinstance(item.get("limit"), dict) else {}
+
+    context_window = 8192
+    for candidate in (
+        meta.get("n_ctx"),
+        item.get("n_ctx"),
+        item.get("context_window"),
+        item.get("context_length"),
+        item.get("max_model_len"),
+        item.get("max_context_length"),
+        limit.get("context"),
+    ):
+        parsed = _positive_int(candidate)
+        if parsed is not None:
+            context_window = parsed
+            break
+
+    max_output_tokens = None
+    for candidate in (
+        meta.get("max_output_tokens"),
+        item.get("max_output_tokens"),
+        item.get("max_completion_tokens"),
+        limit.get("output"),
+    ):
+        parsed = _positive_int(candidate)
+        if parsed is not None:
+            max_output_tokens = parsed
+            break
+    if max_output_tokens is None:
+        max_output_tokens = (
+            min(16384, max(8192, context_window // 4))
+            if context_window >= 16384
+            else 4096
+        )
+
+    supports_tools = True
+    for candidate in (
+        item.get("supports_tools"),
+        item.get("tool_call"),
+        item.get("tools"),
+        meta.get("supports_tools"),
+        meta.get("tool_call"),
+        meta.get("tools"),
+    ):
+        if isinstance(candidate, bool):
+            supports_tools = candidate
+            break
+
+    supports_reasoning = bool(
+        meta.get("reasoning_effort")
+        or item.get("reasoning_effort")
+        or item.get("supports_reasoning")
+        or item.get("reasoning")
+    )
+    return context_window, max_output_tokens, supports_tools, supports_reasoning
+
+
+def resolve_openai_profile_defaults(
+    *,
+    protocol: Optional[str],
+    base_url: Optional[str],
+    model_id: str,
+    role: str,
+    current_context_window: int,
+    current_max_output_tokens: int,
+    current_timeout_seconds: int,
+    api_key: Optional[str] = None,
+    is_local: bool = False,
+) -> dict:
+    """Resolve context window, output budget, capabilities and timeout for OpenAI-compatible profiles."""
+    proto = (protocol or "").strip().lower()
+    if proto not in {"openai-chat-completions", "openai-compatible"}:
+        return {}
+
+    discovered: Optional[ModelDescriptor] = None
+    if base_url and model_id:
+        cache_key = (openai_models_url(base_url, DEFAULT_OPENAI_URL), model_id)
+        with _DISCOVERED_MODELS_LOCK:
+            discovered = _DISCOVERED_MODELS_CACHE.get(cache_key)
+        if discovered is None:
+            try:
+                res = OpenAIChatAdapter().list_models(
+                    base_url=base_url,
+                    api_key=api_key or None,
+                    timeout=0.5,
+                )
+                if res.status == ProviderDiscoveryStatus.SUCCESS:
+                    for item in res.models:
+                        if item.id == model_id:
+                            discovered = item
+                            break
+            except Exception:
+                discovered = None
+
+    context_window = current_context_window or 8192
+    if discovered and discovered.context_window and discovered.context_window > 0:
+        context_window = discovered.context_window
+
+    floor = 8192 if role in {"principal", "execute"} else 4096
+    max_output = max(int(current_max_output_tokens or 0), floor)
+    if discovered and discovered.max_output_tokens and discovered.max_output_tokens > 0:
+        max_output = max(max_output, discovered.max_output_tokens)
+    if context_window > 0:
+        max_output = min(max_output, max(1024, context_window // 2))
+
+    supports_tools = discovered.supports_tools if discovered is not None else True
+    timeout = int(current_timeout_seconds or 300)
+    if is_local:
+        timeout = max(timeout, 600)
+
+    return {
+        "context_window": context_window,
+        "max_output_tokens": max_output,
+        "supports_tools": supports_tools,
+        "supports_json": True,
+        "request_timeout_seconds": timeout,
+    }
 
 
 def normalize_openai_base_url(base_url: Optional[str], default: str = DEFAULT_OPENAI_URL) -> str:
@@ -103,6 +234,11 @@ class OpenAIChatAdapter:
         if not isinstance(message, dict):
             raise ProviderProtocolError("OpenAI response contained an invalid message")
 
+        emit_thinking = request.response_format != "json"
+        reasoning = message.get("reasoning_content")
+        if not isinstance(reasoning, str) or not reasoning:
+            reasoning = message.get("reasoning")
+
         tool_calls = message.get("tool_calls") or []
         if tool_calls:
             if not isinstance(tool_calls, list):
@@ -140,11 +276,15 @@ class OpenAIChatAdapter:
             if not isinstance(arguments, dict):
                 raise ProviderProtocolError("OpenAI returned non-object tool arguments")
             bridge = {"id": call_id, "name": name, "arguments": arguments}
+            if emit_thinking and isinstance(reasoning, str) and reasoning:
+                yield f"<think>{reasoning}</think>"
             yield "<kitt-tool>" + json.dumps(bridge, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e") + "</kitt-tool>"
             return
 
         content = message.get("content", "")
         if isinstance(content, str) and content:
+            if emit_thinking and isinstance(reasoning, str) and reasoning:
+                yield f"<think>{reasoning}</think>"
             yield content
 
     def stream(self, request: LLMRequest) -> Iterator[str]:
@@ -196,6 +336,8 @@ class OpenAIChatAdapter:
 
         stream_complete = False
         output_limited = False
+        in_thinking = False
+        emit_thinking = request.response_format != "json"
         call = {"id": "", "name": "", "arguments": ""}
         has_call = False
         call_index = None
@@ -274,13 +416,28 @@ class OpenAIChatAdapter:
                         output_limited = str(finish_reason).lower() in {"length", "max_tokens"}
                     delta = choice.get("delta", {})
                     if isinstance(delta, dict):
+                        reasoning = delta.get("reasoning_content")
+                        if not isinstance(reasoning, str) or not reasoning:
+                            reasoning = delta.get("reasoning")
+                        if emit_thinking and isinstance(reasoning, str) and reasoning:
+                            if not in_thinking:
+                                yield "<think>"
+                                in_thinking = True
+                            yield reasoning
                         content = delta.get("content", "")
                         if isinstance(content, str) and content:
+                            if in_thinking:
+                                yield "</think>"
+                                in_thinking = False
                             if tools:
                                 content_parts.append(content)
                             else:
                                 yield content
-                        for part in delta.get("tool_calls") or []:
+                        tool_deltas = delta.get("tool_calls") or []
+                        if tool_deltas and in_thinking:
+                            yield "</think>"
+                            in_thinking = False
+                        for part in tool_deltas:
                             if not isinstance(part, dict):
                                 raise ProviderProtocolError("OpenAI returned an invalid tool call")
                             index = part.get("index", 0)
@@ -312,6 +469,9 @@ class OpenAIChatAdapter:
                                     call[key] += value
                             if len(call["name"]) > 64 or len(call["arguments"].encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
                                 raise ProviderProtocolError("OpenAI tool call exceeds protocol limits")
+            if in_thinking:
+                yield "</think>"
+                in_thinking = False
             if output_limited:
                 raise ProviderOutputLimitError(
                     "OpenAI output stopped because the configured token limit was reached"
@@ -364,14 +524,20 @@ class OpenAIChatAdapter:
                     for item in raw_data:
                         if isinstance(item, dict) and (item.get("id") or item.get("name")):
                             mid = item.get("id") or item.get("name")
-                            models.append(
-                                ModelDescriptor(
-                                    provider_id="openai",
-                                    id=mid,
-                                    name=mid,
-                                    raw_metadata=item,
-                                )
+                            ctx, max_out, supports_tools, supports_reasoning = extract_openai_model_capabilities(item)
+                            descriptor = ModelDescriptor(
+                                provider_id="openai",
+                                id=mid,
+                                name=mid,
+                                context_window=ctx,
+                                max_output_tokens=max_out,
+                                supports_tools=supports_tools,
+                                supports_reasoning=supports_reasoning,
+                                raw_metadata=item,
                             )
+                            models.append(descriptor)
+                            with _DISCOVERED_MODELS_LOCK:
+                                _DISCOVERED_MODELS_CACHE[(url, mid)] = descriptor
                 if not models:
                     return ModelDiscoveryResult(status=ProviderDiscoveryStatus.NO_MODELS, models=[])
                 return ModelDiscoveryResult(status=ProviderDiscoveryStatus.SUCCESS, models=models)

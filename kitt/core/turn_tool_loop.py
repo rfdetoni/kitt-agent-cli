@@ -818,7 +818,10 @@ class TurnToolLoopMixin:
                 error=None if browser_trace_result is not None else tool_result.error,
                 metadata=browser_trace_result if browser_trace_result is not None else tool_result.metadata,
             )
-            if effective_agent_route == "agent-loop" and not tool_result.requires_approval:
+            if (
+                effective_agent_route in {"agent-loop", "code-generation", "code-edit", "validate-diff"}
+                and not tool_result.requires_approval
+            ):
                 fingerprint = _tool_stall_fingerprint(
                     tool_name, tool_args, success=bool(tool_result.success),
                     output=tool_result.output, error=tool_result.error,
@@ -837,7 +840,12 @@ class TurnToolLoopMixin:
                         ), None, None
                         return
                 cadence = max(1, (request.loop_action_budget + 1) // 2)
-                if plans is not None and tool_calls % cadence == 0 and plans.ledger is not None:
+                if (
+                    effective_agent_route == "agent-loop"
+                    and plans is not None
+                    and tool_calls % cadence == 0
+                    and plans.ledger is not None
+                ):
                     host = plans.host_state(cmd.conversation_id, cmd.turn_id)
                     plans.ledger.append_event(cmd.conversation_id, "AgentLoopCheckpoint", {
                         "tool_call_count": host["tool_call_count"], "completion_ready": host["completion_ready"],

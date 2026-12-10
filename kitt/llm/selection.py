@@ -167,16 +167,44 @@ class ModelSelectionService:
 
         # 5. Atomic Router Config update
         try:
+            from kitt.llm.providers.openai_chat import resolve_openai_profile_defaults
+
             self.registry.endpoint_policy.trust(pid, resolved_base_url)
             current_profile = previous_profile or ModelProfile(backend=pid, model=mid)
+            resolved_protocol = provider.protocol or current_profile.protocol
+            openai_defaults = resolve_openai_profile_defaults(
+                protocol=resolved_protocol,
+                base_url=resolved_base_url,
+                model_id=mid,
+                role=role,
+                current_context_window=current_profile.context_window,
+                current_max_output_tokens=current_profile.max_output_tokens,
+                current_timeout_seconds=getattr(current_profile, "request_timeout_seconds", 300),
+                is_local=is_local_endpoint,
+            )
+            default_max_output = (
+                max(current_profile.max_output_tokens, 2048)
+                if role == "principal"
+                else max(current_profile.max_output_tokens, 1024)
+            )
+            default_supports_json = pid in {
+                "openai", "anthropic", "gemini", "deepseek", "groq", "together",
+                "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy",
+            }
             updated_profile = ModelProfile(
                 backend=pid,
                 model=mid,
                 base_url=resolved_base_url,
-                protocol=provider.protocol or current_profile.protocol,
+                protocol=resolved_protocol,
                 credential_ref=f"auth:{pid}" if not is_local_endpoint else None,
-                max_output_tokens=max(current_profile.max_output_tokens, 2048) if role == "principal" else max(current_profile.max_output_tokens, 1024),
-                supports_json=pid in {"openai", "anthropic", "gemini", "deepseek", "groq", "together", "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy"},
+                context_window=openai_defaults.get("context_window", current_profile.context_window),
+                max_output_tokens=openai_defaults.get("max_output_tokens", default_max_output),
+                supports_tools=openai_defaults.get("supports_tools", current_profile.supports_tools),
+                supports_json=openai_defaults.get("supports_json", default_supports_json),
+                request_timeout_seconds=openai_defaults.get(
+                    "request_timeout_seconds",
+                    getattr(current_profile, "request_timeout_seconds", 300),
+                ),
             )
             self.router.config.profiles[profile_name] = updated_profile
             self.router.save_config(self.workspace_path)
