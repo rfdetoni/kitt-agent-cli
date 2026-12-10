@@ -1,21 +1,13 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import importlib.util
 from importlib.metadata import PackageNotFoundError, version as package_version
 import os
 import sys
-from dataclasses import replace
 from pathlib import Path
 
-from kitt.core.runtime import KittRuntime
-from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.logging import configure_logging, debug_event, get_logger
-from kitt.history.migrations import IncompatibleSchemaError
-from kitt.update_check import notify_if_update_available
-from kitt.ui.capabilities import create_backend
-from kitt.ui.fallback import HeadlessUI
 
 
 logger = get_logger(__name__)
@@ -868,6 +860,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 async def _run_contract_mode(runtime, args) -> int:
+    import asyncio
     from kitt.goals.contract_commands import (
         create_planned_contract,
         render_contract,
@@ -948,6 +941,12 @@ async def _run_contract_mode(runtime, args) -> int:
 
 
 async def async_main(args) -> int:
+    from dataclasses import replace
+    from kitt.core.runtime import KittRuntime
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.ui.capabilities import create_backend
+    from kitt.ui.fallback import HeadlessUI
+
     base_config = RuntimeConfig.from_env()
     persistent = not args.no_history
     resident_available = _module_available("kitt.daemon.client")
@@ -1020,6 +1019,9 @@ async def async_main(args) -> int:
 async def _run_acp_mode(args) -> int:
     """ACP is a local stdio protocol, never the terminal UI or the daemon frontend."""
     from kitt.acp.server import ACPServer
+    from dataclasses import replace
+    from kitt.core.runtime import KittRuntime
+    from kitt.core.runtime_config import RuntimeConfig
 
     config = replace(
         RuntimeConfig.from_env(),
@@ -1040,6 +1042,11 @@ async def _run_acp_mode(args) -> int:
 
 
 async def _run_rpc_mode(args) -> int:
+    import asyncio
+    from dataclasses import replace
+    from kitt.core.runtime import KittRuntime
+    from kitt.core.runtime_config import RuntimeConfig
+
     config = RuntimeConfig.from_env()
     if bool(getattr(args, "no_start_services", False)):
         config = replace(
@@ -1060,11 +1067,13 @@ async def _run_rpc_mode(args) -> int:
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    import asyncio
     _configure_debug_log(args)
     _log_runtime_identity()
     # Workspace recommendations must not trigger network update checks.
-    if args.subcommand not in {"setup", "acp"}:
-        notify_if_update_available(component="agent-cli")
+    if args.subcommand not in {"setup", "acp", "doctor"}:
+        from kitt.update_check import start_update_check
+        start_update_check(component="agent-cli")
 
     if args.subcommand == "memory":
         from kitt.memory.shared_client import KittMemoryClient, KittMemoryUnavailable
@@ -1565,6 +1574,7 @@ def main(argv=None) -> int:
             reset_state=bool(getattr(args, "reset_state", False)),
         )
 
+    from kitt.history.migrations import IncompatibleSchemaError
     try:
         return asyncio.run(async_main(args))
     except IncompatibleSchemaError as exc:

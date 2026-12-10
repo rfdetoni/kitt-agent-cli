@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import getpass
 import sys
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 
-from kitt.llm.auth import ProviderAuthService
-from kitt.llm.registry import ProviderRegistry
+if TYPE_CHECKING:
+    from kitt.llm.auth import ProviderAuthService
+    from kitt.llm.registry import ProviderRegistry
 
 
 def handle_models_command(
@@ -16,6 +17,8 @@ def handle_models_command(
     registry: Optional[ProviderRegistry] = None,
     root_dir: Optional[str] = None,
 ) -> int:
+    from kitt.llm.registry import ProviderRegistry
+
     reg = registry or ProviderRegistry()
     if refresh:
         print("[Catalog] Refreshing models catalog from Models.dev...")
@@ -107,6 +110,8 @@ def handle_auth_command(
     secret: Optional[str] = None,
     auth_service: Optional[ProviderAuthService] = None,
 ) -> int:
+    from kitt.llm.auth import ProviderAuthService
+
     auth = auth_service or ProviderAuthService()
     action = (action or "list").strip().lower()
 

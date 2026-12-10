@@ -5,6 +5,9 @@ import os
 import re
 import shlex
 import sys
+import tempfile
+import threading
+import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Mapping, TextIO
 from urllib.request import Request, urlopen
@@ -17,6 +20,9 @@ _MAX_RESPONSE_BYTES = 64 * 1024
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _MODULE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _LOCKED_REFS = frozenset({"lock", "locked"})
+_CACHE_TTL_SECONDS = 3600
+_update_thread: threading.Thread | None = None
+_update_lock = threading.Lock()
 
 
 def _load_json(path: Path) -> dict[str, Any] | None:
@@ -66,6 +72,53 @@ def _fetch_lock(timeout: float) -> dict[str, Any] | None:
         return None
     payload = json.loads(raw.decode("utf-8"))
     return payload if isinstance(payload, dict) else None
+
+
+def _cached_lock(state_path: Path, timeout: float) -> dict[str, Any] | None:
+    cache_path = state_path.with_name("update-check-cache.json")
+    try:
+        with cache_path.open("rb") as source:
+            raw = source.read(_MAX_RESPONSE_BYTES + 1)
+        if len(raw) <= _MAX_RESPONSE_BYTES:
+            cache = json.loads(raw)
+            if not isinstance(cache, dict):
+                cache = {}
+            age = time.time() - float((cache or {}).get("checked_at", 0))
+            if 0 <= age < _CACHE_TTL_SECONDS:
+                payload = cache.get("lock")
+                return payload if isinstance(payload, dict) else None
+    except (OSError, TypeError, ValueError):
+        pass
+    try:
+        payload = _fetch_lock(timeout)
+    except Exception:
+        payload = None
+    encoded = json.dumps({"checked_at": time.time(), "lock": payload})
+    temporary = None
+    try:
+        if len(encoded.encode("utf-8")) <= _MAX_RESPONSE_BYTES:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                    dir=state_path.parent, prefix=".update-check-", delete=False) as target:
+                temporary = Path(target.name)
+                target.write(encoded)
+            os.replace(temporary, cache_path)
+    except OSError:
+        pass
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return payload
+
+
+def start_update_check(*, component: str) -> None:
+    """Advisory update I/O never delays command dispatch."""
+    global _update_thread
+    with _update_lock:
+        if _update_thread is not None:
+            return
+        _update_thread = threading.Thread(target=notify_if_update_available,
+            kwargs={"component": component}, name="kitt-update-check", daemon=True)
+        _update_thread.start()
 
 
 def _source_ref(state: Mapping[str, Any]) -> str | None:
@@ -218,7 +271,7 @@ def notify_if_update_available(
         if not _tracks_tested_ecosystem(state):
             return False
 
-        lock_payload = _fetch_lock(timeout)
+        lock_payload = _cached_lock(selected_state_path, timeout)
         if lock_payload is None:
             return False
         outdated = find_outdated_components(state, lock_payload)

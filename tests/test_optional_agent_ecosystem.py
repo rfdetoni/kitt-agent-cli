@@ -159,7 +159,7 @@ class CLISurfaceTests(unittest.TestCase):
         from kitt.cli.main import main as cli_main
 
         with tempfile.TemporaryDirectory() as tmp:
-            with patch("kitt.cli.main.notify_if_update_available") as checker:
+            with patch("kitt.update_check.start_update_check") as checker:
                 with redirect_stdout(StringIO()) as captured:
                     self.assertEqual(
                         cli_main(["setup", "recommend", "--root", tmp, "--json"]), 0
@@ -175,7 +175,7 @@ class CLISurfaceTests(unittest.TestCase):
         auth = self.enterContext(patch("kitt.optional_providers.ProviderAuthService"))
         auth.return_value.state.return_value.is_valid = False
         with tempfile.TemporaryDirectory() as tmp:
-            with patch("kitt.cli.main.notify_if_update_available"):
+            with patch("kitt.update_check.start_update_check"):
                 with patch("kitt.optional_providers.ProviderEndpointTrustStore.trust"):
                     with redirect_stdout(StringIO()):
                         status = cli_main([

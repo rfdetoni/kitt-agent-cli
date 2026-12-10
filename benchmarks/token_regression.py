@@ -89,6 +89,7 @@ def run_benchmark():
         processor.registry.policy.autonomy = AutonomyPolicy.preset("autonomous")
         event_reads = []
         original_events = processor.event_ledger.events
+        original_latest_event = processor.event_ledger.latest_event
 
         def counted_events(*args, **kwargs):
             rows = original_events(*args, **kwargs)
@@ -96,6 +97,13 @@ def run_benchmark():
             return rows
 
         processor.event_ledger.events = counted_events
+
+        def counted_latest_event(*args, **kwargs):
+            row = original_latest_event(*args, **kwargs)
+            event_reads.append(int(row is not None))
+            return row
+
+        processor.event_ledger.latest_event = counted_latest_event
         try:
             events = list(processor.run_turn(TurnCommand(conversation["id"],
                 "Create file_0.py, file_1.py, file_2.py, file_3.py and file_4.py, "
