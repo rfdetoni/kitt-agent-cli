@@ -198,8 +198,15 @@ class LazyInstructionSelector:
         target_path: str = "",
         max_optional: int = 8,
     ) -> list[InstructionDescriptor]:
-        mandatory_items = list(mandatory)
-        optional = self.discover_optional()
+        target = target_path.replace("\\", "/")
+        def applies(item: InstructionDescriptor) -> bool:
+            return not item.globs or bool(target and any(
+                fnmatch.fnmatch(target, pattern)
+                or (pattern.startswith("**/") and fnmatch.fnmatch(target, pattern[3:]))
+                for pattern in item.globs
+            ))
+        mandatory_items = [item for item in mandatory if applies(item)]
+        optional = [item for item in self.discover_optional() if applies(item)]
         scored = [
             (self._score(item, query, target_path), item.priority, item.name, item)
             for item in optional
