@@ -1,6 +1,8 @@
 """Catalog service for AI providers and models with Models.dev and offline cache."""
 from __future__ import annotations
 
+from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
+
 import json
 import os
 import tempfile
@@ -271,7 +273,7 @@ class ProviderCatalogService:
     def _parse_model_descriptor(self, provider_id: str, model_id: str, mdata: Dict[str, Any]) -> ModelDescriptor:
         name = mdata.get("name") or model_id
         limit_data = mdata.get("limit", {}) if isinstance(mdata.get("limit"), dict) else {}
-        ctx = limit_data.get("context") or mdata.get("context_window") or mdata.get("contextWindow") or mdata.get("max_context_length") or 8192
+        ctx = limit_data.get("context") or mdata.get("context_window") or mdata.get("contextWindow") or mdata.get("max_context_length") or DEFAULT_CONTEXT_WINDOW
         max_out = limit_data.get("output") or mdata.get("max_output_tokens") or mdata.get("maxOutputTokens") or 4096
 
         supports_tools = bool(mdata.get("tool_call") or mdata.get("supports_tools") or mdata.get("supportsTools") or mdata.get("tools"))

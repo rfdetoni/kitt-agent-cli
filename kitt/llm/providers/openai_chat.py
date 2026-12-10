@@ -1,6 +1,8 @@
 """OpenAI Chat Completions protocol runtime adapter."""
 from __future__ import annotations
 
+from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
+
 import json
 import re
 import socket
@@ -50,7 +52,7 @@ def extract_openai_model_capabilities(item: dict) -> Tuple[int, int, bool, bool]
     meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
     limit = item.get("limit") if isinstance(item.get("limit"), dict) else {}
 
-    context_window = 8192
+    context_window = DEFAULT_CONTEXT_WINDOW
     for candidate in (
         meta.get("n_ctx"),
         item.get("n_ctx"),
@@ -142,7 +144,7 @@ def resolve_openai_profile_defaults(
             except Exception:
                 discovered = None
 
-    context_window = current_context_window or 8192
+    context_window = current_context_window or DEFAULT_CONTEXT_WINDOW
     if discovered and discovered.context_window and discovered.context_window > 0:
         context_window = discovered.context_window
 

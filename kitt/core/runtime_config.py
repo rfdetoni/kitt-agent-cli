@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
+
 import os
 from dataclasses import dataclass
 
@@ -51,12 +53,12 @@ class RuntimeConfig:
     max_search_results: int = 200
     max_search_bytes: int = 262144
     max_search_time_ms: int = 3000
-    max_tool_calls_per_turn: int = 64
-    max_model_calls_per_turn: int = 24
+    max_tool_calls_per_turn: int = 24
+    max_model_calls_per_turn: int = 8
     max_input_tokens_per_turn: int = 262144
     max_output_tokens_per_turn: int = 131072
     max_total_tokens_per_turn: int = 327680
-    max_cost_per_turn: float = 50.0
+    max_cost_per_turn: float = 2.0
     max_turn_duration_seconds: float = 1800.0
     max_subagents_per_turn: int = 4
     agent_loop_action_budget: int = 4
@@ -74,14 +76,14 @@ class RuntimeConfig:
     tool_receipt_min_tokens: int = 160
     tool_receipt_excerpt_chars: int = 320
 
-    max_skills_per_prompt: int = 3
-    max_skill_body_chars: int = 16000
+    max_skills_per_prompt: int = 1
+    max_skill_body_chars: int = 4000
     skill_discovery_max_roots: int = 8
     skill_discovery_max_depth: int = 5
     skill_discovery_max_files: int = 256
     skill_discovery_max_file_bytes: int = 256 * 1024
     skill_discovery_max_total_bytes: int = 4 * 1024 * 1024
-    max_harness_chars: int = 12000
+    max_harness_chars: int = 2000
     max_index_file_bytes: int = 512 * 1024
     max_index_files: int = 20000
     max_index_bytes: int = 256 * 1024 * 1024
@@ -95,7 +97,7 @@ class RuntimeConfig:
     dream_max_entries: int = 200
 
     semantic_mode: str = "off"  # off | auto | local (semantic step only)
-    context_window_default: int = 8192
+    context_window_default: int = DEFAULT_CONTEXT_WINDOW
     reserved_output_tokens: int = 1200
     max_tool_output_chars: int = 4000
     context_retrieval_token_ratio: float = 0.25

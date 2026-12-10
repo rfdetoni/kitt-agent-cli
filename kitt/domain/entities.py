@@ -5,6 +5,9 @@ from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Literal
 
 
+DEFAULT_CONTEXT_WINDOW = 32768
+
+
 @dataclass(frozen=True)
 class WorkspaceIdentity:
     """Persisted workspace ID and canonical root, independent of storage."""
@@ -220,7 +223,7 @@ class ModelProfile:
     api_key: str = field(default="", repr=False)
     credential_ref: Optional[str] = field(default=None, repr=False)
     protocol: Optional[str] = None
-    context_window: int = 8192
+    context_window: int = DEFAULT_CONTEXT_WINDOW
     max_output_tokens: int = 1200
     temperature: float = 0.0
     supports_tools: bool = False

@@ -1,6 +1,8 @@
 """Base protocol and common request structure for provider runtime adapters."""
 from __future__ import annotations
 
+from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
+
 import urllib.error
 import json
 import math
@@ -36,7 +38,7 @@ class LLMRequest:
     request_metadata: Optional[Dict[str, Any]] = None
     usage_callback: Optional[Callable[[Dict[str, Any]], None]] = None
     temperature: float = 0.0
-    context_window: int = 8192
+    context_window: int = DEFAULT_CONTEXT_WINDOW
     max_output_tokens: int = 4096
     keep_alive: Optional[str] = None
     api_key: Optional[str] = None

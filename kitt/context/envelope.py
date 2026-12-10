@@ -170,7 +170,7 @@ class ContextEnvelopeBuilder:
     def build(self) -> ContextEnvelope:
         segments = sorted(
             self._segments,
-            key=lambda item: (_CACHE_ORDER[item.cache_region], -item.priority, item.id),
+            key=lambda item: (-item.priority, item.id),
         )
         if self.max_tokens is not None:
             remaining = max(0, int(self.max_tokens))
@@ -221,6 +221,7 @@ class ContextEnvelopeBuilder:
                     )
                     remaining -= _token_cost(body)
             segments = fitted
+        segments.sort(key=lambda item: (_CACHE_ORDER[item.cache_region], -item.priority, item.id))
         return ContextEnvelope(epoch=self.epoch, segments=tuple(segments))
 
 

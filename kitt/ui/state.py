@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
+
 import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -111,7 +113,7 @@ class UIState:
     toasts: list[Toast] = field(default_factory=list)
     input_draft: str = ""
     tokens_used: int = 0
-    context_window: int = 8192
+    context_window: int = DEFAULT_CONTEXT_WINDOW
     gross_saved_tokens: int = 0
     net_saved_tokens: int = 0
     context_stats: ContextRunStats = field(default_factory=ContextRunStats)

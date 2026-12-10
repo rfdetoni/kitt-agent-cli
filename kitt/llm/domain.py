@@ -1,6 +1,8 @@
 """Domain entities, enums, descriptors and exception hierarchy for LLM providers."""
 from __future__ import annotations
 
+from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
+
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
@@ -43,7 +45,7 @@ class ModelDescriptor:
     provider_id: str
     id: str
     name: str
-    context_window: Optional[int] = 8192
+    context_window: Optional[int] = DEFAULT_CONTEXT_WINDOW
     max_output_tokens: Optional[int] = 4096
     supports_tools: bool = False
     supports_reasoning: bool = False

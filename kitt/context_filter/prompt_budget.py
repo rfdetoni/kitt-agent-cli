@@ -1,3 +1,5 @@
+
+from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -29,7 +31,7 @@ class TokenCounter:
 @dataclass
 class TelemetryData:
     timestamp: float = field(default_factory=time.time)
-    window_size: int = 8192
+    window_size: int = DEFAULT_CONTEXT_WINDOW
     section_tokens: Dict[str, int] = field(default_factory=dict)
     truncated_items: List[str] = field(default_factory=list)
     output_reserved: int = 1200
@@ -53,7 +55,7 @@ class PromptBudget:
     MIN_INPUT_TOKENS = 128
     MIN_OUTPUT_TOKENS = 64
 
-    def __init__(self, window_size: int = 8192, reserved_output: int = 1200, *, enforce_limits: bool = True):
+    def __init__(self, window_size: int = DEFAULT_CONTEXT_WINDOW, reserved_output: int = 1200, *, enforce_limits: bool = True):
         self.enforce_limits = enforce_limits
         if not enforce_limits:
             # Zero denotes provider-managed capacity, not an empty window.
@@ -84,41 +86,34 @@ class PromptBudget:
         if not lines:
             return ""
 
-        # V2 is JSONL, so removing complete evidence records cannot corrupt the
-        # serialization. V1 remains supported during rolling upgrades.
-        if any(line == "### Evidence JSONL" for line in lines):
-            evidence_idx = lines.index("### Evidence JSONL")
-            prefix = lines[: evidence_idx + 1]
-            suffix_idx = next(
-                (i for i in range(evidence_idx + 1, len(lines)) if lines[i] == "### Missing"),
-                len(lines),
-            )
-            evidence = lines[evidence_idx + 1 : suffix_idx]
-            suffix = lines[suffix_idx:]
-            for keep in range(len(evidence), -1, -1):
-                candidate_lines = prefix + evidence[:keep]
-                if keep < len(evidence):
-                    candidate_lines.append('{"truncated_evidence":true}')
-                candidate_lines.extend(suffix)
-                candidate = "\n".join(candidate_lines)
-                if TokenCounter.count_tokens(candidate) <= target_tokens:
-                    return candidate
+        # Evidence is JSONL. Keep complete records and locate the largest prefix
+        # by binary search; rebuilding every shorter prefix was quadratic.
+        if "### Evidence JSONL" not in lines:
             return ""
+        evidence_idx = lines.index("### Evidence JSONL")
+        prefix = lines[:evidence_idx + 1]
+        suffix_idx = next((i for i in range(evidence_idx + 1, len(lines))
+                           if lines[i] == "### Missing"), len(lines))
+        evidence = lines[evidence_idx + 1:suffix_idx]
+        suffix = lines[suffix_idx:]
 
-        # Legacy Context v1 fence representation.
-        if "\n[" in text:
-            parts = text.split("\n\n[")
-            if len(parts) > 1:
-                for keep_count in range(len(parts) - 1, 0, -1):
-                    rebuilt = "\n\n[".join(parts[:keep_count])
-                    missing_idx = text.rfind("\n### Missing")
-                    if missing_idx != -1 and "\n### Missing" not in rebuilt:
-                        rebuilt_with_missing = rebuilt + text[missing_idx:]
-                        if TokenCounter.count_tokens(rebuilt_with_missing) <= target_tokens:
-                            return rebuilt_with_missing
-                    if TokenCounter.count_tokens(rebuilt) <= target_tokens:
-                        return rebuilt
-        return None
+        def candidate(keep: int) -> str:
+            return "\n".join(prefix + evidence[:keep] +
+                (['{"truncated_evidence":true}'] if keep < len(evidence) else []) + suffix)
+
+        full = candidate(len(evidence))
+        if TokenCounter.count_tokens(full) <= target_tokens:
+            return full
+        low, high = 0, max(0, len(evidence) - 1)
+        if TokenCounter.count_tokens(candidate(0)) > target_tokens:
+            return ""
+        while low < high:
+            middle = (low + high + 1) // 2
+            if TokenCounter.count_tokens(candidate(middle)) <= target_tokens:
+                low = middle
+            else:
+                high = middle - 1
+        return candidate(low)
 
     def _truncate_to_tokens(self, text: str, target_tokens: int) -> str:
         if target_tokens <= 0:

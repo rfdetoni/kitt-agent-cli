@@ -653,7 +653,7 @@ class TurnContextMixin:
                 try:
                     memory_context = self.memory.get_memory_context(
                         memory_query,
-                        max_tokens=600,
+                        max_tokens=300,
                         turn_id=cmd.turn_id,
                     )
                 except TypeError:
@@ -661,7 +661,7 @@ class TurnContextMixin:
                     # that implement the historical two-argument contract.
                     memory_context = self.memory.get_memory_context(
                         memory_query,
-                        max_tokens=600,
+                        max_tokens=300,
                     )
                 if not str(memory_context or "").strip():
                     memory_status = "empty"
@@ -840,7 +840,7 @@ class TurnContextMixin:
             source="kitt-memoryd",
             trust=ContextTrust.TRUSTED,
             stability=ContextStability.SESSION,
-            priority=94,
+            priority=82,
             sensitivity="private",
             recovery=RecoveryMode.SOURCE_REF,
             cache_region=CacheRegion.SESSION_PREFIX,
@@ -859,7 +859,7 @@ class TurnContextMixin:
             source="harness",
             trust=ContextTrust.TRUSTED,
             stability=ContextStability.SESSION,
-            priority=86,
+            priority=80,
             recovery=RecoveryMode.SOURCE_REF,
             cache_region=CacheRegion.SESSION_PREFIX,
             lifecycle="session",
@@ -877,7 +877,7 @@ class TurnContextMixin:
             source="workspace-skills",
             trust=ContextTrust.UNTRUSTED_WORKSPACE,
             stability=ContextStability.SESSION,
-            priority=82,
+            priority=78,
             recovery=RecoveryMode.SOURCE_REF,
             cache_region=CacheRegion.SESSION_PREFIX,
             lifecycle="session",
@@ -895,7 +895,7 @@ class TurnContextMixin:
             source="workspace-guidelines",
             trust=ContextTrust.UNTRUSTED_WORKSPACE,
             stability=ContextStability.SESSION,
-            priority=84,
+            priority=76,
             recovery=RecoveryMode.SOURCE_REF,
             cache_region=CacheRegion.SESSION_PREFIX,
             lifecycle="session",
@@ -931,7 +931,7 @@ class TurnContextMixin:
             source="repository",
             trust=ContextTrust.UNTRUSTED_WORKSPACE,
             stability=ContextStability.TURN,
-            priority=78,
+            priority=88,
             recovery=RecoveryMode.SOURCE_REF,
             cache_region=CacheRegion.LIVE_ZONE,
             lifecycle="turn",
@@ -950,7 +950,7 @@ class TurnContextMixin:
             source="repository",
             trust=ContextTrust.UNTRUSTED_WORKSPACE,
             stability=ContextStability.TURN,
-            priority=76,
+            priority=86,
             recovery=RecoveryMode.RECOMPUTE,
             cache_region=CacheRegion.LIVE_ZONE,
             lifecycle="turn",
@@ -970,7 +970,7 @@ class TurnContextMixin:
             source="conversation-ledger",
             trust=ContextTrust.EXTERNAL,
             stability=ContextStability.SESSION,
-            priority=72,
+            priority=84,
             sensitivity="private",
             recovery=RecoveryMode.SOURCE_REF,
             cache_region=CacheRegion.LIVE_ZONE,
