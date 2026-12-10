@@ -228,6 +228,7 @@ class ModelProfile:
     temperature: float = 0.0
     supports_tools: bool = False
     supports_json: bool = False
+    supports_prompt_cache: bool = False
     keep_alive: Optional[str] = None
     request_timeout_seconds: int = 300
     enforce_local_limits: bool = True

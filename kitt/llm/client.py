@@ -574,6 +574,16 @@ class LLMClient:
             base_url=base_url or self.profile.base_url,
             timeout_seconds=transport_timeout_seconds,
             extra_headers=extra_headers,
+            prompt_cache_key=(
+                hashlib.sha256(
+                    (str(session_key or (request_metadata or {}).get("conversation_id"))
+                     + "|" + self.profile.model).encode("utf-8")
+                ).hexdigest()
+                if getattr(self.profile, "supports_prompt_cache", False) is True
+                and profile_processing_is_local(self.profile)
+                and (session_key or (request_metadata or {}).get("conversation_id"))
+                else None
+            ),
         )
         trace_enabled = logger.isEnabledFor(TRACE_LEVEL)
         trace_summary = _StreamingTraceSummary() if trace_enabled else None

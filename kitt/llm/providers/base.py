@@ -45,6 +45,7 @@ class LLMRequest:
     base_url: Optional[str] = None
     timeout_seconds: int = 300
     extra_headers: Dict[str, str] = field(default_factory=dict)
+    prompt_cache_key: Optional[str] = None
 
 
 class ProviderAdapter(Protocol):

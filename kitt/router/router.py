@@ -32,7 +32,7 @@ _MAX_ROUTING = 128
 _PROFILE_FIELDS = {
     "backend", "model", "base_url", "api_key", "credential_ref", "protocol",
     "context_window", "max_output_tokens", "temperature", "supports_tools",
-    "supports_json", "keep_alive", "request_timeout_seconds",
+    "supports_json", "supports_prompt_cache", "keep_alive", "request_timeout_seconds",
     "enforce_local_limits",
 }
 
@@ -223,6 +223,7 @@ class TaskRouter:
                     "temperature": item.get("temperature"),
                     "supports_tools": item.get("supports_tools"),
                     "supports_json": item.get("supports_json"),
+                    "supports_prompt_cache": item.get("supports_prompt_cache") is True,
                     "keep_alive": item.get("keep_alive"),
                     "request_timeout_seconds": item.get("request_timeout_seconds"),
                     "enforce_local_limits": item.get("enforce_local_limits", True),
@@ -292,6 +293,7 @@ class TaskRouter:
                 "temperature": profile.temperature,
                 "supports_tools": profile.supports_tools,
                 "supports_json": profile.supports_json,
+                "supports_prompt_cache": profile.supports_prompt_cache is True,
                 "keep_alive": profile.keep_alive,
                 "request_timeout_seconds": profile.request_timeout_seconds,
                 "enforce_local_limits": getattr(profile, "enforce_local_limits", True),

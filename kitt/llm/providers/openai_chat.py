@@ -310,6 +310,8 @@ class OpenAIChatAdapter:
             "stream": True,
             "temperature": request.temperature,
         }
+        if request.prompt_cache_key:
+            payload["prompt_cache_key"] = request.prompt_cache_key[:64]
         if request.max_output_tokens and request.max_output_tokens > 0:
             payload["max_tokens"] = request.max_output_tokens
         if request.response_format == "json":
