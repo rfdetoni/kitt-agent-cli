@@ -800,6 +800,10 @@ SCHEMA_V5_STATEMENTS = [
     ON session_events(conversation_id, turn_id, sequence);
     """,
     """
+    CREATE INDEX IF NOT EXISTS idx_session_events_type_sequence
+    ON session_events(conversation_id, event_type, sequence DESC);
+    """,
+    """
     CREATE INDEX IF NOT EXISTS idx_task_episodes_conversation_state
     ON task_episodes(conversation_id, state, started_at DESC);
     """,
@@ -965,6 +969,12 @@ class MigrationRunner:
     def __init__(self):
         self.target_version = CURRENT_SCHEMA_VERSION
 
+    def _ensure_event_query_index(self, conn):
+        if self._table_exists(conn, "session_events"):
+            with conn:
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_session_events_type_sequence "
+                             "ON session_events(conversation_id,event_type,sequence DESC)")
+
     def get_current_version(self, conn: sqlite3.Connection) -> int:
         cur = conn.cursor()
         cur.execute(
@@ -1102,6 +1112,8 @@ class MigrationRunner:
     def migrate(self, conn: sqlite3.Connection) -> None:
         current_version = self.get_current_version(conn)
         if current_version == self.target_version:
+            # Additive query index: no persisted data or wire-schema change.
+            self._ensure_event_query_index(conn)
             return
         if current_version > self.target_version:
             raise IncompatibleSchemaError(
@@ -1225,3 +1237,4 @@ class MigrationRunner:
                 f"State schema version {current_version} did not reach target "
                 f"{self.target_version}."
             )
+        self._ensure_event_query_index(conn)

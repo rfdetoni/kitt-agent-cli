@@ -34,13 +34,10 @@ def _previous_snapshot(ledger, conversation_id: str) -> dict[str, Any] | None:
     if ledger is None or not conversation_id:
         return None
     try:
-        events = ledger.events(conversation_id, limit=10000)
+        event = ledger.latest_event(conversation_id, "ContextEnvelopeSnapshot")
     except Exception:
         return None
-    for event in reversed(events):
-        if event.event_type == "ContextEnvelopeSnapshot":
-            return dict(event.payload)
-    return None
+    return dict(event.payload) if event is not None else None
 
 
 def _cache_safe(profile: Any) -> bool:
