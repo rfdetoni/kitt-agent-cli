@@ -123,6 +123,12 @@ def _restrict(mode: str, root: Path, scratch: Path) -> None:
     )
     try:
         _add_path_rule(libc, ruleset_fd, scratch, access)
+        # Some standard tools (including Git's diff formatter) open /dev/null
+        # for writing. Landlock denies that write unless the device is granted
+        # explicitly; granting it does not expose workspace or host data.
+        null_device = Path("/dev/null")
+        if null_device.exists():
+            _add_path_rule(libc, ruleset_fd, null_device, ACCESS_FS_WRITE_FILE)
         if mode == "workspace-write":
             _add_path_rule(libc, ruleset_fd, root, access)
 
