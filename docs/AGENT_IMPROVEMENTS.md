@@ -321,12 +321,17 @@ The current Temurin Java 25 / Ghidra 12.2 image passed the actual governed
 and temporary configuration. The smoke runner now sets XDG_CONFIG_HOME under
 its private /tmp, matching existing production analyzer execution.
 
-The QEMU autonomous mission remains under investigation at handoff. Provisioning,
-image integrity, sealing and SSH health have succeeded, but the initial real
-mission returned BLOCKED. Network/image changes also caused an explicit failed
-checksum check on a later attempt; integrity verification was retained. A fresh
-run with the newly resolved official checksum and a smaller tool-capable model
-is in progress. Do not treat this branch as proof that QEMU autonomous E2E passes.
+The QEMU autonomous E2E is **not passing yet**. One run reached the real model
+but the mission returned BLOCKED; another remained active for over eight minutes
+and was stopped without a result. Subsequent attempts failed before provisioning:
+one remote connection closed, and one Python download hash differed from the
+manifest. A separate `curl` download of the current Debian image completed at
+327.8 MiB and matched the current official SHA-512 exactly. This isolates the
+remaining download discrepancy to the Python/direct-mirror path or its response,
+not to an incorrect current manifest. The verifier correctly rejected both
+unverified transfers. Follow-up: reproduce the direct Python download and get
+the autonomous mission to a terminal result, then verify persistence after guest
+restart. Do not treat this branch as proof that QEMU autonomous E2E passes.
 
 No full Wine image rebuild or Android/device validation was performed. The
 Graphify HTML/JSON/report are reviewable artifacts; extraction caches and
