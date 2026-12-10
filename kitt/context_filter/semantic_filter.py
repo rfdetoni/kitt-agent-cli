@@ -1,4 +1,4 @@
-import inspect
+from kitt.llm.call_contract import call_contract
 import os
 import time
 from typing import Any, Optional, Literal
@@ -203,29 +203,9 @@ class SemanticFilter:
             if usage_callback is not None:
                 kwargs["usage_callback"] = usage_callback
 
-            attempt_forwarded = attempt_callback is None
-            try:
-                signature = inspect.signature(self.llm_client.chat)
-                has_var_kwargs = any(
-                    parameter.kind == inspect.Parameter.VAR_KEYWORD
-                    for parameter in signature.parameters.values()
-                )
-                if has_var_kwargs:
-                    attempt_forwarded = True
-                else:
-                    attempt_forwarded = (
-                        attempt_callback is None
-                        or "attempt_callback" in signature.parameters
-                    )
-                    kwargs = {
-                        key: value
-                        for key, value in kwargs.items()
-                        if key in signature.parameters
-                    }
-            except (TypeError, ValueError):
-                # Unknown call signatures are treated as accepting the callback;
-                # if they reject it the existing fallback path remains fail-safe.
-                attempt_forwarded = True
+            contract = call_contract(self.llm_client.chat)
+            attempt_forwarded = attempt_callback is None or contract.accepts_keyword("attempt_callback")
+            kwargs = contract.filter_kwargs(kwargs)
 
             if attempt_callback is not None and not attempt_forwarded:
                 # Injected clients without retry hooks still represent exactly one

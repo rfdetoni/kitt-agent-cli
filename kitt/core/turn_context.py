@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from kitt.llm.call_contract import call_contract
+
 import hashlib
-import inspect
 import json
 import re
 import time
@@ -154,20 +155,7 @@ class TurnContextMixin:
                     "attempt_callback": reserve_condenser_retry,
                     "usage_callback": observe_usage,
                 }
-                try:
-                    signature = inspect.signature(target_client.chat)
-                    has_var_kwargs = any(
-                        parameter.kind == inspect.Parameter.VAR_KEYWORD
-                        for parameter in signature.parameters.values()
-                    )
-                    if not has_var_kwargs:
-                        kwargs = {
-                            key: value
-                            for key, value in kwargs.items()
-                            if key in signature.parameters
-                        }
-                except (TypeError, ValueError):
-                    pass
+                kwargs = call_contract(target_client.chat).filter_kwargs(kwargs)
                 return target_client.chat(
                     [{"role": "user", "content": user_content}],
                     **kwargs,

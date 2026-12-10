@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-import inspect
+from kitt.llm.call_contract import call_contract
+
 import json
 import logging
 import re
@@ -250,20 +251,7 @@ class TurnToolLoopMixin:
                     },
                 )
                 raise
-            try:
-                signature = inspect.signature(self._stream_execution_response)
-                supports_kwargs = any(
-                    parameter.kind == inspect.Parameter.VAR_KEYWORD
-                    for parameter in signature.parameters.values()
-                )
-                if not supports_kwargs:
-                    stream_kwargs = {
-                        key: value
-                        for key, value in stream_kwargs.items()
-                        if key in signature.parameters
-                    }
-            except (TypeError, ValueError):
-                pass
+            stream_kwargs = call_contract(self._stream_execution_response).filter_kwargs(stream_kwargs)
             try:
                 for streamed_response, event in self._stream_execution_response(
                     exe_client,

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from kitt.llm.call_contract import call_contract
+
 import base64
-import inspect
 import hashlib
 import threading
 import json
@@ -375,13 +376,7 @@ class TurnModelMixin:
             cancellations[turn_id] = cancellation
             if getattr(self, "_cancel_requested", lambda _: False)(turn_id): cancellation.cancel()
             kwargs["transport_cancellation"] = cancellation
-            try:
-                sig = inspect.signature(client.chat_stream)
-                has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-                if not has_varkw:
-                    kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
-            except (ValueError, TypeError):
-                pass
+            kwargs = call_contract(client.chat_stream).filter_kwargs(kwargs)
             def stream():
                 try:
                     yield from client.chat_stream(msgs, **kwargs)
