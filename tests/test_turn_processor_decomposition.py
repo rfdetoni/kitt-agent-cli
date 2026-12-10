@@ -29,6 +29,9 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
                 yield '<kitt-tool>{"name":"kitt_runtime","arguments":{"operation":"repo.create_directory","arguments":{"path":"mbs-wine"}}}</kitt-tool>'
 
         class UnwritableLedger:
+            def latest_event(self, *args, **kwargs):
+                return None
+
             def reserve_tool_execution(self, *args, **kwargs):
                 raise PermissionError("permission denied: .kitt/history.db")
 

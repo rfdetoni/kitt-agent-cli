@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import base64
 import inspect
+import hashlib
+import threading
+import json
 import re
 import time
 import uuid
@@ -9,6 +12,7 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional
 
 from kitt.context_filter.prompt_budget import PromptBudget, TokenCounter
+from kitt.context.token_ledger import TokenLedger
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_helpers import _reverse_proxy_identity
 from kitt.core.turn_events import (
@@ -30,6 +34,28 @@ from kitt_protocol import KittRequestMetadata
 
 class TurnModelMixin:
     """Execution-model routing, streaming and visible-response phase."""
+
+    @staticmethod
+    def _calibration_event_type(profile) -> str:
+        identity = (str(getattr(profile, "backend", "")), str(getattr(profile, "base_url", "")), str(getattr(profile, "model", "")))
+        return "ModelCalibration:" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
+
+    def _calibrated_token_ledger(self, profile, conversation_id: str | None) -> TokenLedger:
+        # Conversations have independent transcripts; never share measured anchors.
+        event_type = self._calibration_event_type(profile)
+        scope = (conversation_id, event_type)
+        lock = self.__dict__.setdefault("_calibration_lock", threading.Lock())
+        with lock:
+            ledgers = self.__dict__.setdefault("_calibration_ledgers", {})
+            if scope not in ledgers:
+                persisted = getattr(self, "event_ledger", None)
+                previous = persisted.latest_event(conversation_id, event_type) if persisted is not None and conversation_id else None
+                ledger = TokenLedger()
+                ledger.configure(float(previous.payload.get("factor", 1.0)) if previous else 1.0)
+                if len(ledgers) >= 16:
+                    ledgers.pop(next(iter(ledgers)))
+                ledgers[scope] = ledger
+            return ledgers[scope]
 
     @staticmethod
     def _cached_prompt_tokens(usage: Dict[str, object]) -> Optional[int]:
@@ -204,13 +230,26 @@ class TurnModelMixin:
 
         provider_usage: Dict[str, object] = {}
         cache_observation_recorded = False
-
+        calibration_recorded = False
         is_proxy = _reverse_proxy_identity(profile) is not None
+        token_ledger = None if is_proxy else self._calibrated_token_ledger(profile, conversation_id)
+        schema_text = json.dumps(list(tool_definitions or ()))
         attempt_grant = 1
         attempt_settled = False
 
         def _observe_usage(usage: Dict[str, object]) -> None:
-            nonlocal attempt_settled, cache_observation_recorded
+            nonlocal attempt_settled, cache_observation_recorded, calibration_recorded
+            measured = usage.get("prompt_tokens", usage.get("input_tokens", usage.get("prompt_eval_count")))
+            if not is_proxy and not calibration_recorded and isinstance(measured, int) and not isinstance(measured, bool) and 0 < measured <= 1_000_000_000:
+                calibration_recorded = True
+                factor = token_ledger.observe_request(system_prompt or "", wire_messages, schema_text, measured)
+                ledger = getattr(self, "event_ledger", None)
+                if ledger is not None:
+                    ledger.append_event(conversation_id, self._calibration_event_type(profile), {
+                        "factor": factor, "measured_input": measured,
+                        "provider": str(getattr(profile, "backend", "")),
+                        "model": str(getattr(profile, "model", "")),
+                    }, turn_id=turn_id, source="model-usage")
             provider_usage.clear()
             provider_usage.update(dict(usage))
             cached_tokens = self._cached_prompt_tokens(provider_usage)
@@ -261,12 +300,10 @@ class TurnModelMixin:
         estimated_input_cost = 0.0
         budget_stage = str(route or "execution")
         if execution_budget is not None:
-            estimated_input = TokenCounter.count_tokens(system_prompt or "")
-            for message in wire_messages:
-                if isinstance(message, dict):
-                    estimated_input += TokenCounter.count_tokens(
-                        str(message.get("content") or "")
-                    )
+            estimated_input = (
+                TokenCounter.count_tokens(system_prompt or "") + sum(TokenCounter.count_tokens(str(m.get("content") or "")) for m in wire_messages)
+                if is_proxy else token_ledger.estimate_request(system_prompt or "", wire_messages, schema_text)
+            )
             if is_proxy:
                 execution_budget.delegate_token_limits_to_provider()
             estimated_input_cost = estimate_execution_cost(

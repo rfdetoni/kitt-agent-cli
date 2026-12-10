@@ -191,6 +191,8 @@ class TurnProcessor(
         self._attachment_paths_by_turn: Dict[str, tuple[str, ...]] = {}
         self._attachment_wire_sent: set[str] = set()
         self._token_ledger = TokenLedger()
+        self._calibration_ledgers = {}
+        self._calibration_lock = threading.Lock()
         self._active_conversations: set[str] = set()
         self._active_conversations_lock = threading.Lock()
 
@@ -404,11 +406,14 @@ class TurnProcessor(
         available = PromptBudget(profile.context_window, profile.max_output_tokens).max_input_tokens
         if max_input_tokens is not None:
             available = min(available, max_input_tokens)
-        ledger = self._token_ledger_instance()
+        ledger = self._calibrated_token_ledger(profile, conversation_id)
         counter = ledger.count_text
+        schema = json.dumps(list(tool_definitions))
+        costs = ledger.message_costs(messages)
+        measured_total = ledger.estimate_request(system_prompt, messages, schema)
         projection = project_messages(messages,
-            fixed_tokens=ledger.system_tokens(system_prompt) + counter(json.dumps(list(tool_definitions))),
-            max_input_tokens=available, count=counter, message_costs=ledger.message_costs(messages))
+            fixed_tokens=max(0, measured_total - sum(costs)),
+            max_input_tokens=available, count=counter, message_costs=costs)
         if projection.removed_messages and conversation_id and self.event_ledger is not None:
             self.event_ledger.append_event(conversation_id, "ContextProjected", {
                 "before_tokens": projection.before_tokens, "after_tokens": projection.after_tokens,
@@ -607,7 +612,7 @@ class TurnProcessor(
             return ""
         if hasattr(self.history_service, "tree"):
             from kitt.history.context_builder import HistoryContextBuilder
-            return HistoryContextBuilder(self.history_service.tree).build(conversation_id, max_tokens=1200)
+            return HistoryContextBuilder(self.history_service.tree).build(conversation_id, max_tokens=600)
         repo = self.history_service.repo
         if hasattr(repo, "get_recent_messages_for_conversation"):
             selected = repo.get_recent_messages_for_conversation(
