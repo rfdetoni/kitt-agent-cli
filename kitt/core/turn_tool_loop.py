@@ -9,6 +9,7 @@ import time
 from typing import Iterator, Optional
 
 from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.context.tool_receipts import compact_executed_tool_calls
 from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.execution_request import ExecutionRequest
 from kitt.core.logging import summarize_trace_messages, summarize_trace_text, trace_event
@@ -1074,6 +1075,13 @@ class TurnToolLoopMixin:
             )
 
             execution_messages.append({"role": "user", "content": tool_prefix + output_str + tool_suffix})
+            if _reverse_proxy_identity(exe_profile) is None:
+                compact_executed_tool_calls(
+                    execution_messages, store=getattr(self, "artifact_store", None),
+                    workspace_id=workspace_id, conversation_id=cmd.conversation_id,
+                    turn_id=cmd.turn_id, min_tokens=self.config.tool_receipt_min_tokens,
+                    max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
+                )
             snapshots[cmd.turn_id] = list(execution_messages)
             trace_event(
                 logger,

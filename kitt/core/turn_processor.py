@@ -28,6 +28,7 @@ from kitt.context_filter.prompt_budget import PromptBudget, TokenCounter
 from kitt.context.tool_receipts import (
     compact_consumed_tool_results as compact_tool_results,
     externalize_large_tool_results,
+    compact_executed_tool_calls,
 )
 from kitt.context.token_ledger import TokenLedger
 from kitt.context_filter.deterministic_extractor import DeterministicExtractor
@@ -344,6 +345,12 @@ class TurnProcessor(
         if _reverse_proxy_identity(profile) is not None:
             return 0
         artifact_store = getattr(self, "artifact_store", None)
+        calls_compacted = compact_executed_tool_calls(
+            messages, store=artifact_store, workspace_id=self.workspace_id,
+            conversation_id=conversation_id or "", turn_id=turn_id,
+            min_tokens=self.config.tool_receipt_min_tokens,
+            max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
+        )
         if artifact_store is not None and conversation_id:
             externalize_large_tool_results(
                 messages,
@@ -353,7 +360,7 @@ class TurnProcessor(
                 turn_id=turn_id,
                 min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
             )
-        return compact_tool_results(
+        return calls_compacted + compact_tool_results(
             messages,
             min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
             max_excerpt_chars=max(80, int(self.config.tool_receipt_excerpt_chars)),

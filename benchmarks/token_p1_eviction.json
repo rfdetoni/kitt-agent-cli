@@ -1,0 +1,61 @@
+{
+  "workload": {
+    "model_calls": 10,
+    "tool_calls": 9,
+    "files": 5,
+    "written_bytes": 43000
+  },
+  "token_method": "host-estimate/calibrated-v1; includes native schemas",
+  "input_tokens": 40786,
+  "tokens_per_round": [
+    3113,
+    3332,
+    3551,
+    3770,
+    3989,
+    4208,
+    4669,
+    4682,
+    4695,
+    4777
+  ],
+  "prefix_sha256": [
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e",
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e",
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e",
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e",
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e",
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e",
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e",
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e",
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e",
+    "6d001f3d2ce39bbc3890531f49806f42b6e80aeab057fc602ad77f5f692d031e"
+  ],
+  "request_bytes_per_round": [
+    12739,
+    13708,
+    14677,
+    15646,
+    16615,
+    17584,
+    19476,
+    19574,
+    19672,
+    20051
+  ],
+  "events_read": 0,
+  "event_read_batches": [],
+  "startup": {
+    "median_ms": 117.75,
+    "samples_ms": [
+      118.91,
+      117.18,
+      117.75
+    ],
+    "kitt_modules": [
+      10,
+      10,
+      10
+    ]
+  }
+}

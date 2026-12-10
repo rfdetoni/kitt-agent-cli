@@ -82,3 +82,20 @@ Golden replay now includes canonical redacted host-request bytes, native schemas
 and context segment order. This captures the host boundary, not provider-specific
 HTTP framing. Existing ledger redaction remains authoritative; secrets are never
 stored in a second raw request blob.
+
+### P1.1 — completed mutation payloads
+
+The identical P0 workload now estimates **40,786** input tokens versus
+114,250 baseline (**64.3% less**). Round 10 falls from 15,229 to 4,777.
+See `benchmarks/token_p1_eviction.json`. Completed mutation arguments are
+stored as content-addressed artifacts before their historical call becomes a
+non-executable receipt with operation, path, digest, head/tail preview and paged
+hydration instruction. A failed artifact write retains the original call.
+Structured arguments are redacted before serialization, avoiding escaped-newline
+boundary bypasses; the ledger uses the same redactor. This does not measure KV
+cache reuse or actual provider tokenization. Overflow retry remains pending.
+
+Focused proof: 27 tests passed (receipts, secret boundaries, output evidence,
+ledger replay and tool-loop decomposition). Security review: durable offload is
+required before eviction; pending calls remain verbatim; receipt text cannot be
+parsed as an executable tool frame. No policy, approval or sandbox path changed.

@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from typing import Any
 
 from kitt.context_filter.prompt_budget import TokenCounter
-from kitt.history.redaction import redact as redact_secret_text
+from kitt.history.redaction import redact as redact_secret_text, redact_value
+from kitt.domain.tool_effects import is_file_mutation
+from kitt.tools.protocol import parse_tool_call
 
 
 _HOST_RESULT_MARKER = " result from the host."
@@ -18,7 +21,63 @@ def _excerpt(value: str, max_chars: int) -> str:
     compact = " ".join(value.split())
     if len(compact) <= max_chars:
         return compact
-    return compact[: max(0, max_chars - 3)].rstrip() + "..."
+    half = max(0, (max_chars - 5) // 2)
+    return compact[:half] + " ... " + compact[-half:]
+
+
+def compact_executed_tool_calls(
+    messages: list[dict[str, Any]], *, store: Any, workspace_id: str,
+    conversation_id: str, turn_id: str | None = None,
+    min_tokens: int = 160, max_excerpt_chars: int = 320,
+) -> int:
+    """Evict only completed mutation calls with a durable recovery locator.
+
+    A host result must immediately follow the call. Pending proposals, malformed
+    frames and calls whose artifact cannot be stored remain verbatim. Receipts
+    are historical evidence, never executable tool-call frames.
+    """
+    if store is None or not workspace_id or not conversation_id:
+        return 0
+    changed = 0
+    for index, message in enumerate(messages[:-1]):
+        content = message.get("content")
+        following = messages[index + 1]
+        if (message.get("role") != "assistant" or not isinstance(content, str)
+            or content.startswith("[KITT TOOL CALL RECEIPT]")
+            or TokenCounter.count_tokens(content) < max(1, min_tokens)
+            or following.get("role") != "user"):
+            continue
+        result = str(following.get("content") or "")
+        if _HOST_RESULT_MARKER not in result.partition("\n")[0].casefold() and not result.startswith("[KITT TOOL RECEIPT]"):
+            continue
+        try:
+            call = parse_tool_call(content, explicit_only=True)
+        except ValueError:
+            continue
+        if call is None or not is_file_mutation(*call):
+            continue
+        name, arguments = call
+        operation = arguments.get("operation", name)
+        args = arguments.get("arguments", {}) if name == "kitt_runtime" else arguments
+        clean_arguments = redact_value(arguments)
+        redacted = (redact_secret_text(content) if clean_arguments == arguments else
+            json.dumps({"name": name, "arguments": clean_arguments}, ensure_ascii=False))
+        digest = hashlib.sha256(redacted.encode("utf-8")).hexdigest()
+        try:
+            artifact = store.put(workspace_id, redacted, "TOOL_CALL",
+                f"Executed {operation} arguments", conversation_id=conversation_id,
+                turn_id=turn_id, sensitivity="REDACTED" if redacted != content else "NORMAL",
+                metadata={"operation": operation, "sha256": digest, "rehydratable": True})
+        except Exception:
+            # Retain the original when durable offload fails; never lose evidence.
+            continue
+        receipt = {"op": operation, "path": redact_secret_text(str(args.get("path", ""))),
+            "sha256": digest, "artifact_id": artifact.id, "status": "executed",
+            "preview": _excerpt(redacted, max(32, max_excerpt_chars)),
+            "recover": "artifacts.hydrate artifact_id, offset, max_bytes"}
+        message["content"] = "[KITT TOOL CALL RECEIPT]\n" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
+        changed += 1
+    return changed
 
 
 def externalize_large_tool_results(

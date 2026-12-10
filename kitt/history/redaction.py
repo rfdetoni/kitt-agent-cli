@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from kitt.security.sensitive_data import SensitiveDataScanner
 
@@ -25,3 +26,25 @@ def redact(text: str) -> str:
         else:
             value = pattern.sub("[REDACTED]", value)
     return value
+
+
+_SENSITIVE_KEY = re.compile(
+    r"(authorization|cookie|token|secret|password|passwd|api[-_]?key|credential|csrf|xsrf)",
+    re.IGNORECASE,
+)
+
+
+def redact_value(value: Any, key: str = "") -> Any:
+    if key and _SENSITIVE_KEY.search(key):
+        return "[REDACTED]"
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {
+            str(child_key): redact_value(child_value, str(child_key))
+            for child_key, child_value in value.items()
+        }
+    if isinstance(value, (list, tuple, set)):
+        return [redact_value(item) for item in value]
+    return value
+
