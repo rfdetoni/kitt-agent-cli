@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 1.0.1 — context budgeting for local OpenAI-compatible models
+
+- Reserve budget for every required context segment so tool schemas cannot starve the output contract.
+- Count the system prompt once when lowering the context envelope for OpenAI-compatible providers.
+- Keep execution instructions concise while retaining host-tool and confirmation requirements.
+
 ## 1.0.0 — architecture and runtime reliability
 
 - Consolidate workspace identity and independent runtime/tool contracts; remove import cycles and move Git I/O to its integration adapter.
