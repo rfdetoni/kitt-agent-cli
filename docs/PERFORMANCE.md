@@ -51,3 +51,34 @@ Latency is always collected. CPU and resident memory should be collected by the 
 When documenting a performance change, include the command, revisions, machine description, input size and repeated-run statistics. Prefer p50/p95/p99 or mean+p95 over one-shot timings.
 
 No benchmark result is a compatibility contract. Correctness, bounded resources and security gates take priority over throughput.
+
+## Lean v2 — P0 baseline
+
+Source: `930f933ab13f4a1f0fdd9b8df595d3b2075240b9` (remote main verified).
+Command: `python benchmarks/token_regression.py --output benchmarks/token_baseline.json`.
+Python 3.14.4, Linux, existing project virtual environment. No live model or network.
+The mock replaces only the provider: real turn preparation, tool dispatch, workspace
+mutations, approval policy, ledger and artifacts remain active in a temporary workspace.
+Ten model rounds perform five writes (43,000 UTF-8 bytes) and four reads, then finish.
+The benchmark explicitly grants a 12-call budget to keep this workload fixed when
+the production default becomes eight. A failed tool or incomplete turn fails the run.
+
+| Measurement | P0 |
+| --- | ---: |
+| Estimated total input tokens, including native schemas | 114,250 |
+| Round 1 / round 10 estimated input | 3,113 / 15,229 |
+| Request bytes, round 1 / round 10 | 12,739 / 61,509 |
+| CLI help, fresh process median (3 runs, filesystem cache uncontrolled) | 517.54 ms |
+| Imported KITT modules for help | 331 |
+| Reconciliation events read in this small session | 1 |
+
+These are **host token estimates**, not measured model usage. Within this turn the
+system+schema hash is already stable. Cross-turn schema stability is currently an
+expected-failure regression test because the enum depends on the turn's tool plan.
+The small-session event count does not establish snapshot lookup complexity.
+Real `prompt_eval_count` and cold-storage startup require separate hardware runs.
+
+Golden replay now includes canonical redacted host-request bytes, native schemas,
+and context segment order. This captures the host boundary, not provider-specific
+HTTP framing. Existing ledger redaction remains authoritative; secrets are never
+stored in a second raw request blob.
