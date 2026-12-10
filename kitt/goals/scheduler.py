@@ -70,7 +70,11 @@ class GoalScheduler:
     def wake(self):
         loop = self._loop_ref
         if loop is not None and not loop.is_closed():
-            loop.call_soon_threadsafe(self._wake.set)
+            try:
+                loop.call_soon_threadsafe(self._wake.set)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
 
     def schedule_goal(
         self,

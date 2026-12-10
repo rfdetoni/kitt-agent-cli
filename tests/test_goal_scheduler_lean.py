@@ -7,6 +7,36 @@ import pytest
 from kitt.goals.scheduler import GoalScheduler, LeaseLostError
 
 
+def test_wake_tolerates_loop_closing_between_check_and_notification():
+    class ClosingLoop:
+        closed = False
+
+        def is_closed(self):
+            return self.closed
+
+        def call_soon_threadsafe(self, callback):
+            self.closed = True
+            raise RuntimeError("Event loop is closed")
+
+    scheduler = GoalScheduler(None, None, lambda goal: None)
+    scheduler._loop_ref = ClosingLoop()
+    scheduler.wake()
+
+
+def test_wake_preserves_runtime_errors_from_a_live_loop():
+    class LiveLoop:
+        def is_closed(self):
+            return False
+
+        def call_soon_threadsafe(self, callback):
+            raise RuntimeError("unexpected failure")
+
+    scheduler = GoalScheduler(None, None, lambda goal: None)
+    scheduler._loop_ref = LiveLoop()
+    with pytest.raises(RuntimeError, match="unexpected failure"):
+        scheduler.wake()
+
+
 def test_scheduler_reuses_worker_and_supervises_lease_without_heartbeat_threads():
     release = threading.Event()
     workers = []
