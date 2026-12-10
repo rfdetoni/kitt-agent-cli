@@ -242,7 +242,9 @@ def _render_body(segment: ContextSegment) -> str:
     return _canonical(body)
 
 
-def lower_context_envelope(envelope: ContextEnvelope) -> str:
+def lower_context_envelope(
+    envelope: ContextEnvelope, *, cache_regions: frozenset[CacheRegion] | None = None,
+) -> str:
     """Lower typed context for providers that only accept text.
 
     This is a one-way operation. No K.I.T.T. component is allowed to recover
@@ -252,14 +254,12 @@ def lower_context_envelope(envelope: ContextEnvelope) -> str:
     for segment in envelope.segments:
         if segment.kind == ContextKind.USER_INTENT:
             continue
+        if cache_regions is not None and segment.cache_region not in cache_regions:
+            continue
         rendered = _render_body(segment)
         if not rendered:
             continue
-        header = (
-            f"[KITT_CONTEXT kind={segment.kind.value} trust={segment.trust.value} "
-            f"stability={segment.stability.value} recovery={segment.recovery.value}]"
-        )
-        parts.append(f"{header}\n{rendered}\n[/KITT_CONTEXT]")
+        parts.append(f"[CTX:{segment.kind.value}]\n{rendered}")
     return "\n\n".join(parts).strip()
 
 
