@@ -188,3 +188,34 @@ checked before execution and before commit; shutdown/restart/lost-lease tests pa
 Help fell from 331 KITT modules/517.54 ms to nine/about 98 ms. Doctor dispatch
 loads 45 KITT modules. Update checks run asynchronously behind an atomic one-hour
 TTL cache. Provider call-contract and supported local cache-key work follows.
+
+## P3 — CPU, startup and local prompt-cache routing
+
+Same deterministic workload: 23,964 estimated input tokens (baseline 114,250,
+−79.0%); the provider payload workload and ten model calls are unchanged.
+`benchmarks/token_p3_lean.json` records help startup at 99.78 ms median, versus
+517.54 ms baseline, and 9 KITT modules versus 331. These are fresh processes;
+filesystem caches are uncontrolled. Doctor loads 45 KITT modules.
+
+For 10,000 injected-client calls, seven samples measured reflection at
+149.529 ms versus cached call contracts at 7.953 ms (18.8×). The bounded
+128-entry weak-reference cache preserves callbacks, excludes positional-only
+keywords, distinguishes bound/unbound methods and does not retain clients.
+Plugin positional-handler adaptation remains lazy and outside this model path.
+
+Local OpenAI-compatible profiles may explicitly set `supports_prompt_cache: true`
+after verifying endpoint support for `prompt_cache_key`. The default omits the
+field. Supported local loopback profiles receive a stable 64-character digest of
+conversation namespace and model; remote/unscoped profiles omit it. This is a
+routing hint, not evidence of KV reuse. Actual llama.cpp/Ollama prompt evaluation
+was not measured: reuse also requires enabled slots/session settings and an
+identical prefix. Native Ollama keep-alive is separate from the compatibility API.
+
+Validation: 1,093 passed, 8 skipped, 142 subtests; cleanroom guard passed.
+Security/concurrency review: **Severity: Medium; Confidence: High; Location:
+`kitt/goals/scheduler.py::wake`; Problem:** loop closure could race notification.
+**Impact:** shutdown could raise into a caller. **Secure fix:** suppress the runtime
+error only if the same loop has closed; otherwise re-raise. **Validation:** both
+closing-loop and live-loop-error regression tests pass. No unresolved concrete
+findings in changed paths; approvals, capability intersection and sandbox remain
+host-owned.
