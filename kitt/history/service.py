@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import List, Dict, Any, Optional
 
-from kitt.core.workspace_identity import WorkspaceIdentity
+from kitt.domain.entities import WorkspaceIdentity
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository, resolve_workspace_identity
 from kitt.history.search_index import HistorySearchIndex

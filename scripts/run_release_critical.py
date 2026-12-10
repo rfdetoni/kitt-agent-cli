@@ -12,6 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 RELEASE_CRITICAL_TESTS = (
     "tests/test_smoke.py",
+    "tests/test_architecture_boundaries.py",
+    "tests/test_sqlite_requirements.py",
+    "tests/test_harness_context.py",
+    "tests/test_harness_refinement_atomicity.py",
+    "tests/test_presentation_io.py",
+    "tests/test_runtime_flags_storage.py",
+    "tests/test_skill_worker_limits.py",
+    "tests/test_computer_artifact_stream.py",
     "tests/test_execution_budget.py",
     "tests/test_run_coordinator.py",
     "tests/test_review_boundaries.py",

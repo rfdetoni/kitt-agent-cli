@@ -70,7 +70,7 @@ def _optimized_process_output(ctx: ToolContext, argv: list[str], result, token_b
 
 class PythonComputeHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         execution = ctx.registry.safe_python.execute(
             code=args.get("code", ""),
@@ -88,7 +88,7 @@ class PythonComputeHandler:
 
 class ApplyPatchHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         patch_text = args.get("patch", "")
         blocks = ctx.registry.parser.parse(patch_text)
@@ -182,7 +182,7 @@ class RunCommandHandler:
     )
 
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         if ctx.security_context is not None and ctx.security_context.is_path_scoped:
             return ToolResult(
@@ -312,7 +312,7 @@ def _git_pathspec_args(ctx: ToolContext) -> list[str]:
 
 class GitStatusHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         argv = ["git", "status", "--short", *_git_pathspec_args(ctx)]
         result = ctx.registry.process_runner.run(argv, timeout_seconds=30)
@@ -331,7 +331,7 @@ class GitStatusHandler:
 
 class GitDiffHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         argv = ["git", "diff", *_git_pathspec_args(ctx)]
         result = ctx.registry.process_runner.run(argv, timeout_seconds=30)

@@ -67,7 +67,7 @@ do not edit JSON and guess missing secrets.
 | `kitt/qemu-vm:0.86.10` | QEMU guest runner with web browser noVNC | QEMU, OVMF UEFI, TPM 2.0, noVNC |
 | `kitt/linux-re:base-0.86.10` | Linux RE toolbox | GDB, LLDB, clang, GCC, binutils, strace, ltrace, Python, Git, Java, CMake |
 | `kitt/linux-re:wine-0.86.10` | Linux RE toolbox | Base plus Wine64 and MinGW |
-| `kitt/linux-re:full-0.86.10` | Linux RE toolbox | Wine plus Frida 17.23.3, Frida Tools 14.11.0, Ghidra 12.1.4 and REA 6.4.0 (Node 24.11) with SHA-256 verified |
+| `kitt/linux-re:full-0.86.10` | Linux RE toolbox | Wine and current REA on Node LTS; Ghidra (verified SHA-256) and Frida use dedicated images |
 
 **Important:** the RE toolbox runs directly as a container. Its tools do **not** appear automatically in an arbitrary Linux guest ISO. Use a disposable QEMU guest for binaries that might be hostile. An installed QEMU guest OS is separate from the container's Debian userspace.
 

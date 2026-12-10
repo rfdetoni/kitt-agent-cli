@@ -5,7 +5,7 @@ scoped paths and execution. This module contains only the per-plan coordinator.
 """
 from __future__ import annotations
 
-from kitt.runtime.core_runtime import SafeRuntimeResult
+from kitt.runtime.models import SafeRuntimeResult
 
 
 def execute_plan_action(self, operation, args, turn_id, origin, security_context, grant, approval_id):

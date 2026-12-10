@@ -32,7 +32,7 @@ def _token_budget(args: Dict[str, Any], default: int) -> int:
 
 class ListFilesHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         rel = str(args.get("path", ".") or ".")
         try:
@@ -130,7 +130,7 @@ class ListFilesHandler:
 
 class ReadFileHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         rel = str(args.get("path", "") or "")
         around_symbol = str(args.get("around_symbol", "") or "")
@@ -226,7 +226,7 @@ class ReadFileHandler:
 
 class CreateDirectoryHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         requested = str(args.get("path", "") or "").strip()
         if not requested:
@@ -254,7 +254,7 @@ class CreateDirectoryHandler:
 
 class WriteFileHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
-        from kitt.tools.registry import ToolResult
+        from kitt.tools.models import ToolResult
 
         rel = str(args.get("path", "") or args.get("file", "") or "").strip()
         if not rel:

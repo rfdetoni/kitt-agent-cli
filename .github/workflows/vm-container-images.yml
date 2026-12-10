@@ -18,7 +18,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build Debian QEMU plus noVNC container
@@ -44,7 +44,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build Debian RE image with GDB/LLDB
@@ -98,10 +98,10 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build and smoke Ghidra 12.1.4 standalone
+      - name: Build and smoke current Ghidra standalone
         run: |
           set -euo pipefail
           docker build -f kitt/vm_assets/Dockerfile.re --target ghidra -t kitt/re-ghidra:0.88.77 kitt/vm_assets
@@ -109,7 +109,7 @@ jobs:
             test -x /opt/ghidra/support/analyzeHeadless
             test ! -e /opt/frida/bin/frida
             test ! -e /opt/rea/bin/rea
-            java -version
+            /opt/ghidra/support/analyzeHeadless /tmp kitt-smoke -import /bin/true -noanalysis -deleteProject
           '
       - name: Publish dedicated Ghidra image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -127,7 +127,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build and smoke Frida standalone

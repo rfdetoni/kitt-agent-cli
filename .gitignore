@@ -63,3 +63,9 @@ teste_cmd.py
 *~
 .DS_Store
 
+
+# Local graph extraction caches and interpreter state
+/kitt/graphify-out/
+/graphify-out/cache/
+/graphify-out/.*
+/graphify-out/manifest.json

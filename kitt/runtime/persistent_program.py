@@ -30,7 +30,7 @@ class PersistentProgramSessions:
         return self.state_store.delete(self._key(name))
 
     def execute(self, name, arguments, *, turn_id, origin, capabilities, security_context):
-        from kitt.runtime.safe_runtime import SafeRuntimeResult
+        from kitt.runtime.models import SafeRuntimeResult
 
         if self.state_store is None:
             return SafeRuntimeResult(

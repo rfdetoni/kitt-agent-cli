@@ -55,13 +55,14 @@ kitt re lab images status
 kitt re lab images prepare --runtime docker
 ```
 
-The prepare action ensures the version-pinned full RE Toolbox, Ghidra and
+The prepare action ensures the full RE Toolbox, Ghidra and
 Frida images, reusing existing images or trying GHCR pull first with an
 official Dockerfile build fallback. All images must pass offline smoke
-checks or the installation reports failure. Smoke checks now verify that the
-actual REA 6.4.0, Ghidra 12.1.4 and Frida 17.23.3 / frida-tools 14.11.0
-executables are installed in the pinned images, not only that named commands
-exist; stale or retagged images are repaired. `images status` remains read-only
+checks or the installation reports failure. Smoke checks verify executable
+capabilities and Ghidra build provenance, without requiring an exact upstream
+version. Explicit `kitt vm container build` refreshes base images and bypasses
+build caches to resolve current dependencies; ordinary execution remains offline.
+`images status` remains read-only
 and identifies images by immutable local image ID, but reports
 `smoke_verified: false` until `images prepare` runs its offline health checks. The installer does **not**
 create or reset the Windows Oracle and does **not** make Docker accessible
@@ -99,8 +100,8 @@ kitt vm container build --image frida --runtime docker
 
 `kitt re lab analyze --path 2.1.308` now requires the Ghidra-only image;
 it does not use or fall back to the old all-in-one `kitt-re-full` image. The
-old saved `KittAnalysis.gpr/.rep` projects remain valid since the Ghidra
-version remains 12.1.4, and the operator can resume them in place.
+saved `KittAnalysis.gpr/.rep` projects may require an upstream Ghidra upgrade.
+Back up projects before opening them with a newer analyzer.
 The dedicated static analysis image has no Wine/REA/Frida dependencies;
 Ghidra heap and CPU limits remain per-job, and the process is networkless,
 with immutable image ID and workspace mounted read-only.

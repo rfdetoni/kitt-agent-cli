@@ -1,7 +1,7 @@
 from collections import defaultdict
 from threading import RLock
 
-from kitt.observability.event_observer import build_default_observer
+from kitt.observability.factory import build_default_observer
 
 
 class EventBus:
@@ -43,7 +43,11 @@ class EventBus:
             handlers = list(self._handlers.get(event, ())) + list(self._handlers.get("*", ()))
             observer = self._observer
         if observer is not None:
-            observer.observe(event, payload)
+            try:
+                observer.observe(event, payload)
+            except Exception:
+                # Optional telemetry must never prevent execution or subscribers.
+                pass
         for handler in handlers:
             handler(event, payload)
 
@@ -56,7 +60,11 @@ class EventBus:
             handlers = list(self._handlers.get(event, ())) + list(self._handlers.get("*", ()))
             observer = self._observer
         if observer is not None:
-            observer.observe(event, payload)
+            try:
+                observer.observe(event, payload)
+            except Exception:
+                # Optional telemetry must never prevent execution or subscribers.
+                pass
         for handler in handlers:
             if inspect.iscoroutinefunction(handler):
                 await handler(event, payload)

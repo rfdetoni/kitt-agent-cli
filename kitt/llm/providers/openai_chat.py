@@ -288,8 +288,7 @@ class OpenAIChatAdapter:
             yield content
 
     def stream(self, request: LLMRequest) -> Iterator[str]:
-        # Import lazily: the proxy subclass already uses this adapter for discovery.
-        from kitt.llm.providers.kitt_reverse_proxy import (
+        from kitt.llm.tool_messages import (
             normalize_native_tool_messages, openai_tools_from_definitions,
         )
 

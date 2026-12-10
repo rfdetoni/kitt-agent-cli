@@ -233,7 +233,7 @@ class ProgrammaticToolFlow:
         capabilities: set[str],
         security_context,
     ):
-        from kitt.runtime.safe_runtime import SafeRuntimeResult
+        from kitt.runtime.models import SafeRuntimeResult
 
         steps = arguments.get("steps", [])
         if not isinstance(steps, list) or not steps:

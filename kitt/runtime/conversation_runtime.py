@@ -16,11 +16,10 @@ from dataclasses import asdict
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Protocol
-from urllib.parse import urlsplit
 
 from kitt.runtime.state import RuntimeStateStore
 from kitt.llm.http_security import secure_urlopen
-from kitt.security.network_policy import NetworkPolicy
+from kitt.runtime.remote_endpoint import validate_remote_endpoint, validate_runtime_id
 from kitt.tools.process_runner import ProcessRunner
 from kitt_protocol import ConversationRuntimeBinding, RuntimeBackend
 
@@ -84,35 +83,6 @@ def _run_host(argv: list[str], *, cwd: Path, timeout: float = 120.0) -> dict[str
         "stdout_total_bytes": process.stdout_total_bytes,
         "stderr_total_bytes": process.stderr_total_bytes,
     }
-
-
-def _runtime_id(value: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value):
-        raise ValueError("invalid runtime ID")
-    return value
-
-
-def _remote_endpoint(value: str) -> tuple[str, bool]:
-    endpoint = value.rstrip("/")
-    try:
-        parsed = urlsplit(endpoint)
-        port = parsed.port
-    except ValueError as exc:
-        raise PermissionError("invalid remote runtime endpoint") from exc
-    del port
-    loopback = parsed.hostname in {"127.0.0.1", "localhost", "::1"}
-    if (
-        not parsed.hostname or parsed.username is not None or parsed.password is not None
-        or parsed.query or parsed.fragment
-        or (parsed.scheme != "https" and not (parsed.scheme == "http" and loopback))
-        or any(ord(char) < 33 for char in endpoint)
-        or "\\" in endpoint
-    ):
-        raise PermissionError("remote runtime endpoint must use HTTPS or loopback HTTP without credentials")
-    ok, reason = NetworkPolicy.validate_url(endpoint, allow_private=True, allow_loopback=True, resolve_dns=False)
-    if not ok:
-        raise PermissionError(f"remote runtime endpoint blocked: {reason}")
-    return endpoint, loopback
 
 
 def _readonly_mounts(config: dict[str, Any]) -> list[tuple[str, str]]:
@@ -246,7 +216,7 @@ class ContainerCliRuntimeDriver:
         self.root = Path(workspace_root).resolve()
 
     def provision(self, config: dict[str, Any]) -> str:
-        runtime_id = _runtime_id(str(config.get("runtime_id") or f"kitt-{uuid.uuid4().hex[:16]}"))
+        runtime_id = validate_runtime_id(str(config.get("runtime_id") or f"kitt-{uuid.uuid4().hex[:16]}"))
         image = str(config.get("image") or "").strip()
         if not image or image.startswith("-"):
             raise ValueError("container runtime requires a valid image reference")
@@ -353,7 +323,7 @@ class KubernetesRuntimeDriver:
         return ns
 
     def provision(self, config: dict[str, Any]) -> str:
-        runtime_id = _runtime_id(str(config.get("runtime_id") or f"kitt-{uuid.uuid4().hex[:16]}"))
+        runtime_id = validate_runtime_id(str(config.get("runtime_id") or f"kitt-{uuid.uuid4().hex[:16]}"))
         image = str(config.get("image") or "").strip()
         if not image or image.startswith("-") or any(ord(c) < 33 for c in image):
             raise ValueError("kubernetes runtime requires valid image")
@@ -490,8 +460,8 @@ class RemoteRuntimeDriver:
         self.secret_provider = secret_provider or _default_remote_secret
 
     def _request(self, runtime_id: str, action: str, config: dict[str, Any], payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        endpoint, loopback = _remote_endpoint(str(config.get("endpoint") or ""))
-        runtime_id = _runtime_id(runtime_id)
+        endpoint, loopback = validate_remote_endpoint(str(config.get("endpoint") or ""))
+        runtime_id = validate_runtime_id(runtime_id)
         token = self.secret_provider(config)
         body = json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(body) > 1024 * 1024:
@@ -544,7 +514,7 @@ class RemoteRuntimeDriver:
     def provision(self, config: dict[str, Any]) -> str:
         runtime_id = str(config.get("runtime_id") or f"remote_{uuid.uuid4().hex}")
         result = self._request(runtime_id, "provision", config, {"config": _sanitized_config(config)})
-        return _runtime_id(str(result.get("runtime_id") or runtime_id))
+        return validate_runtime_id(str(result.get("runtime_id") or runtime_id))
 
     def attach(self, runtime_id: str, config: dict[str, Any]) -> None:
         self._request(runtime_id, "attach", config)
@@ -681,7 +651,7 @@ class ConversationRuntimeManager:
             return ConversationRuntimeBinding(
                 conversation_id=str(raw["conversation_id"]),
                 backend=RuntimeBackend(str(raw["backend"])),
-                runtime_id=_runtime_id(str(raw["runtime_id"])),
+                runtime_id=validate_runtime_id(str(raw["runtime_id"])),
                 state=str(raw["state"]),
                 workspace_ref=str(raw["workspace_ref"]),
                 config_digest=str(raw["config_digest"]),
@@ -787,7 +757,7 @@ class ConversationRuntimeManager:
     def attach(self, backend: RuntimeBackend | str, runtime_id: str, config: dict[str, Any] | None = None) -> ConversationRuntimeBinding:
         backend = RuntimeBackend(str(getattr(backend, "value", backend)).upper())
         clean = _sanitized_config(dict(config or {}))
-        runtime_id = _runtime_id(str(runtime_id))
+        runtime_id = validate_runtime_id(str(runtime_id))
         existing = self.binding()
         if existing is not None:
             if existing.backend != backend or existing.runtime_id != runtime_id:
@@ -1042,7 +1012,7 @@ class ConversationRuntimeManager:
                 or (artifact.expires_at is not None and artifact.expires_at < time.time()
                     and not artifact.pinned)):
             raise KeyError("snapshot unavailable in this conversation")
-        runtime_id = _runtime_id(config["runtime_id"])
+        runtime_id = validate_runtime_id(config["runtime_id"])
         driver = self._driver(RuntimeBackend.REMOTE)
         cache = RemoteArtifactCache(config, runtime_id, driver.secret_provider(config))
         with store.open_verified(artifact_id) as source:
@@ -1083,7 +1053,7 @@ class ConversationRuntimeManager:
             raise ValueError("migration requires an active REMOTE runtime binding")
         source_config = self._config()
         driver = self._driver(RuntimeBackend.REMOTE)
-        target_id = _runtime_id(str(target_config.get("runtime_id") or f"remote_{uuid.uuid4().hex[:16]}"))
+        target_id = validate_runtime_id(str(target_config.get("runtime_id") or f"remote_{uuid.uuid4().hex[:16]}"))
         target_cfg = {**dict(target_config), "runtime_id": target_id}
 
         # 1-2. Verify target compatibility & capacity before touching source.

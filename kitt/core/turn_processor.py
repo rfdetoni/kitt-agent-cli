@@ -639,7 +639,7 @@ class TurnProcessor(
         edit_strategy: str = "",
     ) -> tuple[str, ...]:
         """Expose authorized operations, optionally prioritizing an edit strategy."""
-        from kitt.runtime.safe_runtime import OPERATION_SPECS
+        from kitt.runtime.operations import OPERATION_SPECS
 
         capabilities = capabilities_for_tools(planned_tools or [])
         default_edits = (

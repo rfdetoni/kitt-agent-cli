@@ -36,7 +36,7 @@ these RPC methods and they are not model-facing tools.
 Example request (replace the conversation ID with a real one):
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"runtime.provision","params":{"conversation_id":"existing-id","backend":"AUTO","config":{"auto_backends":["PODMAN","DOCKER"],"image":"alpine:3.20","hibernate_on_pause":true}}}
+{"jsonrpc":"2.0","id":1,"method":"runtime.provision","params":{"conversation_id":"existing-id","backend":"AUTO","config":{"auto_backends":["PODMAN","DOCKER"],"image":"alpine:latest","hibernate_on_pause":true}}}
 ```
 
 Use `runtime.status` for the persisted binding without a backend request;
@@ -57,7 +57,7 @@ This is a preflight estimate, not a reservation or a remote capacity handshake.
 
 ## Optional WASM compute
 
-Install `wasmtime==51.0.0` in the Agent Python environment and explicitly
+Install `wasmtime` in the Agent Python environment and explicitly
 set `KITT_WASM_ENABLED=1`. `sandbox.wasm` requires the safe-compute
 capability and the existing compute policy, and is available to bounded
 CodeMode programs. It accepts a WAT module (32 KiB maximum), integer

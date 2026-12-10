@@ -75,3 +75,50 @@ def test_compressed_stream_import_rejects_modified_artifact(tmp_path):
                                 summary="truncated")
     finally:
         db.close()
+
+
+def test_remote_zstd_large_and_mixed_reads_make_progress():
+    """The previous short-buffer loop never returned from read(100000)."""
+    import subprocess
+    import sys
+
+    script = '''
+from compression import zstd
+from hashlib import sha256
+from io import BytesIO
+import os
+from kitt.artifacts.remote_cache import _VerifiedZstdStream
+for data in (os.urandom(200000), b"a" * 200000):
+    body = BytesIO(zstd.compress(data))
+    with _VerifiedZstdStream(body, expected_digest=sha256(data).hexdigest()) as stream:
+        assert stream.read(0) == b""
+        result = stream.read(7) + stream.read(100000) + stream.read()
+        assert result == data
+        assert stream.read(100) == b""
+    assert body.closed
+'''
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=5)
+
+
+@pytest.mark.parametrize("damage", ["truncated", "trailing", "digest", "expanded", "compressed"])
+def test_remote_zstd_rejects_corrupt_or_oversized_streams(damage):
+    from compression import zstd
+    from kitt.artifacts.remote_cache import _VerifiedZstdStream
+
+    raw = b"payload" * 30000
+    packed = zstd.compress(raw)
+    options = {}
+    if damage == "truncated":
+        packed = packed[:-1]
+    elif damage == "trailing":
+        packed += b"invalid"
+    elif damage == "digest":
+        options["expected_digest"] = "0" * 64
+    elif damage == "expanded":
+        options["max_decompressed"] = 100
+    else:
+        options["max_compressed"] = 1
+    body = BytesIO(packed)
+    with pytest.raises(ValueError), _VerifiedZstdStream(body, **options) as stream:
+        stream.read()
+    assert body.closed

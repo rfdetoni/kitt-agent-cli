@@ -5,31 +5,33 @@ from kitt.harness.learning import LearningCaptureService
 from kitt.harness.presets import HarnessPresetService
 from kitt.harness.repository import HarnessRepository
 from kitt.harness.evolution import HarnessEvolutionService
+from kitt.harness.models import render_harness_prompt
 
 
 class HarnessService:
-    def __init__(self,repository:HarnessRepository):
-        self.repo=repository
-        self.evolution=HarnessEvolutionService(repository.db, repository)
-        self.presets=HarnessPresetService(repository.db)
-        self.components=HarnessComponentSnapshotService(repository.db)
-        self.experiments=HarnessExperimentService(repository.db)
-        self.learning=LearningCaptureService(repository.db)
-        self.efficiency=EpisodeEfficiencyService(repository.db)
+    def __init__(self, repository: HarnessRepository):
+        self.repo = repository
+        self.evolution = HarnessEvolutionService(repository.db, repository)
+        self.presets = HarnessPresetService(repository.db)
+        self.components = HarnessComponentSnapshotService(repository.db)
+        self.experiments = HarnessExperimentService(repository.db)
+        self.learning = LearningCaptureService(repository.db)
+        self.efficiency = EpisodeEfficiencyService(repository.db)
 
     def attach_coordinator(self, coordinator):
         self.experiments.attach_coordinator(coordinator)
         return self
-    def prompt(self,workspace_id=None,conversation_id=None,max_chars=12000):
-        blocks=[]; used=0
-        for e in self.repo.active(workspace_id,conversation_id):
-            block=f"[{e.scope}/{e.name}]\n{e.content}"
-            if used+len(block)>max_chars:break
-            blocks.append(block); used+=len(block)
-        return "\n\n".join(blocks)
-    def remember(self,name,content,workspace_id,conversation_id=None,evidence=None):
-        return self.repo.add("KNOWLEDGE","WORKSPACE",name,content,"user",workspace_id,conversation_id,evidence)
 
+    def prompt(self, workspace_id=None, conversation_id=None, max_chars: int = 12000) -> str:
+        if max_chars <= 0:
+            return render_harness_prompt((), max_chars)
+        with self.repo.iter_active(workspace_id, conversation_id) as entries:
+            return render_harness_prompt(entries, max_chars)
+
+    def remember(self, name, content, workspace_id, conversation_id=None, evidence=None):
+        return self.repo.add(
+            "KNOWLEDGE", "WORKSPACE", name, content, "user", workspace_id, conversation_id, evidence
+        )
 
     def capture_snapshot(self, workspace_id, conversation_id=None, runtime_facts=None):
         return self.evolution.capture_snapshot(
@@ -56,7 +58,6 @@ class HarnessService:
             min_occurrences=min_occurrences,
             limit=limit,
         )
-
 
     def ensure_preset(self, workspace_id, name, payload, activate=False):
         return self.presets.ensure_revision(

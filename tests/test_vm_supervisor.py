@@ -128,3 +128,21 @@ class VMWorkerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_boot_readiness_uses_only_health_probes_before_mission():
+    from kitt.vm_supervisor import _wait_for_guest
+
+    calls = []
+    replies = [(255, b""), (0, b'{"version":1,"status":"READY"}')]
+
+    def probe(args, payload, timeout):
+        calls.append((payload, timeout))
+        return replies.pop(0)
+
+    vm = SimpleNamespace(poll=lambda: None)
+    with patch("kitt.vm_supervisor._run_guest", side_effect=probe), patch("kitt.vm_supervisor.time.sleep"):
+        _wait_for_guest(vm, ["ssh"], 10)
+    assert len(calls) == 2
+    assert all(json.loads(payload) == {"version": 1, "method": "vm.health"} for payload, _ in calls)
+    assert all(0 < timeout <= 5 for _, timeout in calls)

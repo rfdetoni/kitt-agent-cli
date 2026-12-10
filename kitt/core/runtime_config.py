@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from kitt.settings.control_center import runtime_overrides
+from kitt.settings.overlay import runtime_overrides
 from kitt.settings.runtime_flags import verification_full_enabled
 
 

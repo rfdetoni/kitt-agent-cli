@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Dict, Any, Optional
 
+from kitt.domain.entities import WorkspaceIdentity
 from kitt.history.database import HistoryDatabase
 
 if TYPE_CHECKING:
@@ -16,74 +17,16 @@ def json_dumps(obj) -> str:
 def canonical_workspace_path(root_path: str | Path) -> str:
     return str(Path(root_path).expanduser().resolve(strict=False))
 
-def _workspace_row(conn, path_hash: str) -> Optional[Dict[str, Any]]:
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM workspaces WHERE canonical_path_hash = ?;", (path_hash,))
-    row = cur.fetchone()
-    return dict(row) if row else None
-
-def _create_workspace_row(conn, canon: str, path_hash: str) -> Dict[str, Any]:
-    ws_id = uuid.uuid4().hex
-    display_name = str(Path(canon).name) or "workspace"
-    now = time.time()
-    conn.execute(
-        "INSERT INTO workspaces (id, canonical_path_hash, display_name, git_root, created_at, last_opened_at) VALUES (?, ?, ?, ?, ?, ?);",
-        (ws_id, path_hash, display_name, canon, now, now)
+def resolve_workspace_identity(db: HistoryDatabase, root_path: str | Path) -> WorkspaceIdentity:
+    """Resolve one persisted identity through the repository's atomic upsert."""
+    canonical_root = canonical_workspace_path(root_path)
+    row = HistoryRepository(db).get_or_create_workspace(canonical_root)
+    return WorkspaceIdentity(
+        id=row["id"],
+        canonical_root=Path(canonical_root),
+        canonical_path_hash=row["canonical_path_hash"],
     )
-    return {
-        "id": ws_id,
-        "canonical_path_hash": path_hash,
-        "display_name": display_name,
-        "git_root": canon,
-        "created_at": now,
-        "last_opened_at": now
-    }
 
-def resolve_workspace_identity(db: HistoryDatabase, root_path: str | Path):
-    """Resolve (or create) the persisted workspace identity for a canonical root."""
-    from kitt.core.workspace_identity import WorkspaceIdentity
-
-    canon = canonical_workspace_path(root_path)
-    path_hash = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-    with db.get_connection() as conn:
-        row = _workspace_row(conn, path_hash)
-        if row:
-            conn.execute("UPDATE workspaces SET last_opened_at = ? WHERE id = ?;", (time.time(), row["id"]))
-            ws = row
-        else:
-            ws = _create_workspace_row(conn, canon, path_hash)
-    return WorkspaceIdentity(id=ws["id"], canonical_root=Path(canon), canonical_path_hash=ws["canonical_path_hash"])
-
-def get_or_create_workspace_identity(root_path: str | Path):
-    """Backward-compatible helper used by WorkspaceIdentity.build without a db.
-
-    Uses a transient connection against the default on-disk location.  Prefer
-    ``resolve_workspace_identity`` when a database handle already exists.
-    """
-    from kitt.history.migrations import MigrationRunner
-
-    canon = canonical_workspace_path(root_path)
-    path_hash = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-    import sqlite3
-    db_path = Path(canon) / ".kitt" / "history" / "history.sqlite3"
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), timeout=10.0)
-    try:
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        MigrationRunner().migrate(conn)
-        conn.commit()
-        row = _workspace_row(conn, path_hash)
-        if row:
-            conn.execute("UPDATE workspaces SET last_opened_at = ? WHERE id = ?;", (time.time(), row["id"]))
-            ws = row
-        else:
-            ws = _create_workspace_row(conn, canon, path_hash)
-        conn.commit()
-    finally:
-        conn.close()
-    from kitt.core.workspace_identity import WorkspaceIdentity
-    return WorkspaceIdentity(id=ws["id"], canonical_root=Path(canon), canonical_path_hash=ws["canonical_path_hash"])
 
 class HistoryRepository:
     """Data access repository for SQLite history entities."""
@@ -97,12 +40,16 @@ class HistoryRepository:
         now = time.time()
 
         with self.db.get_connection() as conn:
-            row = _workspace_row(conn, path_hash)
-            if row:
-                conn.execute("UPDATE workspaces SET last_opened_at = ? WHERE id = ?;", (now, row["id"]))
-                return row
-            ws = _create_workspace_row(conn, canon, path_hash)
-            return ws
+            row = conn.execute(
+                """INSERT INTO workspaces
+                   (id, canonical_path_hash, display_name, git_root, created_at, last_opened_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(canonical_path_hash) DO UPDATE
+                   SET last_opened_at=excluded.last_opened_at
+                   RETURNING *""",
+                (uuid.uuid4().hex, path_hash, Path(canon).name or "workspace", canon, now, now),
+            ).fetchone()
+            return dict(row)
 
     def create_conversation(self, workspace_id: str, title: str = "New Conversation", parent_id: Optional[str] = None) -> Dict[str, Any]:
         conv_id = uuid.uuid4().hex

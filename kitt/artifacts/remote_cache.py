@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 
 from kitt.llm.http_security import secure_urlopen
-from kitt.runtime.conversation_runtime import _remote_endpoint, _runtime_id
+from kitt.runtime.remote_endpoint import validate_remote_endpoint, validate_runtime_id
 
 MAX_BLOB = 64 * 1024 * 1024
 ADAPTIVE_MIN_BYTES = 4096
@@ -52,29 +52,36 @@ class _VerifiedZstdStream:
         self._response.close()
 
     def _fill(self) -> None:
-        while not self._buffer and not self._eof:
-            chunk = self._response.read(64 * 1024)
-            if not chunk:
-                self._eof = True
-                if not self._decoder.eof or self._decoder.unused_data:
-                    raise ValueError("incomplete or trailing compressed blob frame")
-                if self._expected_digest and self._digest.hexdigest() != self._expected_digest:
-                    raise ValueError("remote compressed blob SHA-256 mismatch")
-                return
-            self._compressed_seen += len(chunk)
-            if self._compressed_seen > self._max_compressed:
-                raise ValueError("compressed blob exceeds size limit")
-            if self._decoder.eof:
-                raise ValueError("unexpected concatenated Zstd frame")
+        while not self._eof:
+            if self._decoder.eof or self._decoder.needs_input:
+                chunk = self._response.read(64 * 1024)
+                if not chunk:
+                    if not self._decoder.eof:
+                        raise ValueError("incomplete compressed blob frame")
+                    if self._expected_digest and self._digest.hexdigest() != self._expected_digest:
+                        raise ValueError("remote compressed blob SHA-256 mismatch")
+                    self._eof = True
+                    return
+                self._compressed_seen += len(chunk)
+                if self._compressed_seen > self._max_compressed:
+                    raise ValueError("compressed blob exceeds size limit")
+                if self._decoder.eof:
+                    raise ValueError("unexpected concatenated Zstd frame")
+            else:
+                # Drain pending output before consuming another network chunk.
+                chunk = b""
             decoded = self._decoder.decompress(
-                chunk, max_length=self._max_decompressed - self._decompressed_seen + 1
+                chunk, max_length=min(64 * 1024, self._max_decompressed - self._decompressed_seen + 1)
             )
+            if self._decoder.unused_data:
+                raise ValueError("trailing compressed blob data")
             self._decompressed_seen += len(decoded)
             if self._decompressed_seen > self._max_decompressed:
                 raise ValueError("decompressed blob exceeds size limit")
             if decoded:
                 self._digest.update(decoded)
                 self._buffer.extend(decoded)
+                return
 
     def read(self, amt: int = -1) -> bytes:
         if amt is None or amt < 0:
@@ -97,8 +104,8 @@ class _VerifiedZstdStream:
 
 class RemoteArtifactCache:
     def __init__(self, config, runtime_id, token, *, max_blob_bytes: int = MAX_BLOB):
-        endpoint, self.loopback = _remote_endpoint(str(config.get("endpoint") or ""))
-        self.root = f"{endpoint}/v1/runtimes/{_runtime_id(runtime_id)}/blobs/"
+        endpoint, self.loopback = validate_remote_endpoint(str(config.get("endpoint") or ""))
+        self.root = f"{endpoint}/v1/runtimes/{validate_runtime_id(runtime_id)}/blobs/"
         if not isinstance(token, str) or len(token) < 32:
             raise PermissionError("remote cache requires worker authentication")
         self.token = token

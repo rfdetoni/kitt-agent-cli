@@ -176,14 +176,14 @@ def test_prepare_stops_if_broken_image_cannot_be_repaired(monkeypatch):
         re_image_install.prepare()
 
 
-def test_offline_smoke_requires_exact_pinned_tool_versions():
-    """A stale image may carry the right Docker tag but contain old executables."""
+def test_offline_smoke_checks_capabilities_and_build_provenance():
     probes = re_image_install._PROBES
-    assert "6.4.0" in " ".join(probes["full"])
-    assert "12.1.4_PUBLIC" in " ".join(probes["ghidra"])
-    assert "readlink /opt/ghidra" in " ".join(probes["ghidra"])
-    assert "17.23.3" in " ".join(probes["frida"])
-    assert "14.11.0" in " ".join(probes["frida"])
+    assert "rea --version" in " ".join(probes["full"])
+    assert "/opt/ghidra/support/analyzeHeadless" in " ".join(probes["ghidra"])
+    assert "ghidra-source.tsv" in " ".join(probes["ghidra"])
+    assert "-import /bin/true -noanalysis -deleteProject" in " ".join(probes["ghidra"])
+    assert "import frida" in " ".join(probes["frida"])
+    assert "frida-tools" in " ".join(probes["frida"])
 
 
 def test_image_status_does_not_misrepresent_smoke_verification(monkeypatch):

@@ -1,0 +1,157 @@
+"""Guard established dependency and identity boundaries, not directory cosmetics."""
+
+import ast
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import subprocess
+import sys
+from threading import Barrier
+
+from kitt.domain.entities import WorkspaceIdentity
+from kitt.history.database import HistoryDatabase
+from kitt.history.repository import resolve_workspace_identity
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_domain_imports_only_stdlib_and_domain():
+    for path in (ROOT / "kitt/domain").glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                names = [item.name for item in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                assert name.split(".")[0] in sys.stdlib_module_names or name.startswith(
+                    "kitt.domain"
+                ), (path, node.lineno, name)
+
+
+def test_result_contract_imports_do_not_load_executors():
+    script = """
+import sys
+import kitt.domain.entities
+import kitt.tools.models
+import kitt.runtime.models
+import kitt.runtime.operations
+import kitt.skills.models
+assert not {
+    "kitt.tools.registry", "kitt.runtime.core_runtime", "kitt.runtime.safe_runtime",
+    "kitt.llm.client", "kitt.ui.app", "prompt_toolkit",
+}.intersection(sys.modules)
+"""
+    subprocess.run([sys.executable, "-I", "-c", script], check=True, timeout=5)
+
+
+def test_concurrent_workspace_resolution_returns_one_domain_identity(tmp_path):
+    db = HistoryDatabase(tmp_path)
+    barrier = Barrier(8)
+
+    def resolve(_):
+        barrier.wait(timeout=5)
+        return resolve_workspace_identity(db, tmp_path / "workspace")
+
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            identities = list(pool.map(resolve, range(8)))
+        assert all(isinstance(identity, WorkspaceIdentity) for identity in identities)
+        assert len(set(identities)) == 1
+        identity = identities[0]
+        assert identity.canonical_root == (tmp_path / "workspace").resolve()
+        assert identity["id"] == identity.id
+    finally:
+        db.close()
+
+
+def test_internal_runtime_import_graph_has_no_cycles():
+    modules = {
+        ".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix(".__init__"): path
+        for path in (ROOT / "kitt").rglob("*.py")
+        if "graphify-out" not in path.parts
+    }
+    graph = {name: set() for name in modules}
+
+    for name, path in modules.items():
+        package = name if path.name == "__init__.py" else name.rpartition(".")[0]
+
+        class Imports(ast.NodeVisitor):
+            def add(self, imported):
+                if imported in modules and imported != name:
+                    graph[name].add(imported)
+
+            def visit_If(self, node):
+                check = node.test
+                type_only = (isinstance(check, ast.Name) and check.id == "TYPE_CHECKING") or (
+                    isinstance(check, ast.Attribute) and check.attr == "TYPE_CHECKING"
+                )
+                if type_only:
+                    for child in node.orelse:
+                        self.visit(child)
+                else:
+                    self.generic_visit(node)
+
+            def visit_Import(self, node):
+                for item in node.names:
+                    self.add(item.name)
+
+            def visit_ImportFrom(self, node):
+                base = node.module or ""
+                if node.level:
+                    parts = package.split(".")
+                    prefix = ".".join(parts[: len(parts) - node.level + 1])
+                    base = prefix + ("." + base if base else "")
+                for item in node.names:
+                    candidate = base + "." + item.name
+                    self.add(candidate if candidate in modules else base)
+
+        Imports().visit(ast.parse(path.read_text()))
+
+    done, active = set(), []
+
+    def visit(name):
+        assert name not in active, "Circular dependency: " + " -> ".join([*active, name])
+        if name in done:
+            return
+        active.append(name)
+        for dependency in sorted(graph[name]):
+            visit(dependency)
+        active.pop()
+        done.add(name)
+
+    for name in graph:
+        visit(name)
+
+
+def test_composition_shares_one_context_engine_and_repository_index(tmp_path):
+    from kitt.core.runtime import KittRuntime
+    from kitt.core.runtime_config import RuntimeConfig
+
+    runtime = KittRuntime.build(
+        str(tmp_path), RuntimeConfig(history_enabled=False, persistence_enabled=False)
+    )
+    try:
+        assert runtime.context_engine is runtime.processor.context_engine
+        assert runtime.context_engine is runtime.registry.context_engine
+        assert runtime.context_engine.index is runtime.repository_index
+        assert runtime.processor.repository_index is runtime.repository_index
+    finally:
+        runtime.close()
+
+
+def test_workspace_metadata_cannot_redirect_canonical_root(tmp_path):
+    db = HistoryDatabase(tmp_path)
+    try:
+        original = resolve_workspace_identity(db, tmp_path)
+        with db.get_connection() as connection:
+            connection.execute(
+                "UPDATE workspaces SET git_root=? WHERE id=?",
+                (str(tmp_path.parent), original.id),
+            )
+        resolved = resolve_workspace_identity(db, tmp_path)
+        assert resolved.id == original.id
+        assert resolved.canonical_root == tmp_path.resolve()
+    finally:
+        db.close()

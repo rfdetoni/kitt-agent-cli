@@ -4,7 +4,7 @@ from kitt.tools import registry_core as _core
 
 # Read the exact extended registry executed by SafeRuntime, not only its base.
 # Otherwise model-facing schemas silently omit supported bounded host operations.
-from kitt.runtime.safe_runtime import OPERATION_SPECS
+from kitt.runtime.operations import OPERATION_SPECS
 
 
 ToolResult = _core.ToolResult

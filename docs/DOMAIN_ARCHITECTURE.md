@@ -81,3 +81,54 @@ Architecture checks should enforce stable, high-value boundaries rather than cos
 ## Gateway lifecycle consistency
 
 Agent owns the execution wallet and processing privacy policy; Protocol owns grant fields and typed context schemas. The Proxy owns one queued transaction for the initial web turn and any authorized repairs, with process-scoped replay protection and per-generation context acknowledgement. Memory owns durable request receipts. A browser session and a local listening address confer no authority to classify upstream computation as local or to create unbudgeted retries.
+
+## Harness context boundary
+
+Harness context uses the existing service/repository boundary:
+
+- `HarnessRepository.active()` and `iter_active()` select ACTIVE entries belonging to
+  the requested workspace and conversation, plus entries whose corresponding IDs are
+  NULL. An omitted ID grants only NULL-scoped visibility; it never means all
+  workspaces or all conversations. Callers needing session entries must supply both
+  IDs. This intentionally narrows the former unfiltered behavior.
+- `render_harness_prompt()` in `kitt.harness.models` is a pure composition rule.
+  It keeps the existing ordered prefix of whole entries and counts headers and
+  separators toward `max_chars`. Zero disables harness context; a negative budget
+  raises `ValueError`. The budget counts Python string characters, not bytes or
+  model tokens. Stored harness text remains untrusted context, not policy authority.
+- `HarnessService.prompt()` consumes the repository iterator until the first entry
+  that does not fit. The repository context manager owns the SQLite cursor and
+  connection, including early exits and decoding failures. There is no database
+  access for a zero budget.
+
+The renderer needs no network, filesystem, UI or database. Repository tests use
+SQLite to verify actual visibility and cleanup behavior. Python materialization is
+limited to the fitting prefix and the first rejected entry; SQLite may still scan
+and sort all matching rows. This is not a database query-time or per-row size bound.
+
+### Security and performance review of harness context
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| High | High | `HarnessRepository.active` | Missing IDs previously removed scope predicates | Other sessions/workspaces could enter context or refinement previews | Always apply parameterized workspace and conversation predicates | Scope isolation, foreign IDs, inactive entries and refinement-preview regression tests |
+| Medium | High | `HarnessService.prompt` | Separators were omitted from budget accounting | Prompt exceeded the configured character budget | Pure renderer counts the complete output and rejects negative budgets | Unicode, exact-fit, overflow and zero-budget tests |
+| Medium | High | `HarnessService.prompt` | All rows were decoded before checking the budget | Python memory and decoding work grew with the complete matching history | Stream entries and close cursor/connection with structured context managers | Lazy-consumption test and real SQLite early-exit/error cleanup tests |
+
+Read-only selection introduces no write transaction, migration or new shared mutable
+state. Queries bind IDs as data. The in-memory database's existing lock serializes
+access, and file connections retain their existing ownership and cleanup behavior.
+
+## Enforced implementation boundaries
+
+The domain owns the single `WorkspaceIdentity` and file-mutation classification.
+Persistence resolves identity through `history.repository`; domain construction
+never opens SQLite. Shared tool/runtime/skill result contracts are independent
+of executors. Runtime authority metadata is declared in `runtime.operations`,
+so provider schema generation cannot import the execution pipeline. Configuration
+loading, telemetry construction, sandbox broker transport and remote endpoint
+validation have explicit owners rather than reverse imports into their callers.
+
+`tests/test_architecture_boundaries.py` enforces domain import isolation, isolated
+contract loading, runtime import acyclicity and shared context/index composition.
+The audit, changes, security review, API changes and validation evidence are in
+[AGENT_IMPROVEMENTS.md](AGENT_IMPROVEMENTS.md).

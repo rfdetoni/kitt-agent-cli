@@ -11,6 +11,12 @@ from kitt_protocol import (
     MAX_TOOL_ARGUMENT_BYTES,
 )
 
+from kitt.llm.tool_messages import (
+    _SAFE_CALL_ID,
+    normalize_native_tool_messages,
+    openai_tools_from_definitions,
+)
+
 from kitt.llm.domain import (
     ProviderConnectionError,
     ProviderProtocolError,
@@ -20,152 +26,12 @@ from kitt.llm.http_security import read_error_body, secure_urlopen
 from kitt.llm.providers.base import LLMRequest, handle_http_error
 from kitt.llm.providers.openai_chat import OpenAIChatAdapter
 
-_TOOL_LIST_MARKER_RE = re.compile(r"Available host tools?:\s*", re.IGNORECASE)
-_BRIDGE_RE = re.compile(r"<kitt-tool>\s*(\{[\s\S]*\})\s*</kitt-tool>", re.IGNORECASE)
-_SAFE_CALL_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
-_TOOL_FEEDBACK_PREFIXES = (
-    "apply_patch was rejected before approval:",
-    "the host tool call is invalid (",
-    "the python_compute call is invalid (",
-)
-_REQUIRED_ARGS = {
-    "read_file": ("path",),
-    "kitt_runtime": ("operation",),
-    "list_files": ("path",),
-    "repository_map": ("mode",),
-    "artifact_store": ("content",),
-    "search": ("pattern",),
-    "write_file": ("path", "content"),
-    "apply_patch": ("patch",),
-    "run_command": ("argv",),
-    "python_compute": ("code",),
-    "artifact_read": ("artifact_id",),
-    "goal_create": ("objective",),
-    "goal_add_gate": ("command",),
-    "child_spawn": ("task",),
-    "harness_remember": ("text",),
-}
-
-
-
-def _property_schema(name: str, hint: Any) -> Dict[str, Any]:
-    if isinstance(hint, dict):
-        if isinstance(hint.get("type"), str):
-            return dict(hint)
-        return {"type": "object", "additionalProperties": True}
-    text = str(hint or "").lower()
-    if "bool" in text:
-        return {"type": "boolean"}
-    if "int" in text or "number" in text or "token_budget" in name:
-        return {"type": "integer"}
-    if "json object" in text or name in {"arguments", "inputs", "scope"}:
-        return {"type": "object", "additionalProperties": True}
-    return {"type": "string"}
-
-
-def _normalize_parameters(name: str, raw: Any) -> Dict[str, Any]:
-    if isinstance(raw, dict) and raw.get("type") == "object":
-        return dict(raw)
-    source = raw if isinstance(raw, dict) else {}
-    properties: Dict[str, Any] = {}
-    required: List[str] = []
-    for key, hint in source.items():
-        if not isinstance(key, str) or not key:
-            continue
-        properties[key] = _property_schema(key, hint)
-        if key in _REQUIRED_ARGS.get(name, ()):
-            required.append(key)
-    schema: Dict[str, Any] = {
-        "type": "object",
-        "properties": properties,
-        "additionalProperties": True,
-    }
-    if required:
-        schema["required"] = required
-    if (
-        name == "kitt_runtime"
-        and "operation" in properties
-        and "enum" not in properties["operation"]
-    ):
-        from kitt.runtime.safe_runtime import OPERATION_SPECS
-        properties["operation"]["enum"] = list(OPERATION_SPECS)
-    return schema
-
-
-def openai_tools_from_definitions(
-    definitions: Optional[List[Dict[str, Any]]],
-) -> List[Dict[str, Any]]:
-    """Convert structural KITT tool definitions into OpenAI function tools."""
-    result: List[Dict[str, Any]] = []
-    seen = set()
-    for entry in definitions or []:
-        if not isinstance(entry, dict):
-            continue
-        name = entry.get("name")
-        if (
-            not isinstance(name, str)
-            or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", name)
-            or name in seen
-        ):
-            continue
-        seen.add(name)
-        function: Dict[str, Any] = {
-            "name": name,
-            "parameters": _normalize_parameters(name, entry.get("args")),
-        }
-        description = entry.get("description")
-        if isinstance(description, str) and description.strip():
-            function["description"] = description.strip()[:4096]
-        result.append({"type": "function", "function": function})
-    return result
-
 
 def _reject_legacy_tool_contract(system_prompt: Optional[str]) -> None:
     if system_prompt and "Tool Contract:" in system_prompt:
         raise ProviderProtocolError(
             "Legacy textual Tool Contract is not supported; send tool_definitions structurally."
         )
-
-
-def _decode_bridge_call(content: Any) -> Optional[Tuple[str, str, Dict[str, Any], str]]:
-    if not isinstance(content, str):
-        return None
-    match = _BRIDGE_RE.search(content.strip())
-    if not match:
-        return None
-    try:
-        value = json.loads(match.group(1))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(value, dict):
-        return None
-    call_id = value.get("id")
-    name = value.get("name")
-    arguments = value.get("arguments")
-    if (
-        not isinstance(call_id, str)
-        or not _SAFE_CALL_ID.fullmatch(call_id)
-        or not isinstance(name, str)
-        or not isinstance(arguments, dict)
-    ):
-        return None
-    summary = value.get("reasoning_summary")
-    reasoning_summary = (
-        " ".join(summary.split())[:400]
-        if isinstance(summary, str)
-        else ""
-    )
-    return call_id, name, arguments, reasoning_summary
-
-
-def _is_tool_feedback_message(content: Any) -> bool:
-    """Identify KITT-generated execution/preflight feedback for a prior tool call."""
-    if content is None:
-        return False
-    text = str(content).strip().lower()
-    if "result from the host" in text[:512]:
-        return True
-    return any(text.startswith(prefix) for prefix in _TOOL_FEEDBACK_PREFIXES)
 
 
 def _proxy_error_details(body: str) -> Tuple[str, str, bool, str]:
@@ -191,62 +57,6 @@ def _proxy_error_details(body: str) -> Tuple[str, str, bool, str]:
     )
 
 
-def normalize_native_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Restore native assistant.tool_calls -> tool(tool_call_id) from KITT's text loop."""
-    normalized: List[Dict[str, Any]] = []
-    pending_call_id: Optional[str] = None
-    pending_name: Optional[str] = None
-    for message in messages:
-        if not isinstance(message, dict):
-            continue
-        role = str(message.get("role") or "user")
-        content = message.get("content")
-        if role == "assistant":
-            bridged = _decode_bridge_call(content)
-            if bridged:
-                call_id, name, arguments, reasoning_summary = bridged
-                normalized.append({
-                    "role": "assistant",
-                    "content": reasoning_summary or None,
-                    "tool_calls": [{
-                        "id": call_id,
-                        "type": "function",
-                        "function": {
-                            "name": name,
-                            "arguments": json.dumps(
-                                arguments, ensure_ascii=False, separators=(",", ":")
-                            ),
-                        },
-                    }],
-                })
-                pending_call_id = call_id
-                pending_name = name
-                continue
-        if role == "user" and pending_call_id:
-            result_text = "" if content is None else str(content)
-            if _is_tool_feedback_message(result_text):
-                tool_msg: Dict[str, Any] = {
-                    "role": "tool",
-                    "tool_call_id": pending_call_id,
-                    "content": result_text,
-                }
-                if pending_name:
-                    tool_msg["name"] = pending_name
-                normalized.append(tool_msg)
-                pending_call_id = None
-                pending_name = None
-                continue
-            pending_call_id = None
-            pending_name = None
-        clean: Dict[str, Any] = {"role": role, "content": content}
-        for key in ("name", "tool_call_id", "tool_calls"):
-            if key in message:
-                clean[key] = message[key]
-        normalized.append(clean)
-    return normalized
-
-
-
 def _proxy_request_headers(request: LLMRequest) -> dict[str, str]:
     """Build headers for the declared JSON Agent contract."""
     headers = {
@@ -258,7 +68,6 @@ def _proxy_request_headers(request: LLMRequest) -> dict[str, str]:
         headers["Authorization"] = f"Bearer {request.api_key}"
     headers.update(request.extra_headers)
     return headers
-
 
 
 class KittReverseProxyAdapter(OpenAIChatAdapter):

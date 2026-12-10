@@ -21,11 +21,11 @@ def test_broker_worker_reuse_isolation_and_reprovision(tmp_path: Path, monkeypat
     root.mkdir()
     (root / ".kitt").mkdir()
     (root / ".kitt" / "secret").write_text("CONTROL_PLANE")
-    monkeypatch.setenv("KITT_BROKER_DEFAULT_IMAGE", "alpine:3.20")
+    monkeypatch.setenv("KITT_BROKER_DEFAULT_IMAGE", "alpine:latest")
     monkeypatch.delenv("KITT_BROKER_ALLOW_NETWORK", raising=False)
     broker = DockerBroker(str(root), broker_root=str(root))
-    worker = broker._worker_name("alpine:3.20", "workspace-write")
-    readonly = broker._worker_name("alpine:3.20", "read-only")
+    worker = broker._worker_name("alpine:latest", "workspace-write")
+    readonly = broker._worker_name("alpine:latest", "read-only")
     try:
         first = broker.execute({
             "profile": "workspace-write",
@@ -79,9 +79,9 @@ def test_broker_task_worker_cannot_read_parent_workspace(tmp_path: Path, monkeyp
     (task / ".git").write_text("gitdir: /private/root/.git/worktrees/1")
     (task / "task.txt").write_text("task")
     (root / "secret.txt").write_text("BASE_SECRET")
-    monkeypatch.setenv("KITT_BROKER_DEFAULT_IMAGE", "alpine:3.20")
+    monkeypatch.setenv("KITT_BROKER_DEFAULT_IMAGE", "alpine:latest")
     broker = DockerBroker(str(root), broker_root=str(root))
-    name = broker._worker_name("alpine:3.20", "workspace-write", task_rel)
+    name = broker._worker_name("alpine:latest", "workspace-write", task_rel)
     try:
         reply = broker.execute({
             "task_subdir": task_rel,

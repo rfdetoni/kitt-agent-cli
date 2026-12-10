@@ -7,9 +7,24 @@ from typing import List, Dict, Optional, Literal
 
 @dataclass(frozen=True)
 class WorkspaceIdentity:
+    """Persisted workspace ID and canonical root, independent of storage."""
+
     id: str
     canonical_root: Path
     canonical_path_hash: str
+
+    def __getitem__(self, key: str):
+        if key == "id":
+            return self.id
+        if key == "canonical_path_hash":
+            return self.canonical_path_hash
+        if key == "canonical_root":
+            return self.canonical_root
+        if key == "git_root":
+            return str(self.canonical_root)
+        if key == "display_name":
+            return self.canonical_root.name
+        raise KeyError(key)
 
 
 TaskType = Literal[
@@ -202,8 +217,8 @@ class ModelProfile:
     backend: str
     model: str
     base_url: str = "http://localhost:11434"
-    api_key: str = ""
-    credential_ref: Optional[str] = None
+    api_key: str = field(default="", repr=False)
+    credential_ref: Optional[str] = field(default=None, repr=False)
     protocol: Optional[str] = None
     context_window: int = 8192
     max_output_tokens: int = 1200

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from kitt.tools.models import ToolResult
+
 import json
 import logging
 import re
 import threading
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -47,17 +48,6 @@ from kitt.validation.post_edit import PostEditValidator
 
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class ToolResult:
-    success: bool
-    output: str
-    error: Optional[str] = None
-    bytes_count: int = 0
-    truncated: bool = False
-    requires_approval: bool = False
-    metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 class ToolRegistry:
@@ -1006,7 +996,7 @@ class ToolRegistry:
             runtime_operation = str(args.get("operation") or "")
             runtime_args = args.get("arguments")
             if isinstance(runtime_args, dict):
-                from kitt.runtime.core_runtime import OPERATION_SPECS
+                from kitt.runtime.operations import OPERATION_SPECS
 
                 runtime_spec = OPERATION_SPECS.get(runtime_operation)
                 delegated_tool = (

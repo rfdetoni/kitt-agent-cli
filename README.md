@@ -60,11 +60,19 @@ Versão **0.89.13**. Documentação de instalação, arquitetura, configuração
 ## Requirements & compatibility
 
 - Python **3.14+**.
+- SQLite **3.35+** in Python's `sqlite3` module (newer releases are supported).
 - Git for repository workflows.
 - Rust/Cargo is optional for standalone Agent execution; the pure-Python backend remains available.
 - The complete K.I.T.T. ecosystem installer resolves the native/runtime dependencies automatically.
 
 For the full supported stack, prefer installing through [`rfdetoni/kitt`](https://github.com/rfdetoni/kitt).
+
+Dependency declarations use compatibility minimums and updateable channels rather
+than exact package versions or a fixed Protocol commit. Update on demand with
+`uv lock --upgrade` and `uv sync --extra dev`; `uv.lock` records the resolved
+versions and hashes for that run. Install/update optional Wasmtime with
+`python -m pip install --upgrade wasmtime`. SQLite belongs to the Python runtime:
+upgrading the separate `sqlite3` command does not upgrade Python's linked library.
 
 ---
 
@@ -223,8 +231,8 @@ This complements per-child Git worktrees instead of replacing them.
 Dynamic plugin/MCP tools pass a bounded registration contract before becoming
 model-visible: names, handler shape, description and JSON schema are validated,
 built-in tools cannot be shadowed, and another extension cannot take over an
-existing tool name. Mutable GitHub Actions used by install-hygiene are pinned to
-immutable revisions as part of the same supply-chain boundary.
+existing tool name. GitHub Actions follow maintained major release channels. Dependency updates
+are allowed; per-run source revisions and artifact checksums retain provenance.
 
 ### Approval and update lifecycle
 
@@ -664,7 +672,7 @@ estado do Docker não autoriza testes automaticamente. Leia
 Optional VM containers can run a user-provided Windows/Linux ISO or QCOW2 through
 QEMU plus localhost noVNC, without modifying regular `kitt` coding-agent
 execution. Prebuilt Debian RE toolbox tiers (`base`, `wine`, `full`) include
-GDB/LLDB, Wine/MinGW, and (full) pinned Ghidra/Frida plus REA 6.4.0/Node 24.
+GDB/LLDB, Wine/MinGW, and dedicated current Ghidra/Frida images plus REA/Node LTS.
 
 ```sh
 kitt vm container build --runtime podman --image qemu
