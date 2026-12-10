@@ -59,7 +59,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_tool_call('<kitt-tool>{"name":"write_file","arguments":{}</kitt-tool>')
 
-    def test_runtime_schema_retains_operation_catalog(self):
+    def test_runtime_schema_accepts_deferred_operations_without_catalog_import(self):
         from kitt.tools.registry import ToolRegistry
         from kitt.runtime.safe_runtime import OPERATION_SPECS
         registry = object.__new__(ToolRegistry)
@@ -67,7 +67,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         definitions = registry.get_tool_definitions(["kitt_runtime"])
         tools = openai_tools_from_definitions(definitions)
         schema = tools[0]["function"]["parameters"]
-        self.assertEqual(schema["properties"]["operation"]["enum"], list(OPERATION_SPECS))
+        self.assertNotIn("enum", schema["properties"]["operation"])
         self.assertIn("operation", schema["required"])
         self.assertEqual(schema["properties"]["arguments"]["type"], "object")
 
