@@ -1,5 +1,36 @@
 # Performance and benchmark methodology
 
+## Lean P4: on-demand skills and offline learning
+
+The same 600-line skill fixture injected 4,000 characters / 1,025 estimated
+tokens through the previous loader; metadata-only disclosure emits 70 characters /
+17 tokens (98.3% less). Bodies are paged through `skill.call` with `mode=read`;
+binary/env/config requirements and trust are checked before disclosure. Scoped
+guidelines are eligible only for matching target globs, including mandatory rules.
+
+`benchmarks/token_p4_lean.json` retains the original ten-call, nine-tool, 43,000-byte
+workload: 23,554 estimated input tokens versus 114,250 baseline (79.4% less).
+CLI help median is 102.35 ms with nine KITT modules. These are host estimates and
+fresh processes; they do not measure actual provider KV-cache reuse.
+
+`kitt learn probe manifest.json --profile NAME` runs exactly two tool-free local
+completions, with zero recursion and no provider retries. The JSON manifest has
+`name`, `task`, `expected`, `candidate` and `recursion_budget: 0`. An existing
+workspace harness skill is replaced only when both outputs exactly match the
+expected answer and the candidate uses fewer estimated input tokens. Responses
+are redacted artifacts; the intervention ledger records the comparison. The
+returned refinement ID supports `kitt learn undo ID` using existing revision
+history. This validates one supplied task, not general coding quality; it is not
+a worktree execution experiment. No local model server was available for a live
+probe in this run. Existing child results already use `CHILD_RESULT` artifacts;
+parent observation returns artifact references and bounded summaries.
+
+P4 gate: 1,099 tests passed, eight skipped, 142 subtests passed in 30.62 seconds;
+clean-room source guard passed. Security review found no unresolved concrete
+finding in these changes: missing prerequisites fail closed, scoped dependencies
+cannot reintroduce ineligible guidelines, probe files use workspace containment,
+and applying/undoing learned revisions uses existing transactional scope checks.
+
 Performance claims in KITT must be reproducible and scoped to the measured layer.
 
 ## Existing benchmarks
