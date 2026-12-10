@@ -730,7 +730,10 @@ class TurnContextMixin:
             256,
             budget.max_input_tokens
             - TokenCounter.count_tokens(principal_task_prompt)
-            - TokenCounter.count_tokens(base_sys)
+            - (
+                0 if not llm_first_proxy
+                else TokenCounter.count_tokens(base_sys)
+            )
             - 128,
         )
         context_epoch = build_context_epoch(

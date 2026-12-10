@@ -77,6 +77,58 @@ def test_required_structured_context_cannot_silently_overspend():
     with pytest.raises(ValueError, match='Required structured'): builder.build()
 
 
+def test_oversized_tool_schema_keeps_only_complete_definitions():
+    builder = ContextEnvelopeBuilder('turn', max_tokens=100)
+    definitions = [
+        {'type': 'function', 'function': {'name': f'tool_{index}', 'parameters': {'type': 'object'}}}
+        for index in range(8)
+    ]
+    builder.add(
+        ContextKind.TOOL_SCHEMA,
+        {'definitions': definitions, 'instructions': 'Use tools to do the requested work. ' * 20},
+        source='tool-registry', trust=ContextTrust.TRUSTED,
+        stability=ContextStability.BUILD, priority=98,
+    )
+    envelope = builder.build()
+    fitted = envelope.segments[0].body_ref
+    assert fitted['truncated'] is True
+    assert len(fitted['definitions']) < len(definitions)
+    assert all(item in definitions for item in fitted['definitions'])
+
+
+def test_context_budget_reserves_space_for_required_output_contract():
+    builder = ContextEnvelopeBuilder('turn', max_tokens=180)
+    builder.add(
+        ContextKind.SYSTEM_INSTRUCTION, 'system instructions ' * 100,
+        source='kitt', trust=ContextTrust.TRUSTED,
+        stability=ContextStability.BUILD, priority=100,
+    )
+    builder.add(
+        ContextKind.TOOL_SCHEMA,
+        {
+            'definitions': [
+                {'type': 'function', 'function': {'name': f'tool_{i}', 'parameters': {'type': 'object'}}}
+                for i in range(8)
+            ],
+            'instructions': 'Use available tools. ' * 50,
+        },
+        source='tool-registry', trust=ContextTrust.TRUSTED,
+        stability=ContextStability.BUILD, priority=98,
+    )
+    builder.add(
+        ContextKind.OUTPUT_CONTRACT,
+        {'instructions': 'Follow the execution contract. ' * 30, 'planning_mode': False},
+        source='run-coordinator', trust=ContextTrust.TRUSTED,
+        stability=ContextStability.TURN, priority=97,
+    )
+
+    envelope = builder.build()
+    by_kind = {segment.kind: segment for segment in envelope.segments}
+    assert ContextKind.OUTPUT_CONTRACT in by_kind
+    assert by_kind[ContextKind.TOOL_SCHEMA].body_ref['definitions']
+    assert sum(segment.token_cost for segment in envelope.segments) <= 180
+
+
 def test_gateway_grant_reserves_wallet_and_refunds_unused_calls():
     ledger = ExecutionBudgetLedger(ExecutionBudget(max_model_calls=3, max_input_tokens=100, max_output_tokens=100, max_total_tokens=150, max_cost=1, max_duration_ms=1000, max_tool_calls=3, max_subagents=2))
     assert ledger.reserve_model_attempts(max_attempts=3, input_tokens=80) == 3

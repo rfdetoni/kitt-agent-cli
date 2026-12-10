@@ -10,15 +10,11 @@ from kitt.tools.protocol import parse_tool_call
 
 
 class ToolPayloadContractTests(unittest.TestCase):
-    def test_execution_persona_requires_file_bodies_inside_mutation_tool_arguments(self):
-        self.assertIn("FILE/CODE MUTATION PROTOCOL", AGENT_EXECUTION_PERSONA)
-        self.assertIn(
-            "MUST be placed inside the arguments of an actual host mutation tool call",
-            AGENT_EXECUTION_PERSONA,
-        )
-        self.assertIn("never emitted as ordinary assistant text", AGENT_EXECUTION_PERSONA)
-        self.assertIn("complete file content in its arguments", AGENT_EXECUTION_PERSONA)
-        self.assertIn("only after the host has returned evidence", AGENT_EXECUTION_PERSONA)
+    def test_execution_persona_keeps_only_host_authority_contract(self):
+        self.assertIn("user request", AGENT_EXECUTION_PERSONA)
+        self.assertIn("host policy", AGENT_EXECUTION_PERSONA)
+        self.assertIn("host confirmation", AGENT_EXECUTION_PERSONA)
+        self.assertLess(len(AGENT_EXECUTION_PERSONA), 160)
 
     def test_reverse_proxy_tool_turn_uses_structural_schema_only(self):
         tools = openai_tools_from_definitions([

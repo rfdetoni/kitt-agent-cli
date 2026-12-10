@@ -45,22 +45,76 @@ def _token_cost(value: Any) -> int:
 def _truncate_body(body: Any, budget: int) -> Any:
     if _token_cost(body) <= budget:
         return body
-    if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+    if not isinstance(body, dict):
         raise ValueError("Required structured context exceeds the token budget")
-    candidate = {**body, "text": "", "truncated": True}
+    text_key = next(
+        (key for key in ("text", "instructions") if isinstance(body.get(key), str)),
+        None,
+    )
+    if text_key is None:
+        raise ValueError("Required structured context exceeds the token budget")
+    candidate = {**body, text_key: "", "truncated": True}
     if _token_cost(candidate) > budget:
         raise ValueError("Required context metadata exceeds the token budget")
-    text = body["text"]
+    text = body[text_key]
     low, high = 0, len(text)
     # Binary search with a final authoritative serialized-cost check.
     while low < high:
         middle = (low + high + 1) // 2
-        candidate["text"] = text[:middle]
+        candidate[text_key] = text[:middle]
         if _token_cost(candidate) <= budget: low = middle
         else: high = middle - 1
-    candidate["text"] = text[:low]
+    candidate[text_key] = text[:low]
     if _token_cost(candidate) > budget:
         raise ValueError("Required context exceeds the token budget")
+    return candidate
+
+
+def _minimum_body(body: Any) -> Any:
+    if isinstance(body, dict):
+        minimum = dict(body)
+        for key in ("text", "instructions"):
+            if isinstance(minimum.get(key), str):
+                minimum[key] = ""
+        if isinstance(minimum.get("definitions"), list):
+            definitions = minimum["definitions"]
+            minimum["definitions"] = definitions[:1]
+        minimum["truncated"] = True
+        return minimum
+    return body
+
+
+def _fit_tool_schema(body: Any, budget: int) -> Any:
+    """Fit a tool schema without emitting partial tool definitions."""
+    if not isinstance(body, dict) or not isinstance(body.get("definitions"), list):
+        raise ValueError("Required structured context exceeds the token budget")
+    candidate = {**body, "definitions": list(body["definitions"]), "truncated": True}
+    instructions = candidate.get("instructions")
+    if isinstance(instructions, str):
+        candidate["instructions"] = ""
+
+    # Keep a deterministic prefix of complete definitions. Tool selection is
+    # already prioritized by the registry; an advertised tool must stay whole.
+    for definition in reversed(candidate["definitions"]):
+        if _token_cost(candidate) <= budget:
+            break
+        candidate["definitions"].pop()
+    if _token_cost(candidate) > budget:
+        raise ValueError("Required tool schemas exceed the token budget")
+
+    if isinstance(instructions, str) and instructions:
+        candidate["instructions"] = instructions
+        if _token_cost(candidate) > budget:
+            candidate["instructions"] = ""
+            low, high = 0, len(instructions)
+            while low < high:
+                middle = (low + high + 1) // 2
+                candidate["instructions"] = instructions[:middle]
+                if _token_cost(candidate) <= budget:
+                    low = middle
+                else:
+                    high = middle - 1
+            candidate["instructions"] = instructions[:low]
     return candidate
 
 
@@ -121,18 +175,32 @@ class ContextEnvelopeBuilder:
         if self.max_tokens is not None:
             remaining = max(0, int(self.max_tokens))
             fitted: list[ContextSegment] = []
-            for segment in segments:
+            for index, segment in enumerate(segments):
                 # User intent is carried by the user message and retained here for
                 # provenance. It must never be dropped or rewritten for budget.
                 if segment.kind == ContextKind.USER_INTENT:
                     fitted.append(segment)
                     continue
+                future_required = [
+                    item for item in segments[index + 1:]
+                    if item.kind != ContextKind.USER_INTENT and item.priority >= 90
+                ]
+                reserve = sum(
+                    _token_cost(_minimum_body(item.body_ref))
+                    for item in future_required
+                )
                 if segment.token_cost <= remaining:
-                    fitted.append(segment)
-                    remaining -= segment.token_cost
-                    continue
+                    if segment.token_cost <= max(0, remaining - reserve):
+                        fitted.append(segment)
+                        remaining -= segment.token_cost
+                        continue
                 if segment.priority >= 90:
-                    body = _truncate_body(segment.body_ref, remaining)
+                    body_budget = max(0, remaining - reserve)
+                    body = (
+                        _fit_tool_schema(segment.body_ref, body_budget)
+                        if segment.kind == ContextKind.TOOL_SCHEMA
+                        else _truncate_body(segment.body_ref, body_budget)
+                    )
                     fitted.append(
                         ContextSegment(
                             id=segment.id,
@@ -151,7 +219,7 @@ class ContextEnvelopeBuilder:
                             ttl_turns=segment.ttl_turns,
                         )
                     )
-                    remaining = 0
+                    remaining -= _token_cost(body)
             segments = fitted
         return ContextEnvelope(epoch=self.epoch, segments=tuple(segments))
 
