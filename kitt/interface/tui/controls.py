@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from kitt.security.private_state import kitt_home
+
 from pathlib import Path
 def build_controls(ui) -> None:
     from prompt_toolkit.buffer import Buffer
@@ -18,7 +20,7 @@ def build_controls(ui) -> None:
             roots = [
                 Path(app.state.workspace_path) / ".kitt" / "skills",
                 Path(app.state.workspace_path) / ".gemini" / "skills",
-                Path.home() / ".kitt" / "skills",
+                kitt_home() / "skills",
                 Path.home() / ".gemini" / "config" / "plugins",
                 Path.home() / ".gemini" / "antigravity-cli" / "builtin" / "skills",
                 Path.home() / ".claude" / "plugins",

@@ -1,6 +1,8 @@
 """Cost estimation per turn based on token usage and configurable pricing table."""
 from __future__ import annotations
 
+from kitt.security.private_state import kitt_home
+
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,7 +63,7 @@ def _load_pricing_file(path: Path) -> Dict[str, Dict[str, float]]:
 
 def get_merged_pricing(workspace_root: Optional[str] = None) -> Dict[str, Dict[str, float]]:
     merged = dict(DEFAULT_PRICE_TABLE)
-    user_file = Path.home() / ".kitt" / "pricing.json"
+    user_file = kitt_home() / "pricing.json"
     merged.update(_load_pricing_file(user_file))
     if workspace_root:
         ws_file = Path(workspace_root) / ".kitt" / "pricing.json"

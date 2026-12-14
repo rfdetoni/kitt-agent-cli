@@ -1,6 +1,8 @@
 """Scoped capability APIs exposed to plugins based on declared manifest permissions."""
 from __future__ import annotations
 
+from kitt.security.private_state import kitt_home
+
 import json
 import logging
 import os
@@ -36,7 +38,7 @@ class PluginConfigAPI:
 
     def __init__(self, plugin_name: str, config_dir: Optional[Path] = None):
         self.plugin_name = plugin_name
-        self.config_dir = config_dir or (Path.home() / ".kitt" / "config" / "plugins")
+        self.config_dir = config_dir or (kitt_home() / "config" / "plugins")
         self.config_file = self.config_dir / f"{plugin_name}.json"
         self._data: Dict[str, Any] = {}
         self._load()

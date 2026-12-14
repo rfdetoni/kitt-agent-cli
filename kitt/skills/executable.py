@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from kitt.security.private_state import kitt_home
+
 import re
 import time
 from pathlib import Path
@@ -147,7 +149,7 @@ class ExecutableSkillRunner:
         )
         candidates = [
             Path(root_dir) / ".kitt" / "skills" / skill_name,
-            Path.home() / ".kitt" / "skills" / skill_name,
+            kitt_home() / "skills" / skill_name,
             Path(root_dir) / "skills" / skill_name,
             Path(root_dir) / "plugins" / skill_name / "skills" / skill_name,
         ]

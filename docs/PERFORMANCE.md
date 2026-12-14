@@ -574,3 +574,13 @@ fallback remains for profiles without a native tool surface.
 
 This is the first continuation slice, not completion of the integration matrix,
 architecture migration or contrastive coding learning.
+
+### Operator state isolation review
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+|---|---|---|---|---|---|---|
+| Medium | High | `security/private_state.py`, global provider/skill/plugin paths | Several defaults ignored the existing credential-store KITT_HOME override | A supposedly isolated integration run could load or update personal KITT state | Resolve defaults through the existing private-state owner; reject home/root and symlink ancestors | 25 provider/auth/skill/turn isolation tests passed; HOME unchanged, dedicated state remains 0700 |
+
+No persistence format or workspace identity changes. Explicit constructor paths
+retain precedence. Existing private-directory owner/permission checks and secure
+writes remain in place. No dependency or new store was added.

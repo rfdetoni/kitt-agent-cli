@@ -6,6 +6,8 @@ config, and remote authorized_keys MUST use forced-command guest_rpc endpoints.
 """
 from __future__ import annotations
 
+from kitt.security.private_state import kitt_home
+
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -290,7 +292,7 @@ def plan_mission(workspace: Path, relative_mission: str) -> dict:
     root = workspace.resolve(strict=True)
     selected = root / path
     probes = _mission(selected, root)
-    hosts = Path.home() / ".kitt" / "reverse-engineering" / "hosts.json"
+    hosts = kitt_home() / "reverse-engineering" / "hosts.json"
     # Only operator-owned private configuration is accepted.
     if not hosts.is_file():
         return {"ready": False, "probes": probes,

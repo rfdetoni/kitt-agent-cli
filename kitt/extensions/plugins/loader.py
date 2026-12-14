@@ -1,6 +1,8 @@
 """Plugin loader for user-approved immutable snapshots."""
 from __future__ import annotations
 
+from kitt.security.private_state import kitt_home
+
 import asyncio
 import ast
 import importlib.util
@@ -113,7 +115,7 @@ class PluginLoader:
     ):
         self.workspace_root = Path(workspace_root).resolve()
         self.global_plugins_dir = Path(
-            global_plugins_dir or (Path.home() / ".kitt" / "plugins")
+            global_plugins_dir or (kitt_home() / "plugins")
         ).resolve()
         self.builtin_plugins_dir = (
             Path(builtin_plugins_dir).resolve()

@@ -2,7 +2,7 @@
 
 Security-sensitive and user-private runtime state must never derive authority
 from files inside the repository checkout. State is keyed by canonical
-workspace identity and always stored below ~/.kitt.
+workspace identity and stored below the operator-selected private KITT_HOME.
 """
 from __future__ import annotations
 
@@ -27,8 +27,14 @@ def _absolute_unresolved(path: str | Path) -> Path:
 
 
 def kitt_home() -> Path:
-    """Return the single private-state root, always inside the user's home."""
-    return ensure_private_dir(Path.home() / ".kitt")
+    """Use process-owned configuration, never workspace content, for private state."""
+    configured = os.environ.get("KITT_HOME", "").strip()
+    root = _absolute_unresolved(configured) if configured else Path.home() / ".kitt"
+    if root == Path(root.anchor) or root == Path.home():
+        raise PermissionError("KITT_HOME must be a dedicated private-state directory")
+    if any(parent.is_symlink() for parent in (root, *root.parents)):
+        raise PermissionError("KITT_HOME must not contain symlink components")
+    return ensure_private_dir(root)
 
 
 def _validate_private_dir(path: Path) -> None:

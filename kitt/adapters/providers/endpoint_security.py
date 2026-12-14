@@ -6,6 +6,8 @@ non-default origins lives outside the workspace in a user-private state file.
 """
 from __future__ import annotations
 
+from kitt.security.private_state import kitt_home
+
 import json
 import os
 import stat
@@ -74,7 +76,7 @@ class ProviderEndpointTrustStore:
 
     def __init__(self, path: Optional[str | Path] = None):
         self.path = self._absolute_unresolved(
-            path or (Path.home() / ".kitt" / "provider-endpoints.json")
+            path or (kitt_home() / "provider-endpoints.json")
         )
         self._lock = threading.RLock()
 

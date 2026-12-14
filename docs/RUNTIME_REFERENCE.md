@@ -147,3 +147,11 @@ local completions; `kitt learn undo ID` restores the prior harness revision.
 | surface.patch | - | - | no | 0 | - | - |
 | surface.publish | - | - | no | 0 | - | - |
 | test.run | process.run | run_command | yes | 3 | workspace-write | run_command |
+
+`KITT_HOME=/absolute/private/directory` selects private state for the process,
+including provider endpoint trust/cache, workspace persistence, global KITT
+skills and plugins. It leaves the OS home and personal configuration unchanged.
+Existing explicit path arguments still take precedence. Use a dedicated directory;
+the root, home itself and symlink components are rejected. The directory is owned
+by the current user and hardened to 0700. This is an operator environment setting,
+not a workspace instruction or a sandbox substitute.

@@ -1,6 +1,8 @@
 """Catalog service for AI providers and models with Models.dev and offline cache."""
 from __future__ import annotations
 
+from kitt.security.private_state import kitt_home
+
 from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
 
 import json
@@ -158,7 +160,7 @@ class ProviderCatalogService:
         fetch_url: str = MODELS_DEV_URL,
         timeout: float = 5.0,
     ):
-        self.cache_dir = Path(cache_dir or (Path.home() / ".kitt" / "cache")).resolve()
+        self.cache_dir = Path(cache_dir or (kitt_home() / "cache")).resolve()
         self.cache_file = self.cache_dir / "models.dev.json"
         self.ttl_seconds = ttl_seconds
         self.fetch_url = fetch_url

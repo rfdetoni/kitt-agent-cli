@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from kitt.security.private_state import kitt_home
+
 import hashlib
 import re
 import shutil
@@ -99,7 +101,7 @@ class SkillManager:
         self.workspace_skills_dir = self.root_dir / ".kitt" / "skills"  # read-only/untrusted
         state = workspace_state_dir(self.root_dir, "skills")
         self.project_skills_dir = state / "installed"  # user-managed project scope
-        self.global_skills_dir = Path.home() / ".kitt" / "skills"
+        self.global_skills_dir = kitt_home() / "skills"
         self.active_skills_file = state / "active_skills.json"
         self.trust_file = state / "workspace-skill-trust.json"
         if persistence_enabled:
