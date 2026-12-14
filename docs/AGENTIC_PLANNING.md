@@ -6,7 +6,7 @@ Repository discovery belongs to the first execution task. Task execution still r
 
 The sections below document historical releases and do not override the current flow.
 
-> Current wire format: JSON with Agent contract v5. See [0.88.0](RELEASE_0.88.0.md). Examples below describe archived releases and must not be used in active prompts.
+> Current wire format: JSON with Agent contract v5. See [runtime reference](RUNTIME_REFERENCE.md). Examples below describe archived releases and must not be used in active prompts.
 
 # Agent CLI 0.82.0: plans, verification and child containment
 

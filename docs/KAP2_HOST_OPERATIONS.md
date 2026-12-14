@@ -1,4 +1,4 @@
-> Current wire format: JSON with Agent contract v5. See [0.88.0](RELEASE_0.88.0.md). Examples below describe archived releases and must not be used in active prompts.
+> Current wire format: JSON with Agent contract v5. See [runtime reference](RUNTIME_REFERENCE.md). Examples below describe archived releases and must not be used in active prompts.
 
 # KAP/2 host extensions — Agent CLI
 

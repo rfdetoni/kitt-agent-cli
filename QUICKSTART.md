@@ -2,6 +2,11 @@
 
 This guide gets a new user from zero to a validated coding session without requiring knowledge of KITT internals.
 
+Local defaults allow eight model calls, 24 tool calls and $2 per turn. Unknown
+context windows fall back to 32,768 tokens; configure the model's actual window.
+Skills enter context as metadata; read bodies on demand with `skill.call` and
+`mode=read`. Requirements missing from the host hide the affected skill.
+
 ## 1. Requirements
 
 - Python 3.14+
