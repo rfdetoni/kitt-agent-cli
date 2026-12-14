@@ -457,3 +457,33 @@ See [the evaluation](TOKEN_OPTIMIZER_EVALUATION.md) for scope, existing mechanis
 reused, security findings and rejected additions. In particular, a model-facing
 receipt cannot be supplied merely by copying its text into a user message, and
 untrusted output cannot nominate its own recovery artifact.
+
+### Local prefix probe
+
+`benchmarks/local_prefix_cache.py` sent two synthetic requests to loopback Ollama
+with an already-installed 850M tool-capable model. The same 336-byte minimal
+system/tools serialization had the same hash in both requests. The real first
+assistant message, including thinking, was included in the second request. No
+workspace payload was sent. This is a small provider probe, **not** the full
+KITT transcript or a production tool-calling quality test.
+
+| Ollama measurement | Request 1 | Request 2 |
+|---|---:|---:|
+| `prompt_eval_count` | 198 | 206 |
+| `prompt_eval_duration` | 127.394 ms | 7.935 ms |
+| Model load | 2,454 ms | 270.174 ms |
+| Generated tokens | 8 | 8 |
+
+Both requests returned HTTP 200; neither emitted a tool call. Ollama had no
+loaded models before and after the probe. Its metrics endpoint returned 404;
+these counters/timings suggest reuse but **do not prove KV-cache reuse** or
+measure reprocessed-prefix tokens. The script refuses a preloaded model and
+unloads only its selected model afterward. Sanitized counters, request hashes
+and exact hash scope are in `benchmarks/ollama_prefix_cache.json`. No further
+inference requests were made for the atomic-output change.
+
+Security review: the fixed temporary output path now uses a private staging
+file and atomic replacement, avoiding symlink-following overwrites. Two artifact
+tests verify target preservation, mode 0600, rollback and temporary-file cleanup;
+critical Ruff and compileall pass. The probe uses no environment proxy or HTTP
+redirect, and refuses non-loopback destinations.

@@ -1,0 +1,72 @@
+{
+  "endpoint": "http://127.0.0.1:11434",
+  "prefix_serialization": "You are a local prefix-cache benchmark. Use only the supplied tool for the synthetic example; never access real files. Keep the answer brief.\n[{\"function\":{\"description\":\"Read one workspace-relative file.\",\"name\":\"repo.read\",\"parameters\":{\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"type\":\"object\"}},\"type\":\"function\"}]",
+  "prefix_bytes": 336,
+  "prefix_sha256": "498dd6b2f08bf1269c27b5b06f4223e2b88e8e716a9933dff06fb60b9917f58b",
+  "prefix_hash_scope": "Exact UTF-8 bytes of system content + newline + canonical tools JSON; Ollama's rendered/tokenized prompt bytes are not exposed by this API.",
+  "requests": [
+    {
+      "http_status": 200,
+      "request_body_bytes": 647,
+      "request_body_sha256": "5e729048b3f5dbdce08eba7013afe780348927409e63e14e0dd1ad13875f092a",
+      "elapsed_ms": 2657.608,
+      "prefix_sha256": "498dd6b2f08bf1269c27b5b06f4223e2b88e8e716a9933dff06fb60b9917f58b",
+      "prefix_bytes": 336,
+      "prompt_eval_count": 198,
+      "prompt_eval_duration_ns": 127394000,
+      "eval_count": 8,
+      "eval_duration_ns": 34394000,
+      "load_duration_ns": 2454081585,
+      "total_duration_ns": 2657136464,
+      "tool_call_count": 0,
+      "tool_names": [],
+      "message_sha256": "72aa07df708828c7ed441b4546aa53e7b6f2ab6f5c56dffab5e72e43bd7ec232",
+      "assistant_message_used_by_second_request": true,
+      "assistant_thinking_field_present": true,
+      "synthetic_tool_results_added": 0
+    },
+    {
+      "http_status": 200,
+      "request_body_bytes": 786,
+      "request_body_sha256": "2b2d7b20bb9b534f8dd16f24dbe006b9764d66b5e198dfbdef83a01bf10314ad",
+      "elapsed_ms": 352.815,
+      "prefix_sha256": "498dd6b2f08bf1269c27b5b06f4223e2b88e8e716a9933dff06fb60b9917f58b",
+      "prefix_bytes": 336,
+      "prompt_eval_count": 206,
+      "prompt_eval_duration_ns": 7935000,
+      "eval_count": 8,
+      "eval_duration_ns": 32372000,
+      "load_duration_ns": 270173461,
+      "total_duration_ns": 352240870,
+      "tool_call_count": 0,
+      "tool_names": [],
+      "message_sha256": "9896ccada4331de912f33f275ecf6c0183f4c897202e787196b6985cc2fee593"
+    }
+  ],
+  "metrics_before": {
+    "status": 404,
+    "matching_metrics": []
+  },
+  "loaded_model_count_before": 0,
+  "selected_model": {
+    "name": "inference-optimization/GLM-5.2-0.8B-A0.8B:latest",
+    "size_bytes": 578152393,
+    "parameter_size": "850M",
+    "quantization_level": "unknown",
+    "capabilities": [
+      "tools",
+      "thinking",
+      "completion"
+    ]
+  },
+  "metrics_after_requests": {
+    "status": 404,
+    "matching_metrics": []
+  },
+  "prefix_hashes_identical": true,
+  "cache_interpretation": "Ollama prompt_eval counters and latency are recorded; no KV-cache reuse is inferred unless a cache-specific metric appears.",
+  "loaded_model_count_before_unload": 1,
+  "unload_request_elapsed_ms": 48.253,
+  "loaded_model_count_after_unload": 0,
+  "measurement_scope": "Synthetic minimal-tool prefix; not the full KITT execution transcript. No cache-specific server metric was exposed."
+}
