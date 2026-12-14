@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 1.0.2 — lean v2 runtime and context optimization
+
+- Factor consumed tool results and mutations behind durable host receipts, compact tables, and reversible compaction tiers.
+- Route supported local prompt caches by conversation, calibrate input budgets from measured usage, and defer optional runtime extensions.
+- Enforce domain and application ownership boundaries, read-only fallback planning, and bounded native coding learn trials.
+
 ## 1.0.1 — context budgeting for local OpenAI-compatible models
 
 - Reserve budget for every required context segment so tool schemas cannot starve the output contract.
