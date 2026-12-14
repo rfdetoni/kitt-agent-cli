@@ -44,6 +44,7 @@ from kitt.security.capabilities import CAP_REPO_WRITE
 from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_call
 from kitt.tools.models import ToolResult
 from kitt.tools.safe_python import parse_python_compute_call
+from kitt.prompts import host_message
 
 
 logger = logging.getLogger("kitt.core.turn_processor")
@@ -304,7 +305,7 @@ class TurnToolLoopMixin:
                     return
                 execution_messages.append({
                     "role": "user",
-                    "content": (
+                    "content": host_message(
                         "[KITT OUTPUT LIMIT RECOVERY]\n"
                         "The previous response exceeded the provider output budget. "
                         "Produce one smaller complete next action from the current evidence. "
@@ -324,7 +325,7 @@ class TurnToolLoopMixin:
                     return
                 execution_messages.append({
                     "role": "user",
-                    "content": "The host tool call is invalid (" + str(exc) + "). Continue from the existing host receipts without repeating completed actions.",
+                    "content": host_message("The host tool call is invalid (" + str(exc) + "). Continue from the existing host receipts without repeating completed actions."),
                 })
                 full_response = ""
                 continue
@@ -414,7 +415,7 @@ class TurnToolLoopMixin:
                     return
                 execution_messages.extend([
                     {"role": "assistant", "content": full_response},
-                    {"role": "user", "content": f"The python_compute call is invalid ({exc}). Do not use python_compute for this task. Continue with a valid host tool envelope or answer directly."},
+                    {"role": "user", "content": host_message(f"The python_compute call is invalid ({exc}). Do not use python_compute for this task. Continue with a valid host tool envelope or answer directly.")},
                 ])
                 continue
 
@@ -429,7 +430,7 @@ class TurnToolLoopMixin:
                         return
                     execution_messages.extend([
                         {"role": "assistant", "content": full_response},
-                        {"role": "user", "content": f"The host tool call is invalid ({exc}). Return one valid complete tool envelope, or answer directly."},
+                        {"role": "user", "content": host_message(f"The host tool call is invalid ({exc}). Return one valid complete tool envelope, or answer directly.")},
                     ])
                     continue
                 if general_call is None and not request.tool_definitions and effective_agent_route != "agent-loop":
@@ -459,7 +460,7 @@ class TurnToolLoopMixin:
                         malformed_calls += 1
                         execution_messages.extend([
                             {"role": "assistant", "content": full_response},
-                            {"role": "user", "content": f"You did not call any tools to modify {candidate_files[0]}. Call kitt_runtime with operation repo.write_file or patch.apply and the complete arguments so the host can apply the change."},
+                            {"role": "user", "content": host_message(f"You did not call any tools to modify {candidate_files[0]}. Call kitt_runtime with operation repo.write_file or patch.apply and the complete arguments so the host can apply the change.")},
                         ])
                     limit_msg = detect_chat_limit_message(full_response)
                     if limit_msg:
@@ -492,7 +493,7 @@ class TurnToolLoopMixin:
                             return
                         execution_messages.extend([
                             {"role": "assistant", "content": full_response},
-                            {"role": "user", "content": (
+                            {"role": "user", "content": host_message(
                                 "[KITT HOST TOOL REQUIRED]\n"
                                 "You emitted final_response without calling any host tool. "
                                 "ChatGPT Web's own container/tools are not the KITT workspace. "
@@ -524,8 +525,8 @@ class TurnToolLoopMixin:
                                     return
                                 execution_messages.extend([
                                     {"role": "assistant", "content": full_response},
-                                    {"role": "user", "content": json.dumps({"host_completion": "BLOCKED", "host_execution": host,
-                                        "next_action": "Inspect the plan and run registered verification; report blockers if execution cannot continue."})},
+                                    {"role": "user", "content": host_message(json.dumps({"host_completion": "BLOCKED", "host_execution": host,
+                                        "next_action": "Inspect the plan and run registered verification; report blockers if execution cannot continue."}))},
                                 ])
                                 continue
                     break
@@ -669,7 +670,7 @@ class TurnToolLoopMixin:
                 )
                 execution_messages.extend([
                     {"role": "assistant", "content": full_response},
-                    {"role": "user", "content": retry_hint + " Retry with one complete envelope."},
+                    {"role": "user", "content": host_message(retry_hint + " Retry with one complete envelope.")},
                 ])
                 continue
             if tool_name == "python_compute":
@@ -968,7 +969,7 @@ class TurnToolLoopMixin:
                     {"role": "assistant", "content": full_response},
                     {
                         "role": "user",
-                        "content": (
+                        "content": host_message(
                             "[KITT POLICY DENIAL]\n"
                             f"The host policy denied {operation or tool_name}: {tool_result.error}\n"
                             "Do not retry the same denied host command. For an autonomous workspace "
@@ -1105,9 +1106,11 @@ class TurnToolLoopMixin:
                 wrapper_suffix=tool_suffix,
             )
 
-            host_message = {"role": "user", "content": tool_prefix + output_str + tool_suffix}
-            execution_messages.append(host_message)
-            host_results.append(host_message)
+            host_result_message = {
+                "role": "user", "content": tool_prefix + output_str + tool_suffix
+            }
+            execution_messages.append(host_result_message)
+            host_results.append(host_result_message)
             if _reverse_proxy_identity(exe_profile) is None:
                 compact_executed_tool_calls(
                     execution_messages, host_results=host_results,

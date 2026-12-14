@@ -983,7 +983,7 @@ class TurnContextMixin:
         live_context = "" if llm_first_proxy else lower_context_envelope(
             context_envelope, cache_regions=frozenset({
                 CacheRegion.SESSION_PREFIX, CacheRegion.LIVE_ZONE, CacheRegion.UNCACHED,
-            }),
+            }), label_host=True,
         )
         request_messages = []
         if live_context:

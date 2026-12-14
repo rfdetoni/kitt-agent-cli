@@ -34,12 +34,15 @@ def test_goal_progress_scaffold_is_not_repository_query():
 
 def test_re_snapshot_is_bounded_and_does_not_expand_authority(tmp_path):
     snapshot = capability_snapshot_for_prompt("in the guest linux kitt re list stubs", tmp_path)
-    assert '"linux_network":"none"' in snapshot
-    assert '"guest_git_push":false' in snapshot
+    assert "linux_network=none" in snapshot
+    assert "guest_git_push=no" in snapshot
     assert "stage-wine --approve" in snapshot
     assert "approval_granted" not in snapshot
+    # No fingerprint, host paths or raw JSON for the model to decode.
+    assert "id=" not in snapshot and "~/.local" not in snapshot
+    assert not snapshot.lstrip().startswith("{")
     ordinary = capability_snapshot_for_prompt("write a Python unit test", tmp_path)
-    assert '"re_lab":' not in ordinary
+    assert "RE lab:" not in ordinary
 
 
 def test_reverse_proxy_tool_envelope_has_no_legacy_xml(tmp_path):

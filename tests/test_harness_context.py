@@ -67,8 +67,9 @@ def test_prompt_budget_includes_separators(harness):
     repo, service, workspace, _, _, _ = harness
     for name in ("a", "b"):
         repo.add("KNOWLEDGE", "WORKSPACE", name, "é", "user", workspace)
-    first = "[WORKSPACE/a]\né"
-    both = first + "\n\n[WORKSPACE/b]\né"
+    both = service.prompt(workspace, max_chars=100000)
+    first = both.split("\n\n")[0]
+    assert "source=user" in first and "confidence=1.00" in first
     assert service.prompt(workspace, max_chars=len(both) - 1) == first
     assert service.prompt(workspace, max_chars=len(both)) == both
     assert service.prompt(workspace, max_chars=0) == ""
@@ -99,7 +100,7 @@ def test_renderer_is_pure_and_stops_at_first_nonfitting_entry():
         yield entry
         raise AssertionError("entries beyond the budget must not be consumed")
 
-    expected = "[WORKSPACE/a]\né"
+    expected = "[WORKSPACE/a source=user confidence=1.00 created=unknown version=1]\né"
     assert render_harness_prompt(entries(), len(expected)) == expected
     assert render_harness_prompt(entries(), len(expected) - 1) == ""
     assert render_harness_prompt(entries(), 0) == ""
@@ -111,7 +112,13 @@ def test_prompt_does_not_decode_rows_beyond_budget(harness):
         entry = repo.add("KNOWLEDGE", "WORKSPACE", name, "content", "user", workspace)
     with repo.db.get_connection() as conn:
         conn.execute("UPDATE harness_entries SET evidence_json='invalid' WHERE id=?", (entry.id,))
-    expected = "[WORKSPACE/a]\ncontent"
+    from datetime import datetime, timezone
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    expected = (
+        f"[WORKSPACE/a source=user confidence=1.00 created={today} version=1]"
+        "\ncontent"
+    )
     assert service.prompt(workspace, max_chars=len(expected)) == expected
 
 

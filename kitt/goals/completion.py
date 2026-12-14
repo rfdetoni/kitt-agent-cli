@@ -105,6 +105,50 @@ class AutonomousCompletionEngine:
 
         criteria = list(getattr(goal, "success_criteria", None) or [])
         gates = list(getattr(goal, "gates", None) or [])
+        feedback = str(state.get("feedback") or "").strip()
+        iteration = state.get("iteration")
+        if feedback and isinstance(iteration, int) and iteration >= 1:
+            # Later iterations get only the delta: what failed, the criteria
+            # still owed and the output shape. The full contract (tool-use
+            # lectures, examples) was already delivered on the first pass and
+            # repeating it every turn dilutes the feedback that matters.
+            delta = [
+                str(base_prompt or "").strip(),
+                "",
+                "[KITT COMPLETION DELTA]",
+                "Previous verification failed. Correct these remaining gaps; "
+                "do not redo parts that are already valid:",
+                _bounded(feedback, 8000),
+            ]
+            if bool(state.get("stagnated")):
+                delta.append(
+                    "STAGNATION DETECTED: use a materially different diagnostic "
+                    "or implementation strategy instead of repeating the "
+                    "previous approach."
+                )
+                if int(state.get("stagnation_streak", 0) or 0) >= 3:
+                    delta.append(
+                        "Escalate diagnosis: inspect additional runtime "
+                        "evidence and delegate a focused diagnostic child task "
+                        "when child capability is available."
+                    )
+            if criteria:
+                delta.append("Success criteria still owed:")
+                delta.extend(f"- {criterion}" for criterion in criteria)
+                delta.append(
+                    "After the required host tool actions and their receipts, "
+                    "return one result object with fields status, criteria "
+                    "(exact criterion text, satisfied, host evidence) and "
+                    "summary; use INCOMPLETE for anything not proven."
+                )
+            if gates:
+                delta.append(
+                    "Quality gates rerun after this turn: "
+                    + ", ".join(
+                        str(getattr(gate, "name", "QualityGate")) for gate in gates
+                    )
+                )
+            return "\n".join(delta).strip()
         blocks = [
             str(base_prompt or "").strip(),
             "",
@@ -128,7 +172,6 @@ class AutonomousCompletionEngine:
                 argv = " ".join(getattr(gate, "argv", None) or [])
                 blocks.append(f"- {getattr(gate, 'name', 'QualityGate')}: {argv}")
 
-        feedback = str(state.get("feedback") or "").strip()
         if feedback:
             blocks.extend(
                 [

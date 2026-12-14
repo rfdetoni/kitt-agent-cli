@@ -51,7 +51,7 @@ def compact_executed_tool_calls(
             or following.get("role") != "user" or id(following) not in eligible):
             continue
         result = str(following.get("content") or "")
-        if _HOST_RESULT_MARKER not in result.partition("\n")[0].casefold() and not result.startswith("[KITT TOOL RECEIPT]"):
+        if _HOST_RESULT_MARKER not in result[:512].casefold() and not result.startswith("[KITT TOOL RECEIPT]"):
             continue
         try:
             call = parse_tool_call(content, explicit_only=True)

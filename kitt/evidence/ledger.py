@@ -191,7 +191,10 @@ class SessionLedger:
         tool_definitions: list[dict[str, Any]] | None = None,
         context_envelope: dict[str, Any] | None = None,
     ) -> SessionEventRecord:
+        from kitt.prompts import PROMPT_VERSION
+
         payload = {
+            "prompt_version": PROMPT_VERSION,
             "system_prompt": system_prompt,
             "messages": _jsonable(messages),
             "route": route,

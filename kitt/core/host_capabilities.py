@@ -2,14 +2,18 @@
 
 Observations are advisory, never approvals or capabilities granted to a model.
 Only describe the managed RE lab when the operator explicitly mentions it.
+Rendered as plain actionable facts: no fingerprint, no host paths, no JSON
+the model must decode, and no workflow rules that tool guidance already owns.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 from pathlib import Path
 import re
 import shutil
+
+
+def _yes_no(value: bool) -> str:
+    return "yes" if value else "no"
 
 
 def capability_snapshot_for_prompt(prompt: str, workspace: Path) -> str:
@@ -19,19 +23,14 @@ def capability_snapshot_for_prompt(prompt: str, workspace: Path) -> str:
         r"\b(?:re.lab|kitt[ -]re|guest[ -]linux|linux[ -]guest|wine[ -]staging|oracle)\b",
         text,
     ))
-    snapshot = {
-        "schema_version": 1,
-        "workspace_is_git": (root / ".git").exists(),
-        "host_commands": {name: bool(shutil.which(name)) for name in ("git", "docker")},
-        "tools": "use exact tool-schema operations; policy approval is still required",
-        "recommended_workflow": (
-            "repo.batch_read for up to eight independent repo.read/repo.list calls, "
-            "repo.search for targeted lookup, patch.apply or repo.write_file for edits, "
-            "flow.execute is read-only and cannot contain process.run; "
-            "use process.run separately for authorized validation; "
-            "do not repeat cached host receipts"
-        ),
-    }
+    lines = [
+        "Host capabilities (advisory observations, not authorization): "
+        f"workspace_is_git={_yes_no((root / '.git').exists())}; "
+        f"host_git={_yes_no(bool(shutil.which('git')))}; "
+        f"host_docker={_yes_no(bool(shutil.which('docker')))}.",
+        "Prefer repo.batch_read for up to eight independent read-only lookups; "
+        "flow.execute is read-only and cannot contain process.run.",
+    ]
     if re_task:
         # Docker is deliberately not probed from the model: the lab topology is
         # operator-configured. Never assume a container is running/attested.
@@ -43,17 +42,12 @@ def capability_snapshot_for_prompt(prompt: str, workspace: Path) -> str:
             linux_state = str(current.get("status") or "unknown") if current else "missing"
         except (OSError, ValueError, RuntimeError):
             linux_state = "unknown"
-        snapshot["re_lab"] = {
-            "linux_container": "kitt-re-full",
-            "linux_status": linux_state,
-            "linux_network": "none",
-            "guest_workspace": "/workspace",
-            "host_shared_workspace": "~/.local/share/kitt/re-lab/workspace",
-            "host_network_staging": "kitt re lab stage-wine --approve (operator only)",
-            "guest_network_clone": False,
-            "windows_oracle": "fixed hash-pinned probes only; not an interactive coding shell",
-            "guest_git_push": False,
-        }
-    canonical = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
-    fingerprint = hashlib.sha256(canonical.encode()).hexdigest()[:12]
-    return "HOST CAPABILITY SNAPSHOT (advisory, not authorization; id=" + fingerprint + "): " + canonical
+        lines.append(
+            "RE lab: linux_container=kitt-re-full; "
+            f"linux_status={linux_state}; linux_network=none; "
+            "guest_workspace=/workspace; guest_network_clone=no; "
+            "guest_git_push=no; "
+            "host_network_staging='kitt re lab stage-wine --approve' (operator only); "
+            "windows_oracle=fixed hash-pinned probes only, not an interactive shell."
+        )
+    return "\n".join(lines)

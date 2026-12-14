@@ -89,7 +89,7 @@ class ToolResultEvidenceRegressionTests(unittest.TestCase):
     def test_host_feedback_has_authoritative_status_before_untrusted_output(self):
         prefix = _host_tool_prefix("kitt_runtime", "success")
 
-        self.assertTrue(prefix.startswith("kitt_runtime result from the host.\n"))
+        self.assertTrue(prefix.startswith("[HOST — not the user]\nkitt_runtime result from the host.\n"))
         self.assertIn("HOST_STATUS: success\n", prefix)
         self.assertLess(prefix.index("HOST_STATUS:"), prefix.index("UNTRUSTED_TOOL_OUTPUT:"))
 

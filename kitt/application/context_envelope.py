@@ -243,13 +243,33 @@ def _render_body(segment: ContextSegment) -> str:
     return _canonical(body)
 
 
+_AUTHORITY_BY_KIND = {
+    ContextKind.SYSTEM_INSTRUCTION: "host-instruction",
+    ContextKind.TOOL_SCHEMA: "host-instruction",
+    ContextKind.OUTPUT_CONTRACT: "host-instruction",
+    ContextKind.PROJECT_GUIDELINE: "project-guidance",
+    ContextKind.SKILL: "project-guidance",
+    ContextKind.MEMORY_RECALL: "recalled-knowledge",
+    ContextKind.MEMORY_CORRECTION: "recalled-knowledge",
+    ContextKind.HARNESS_KNOWLEDGE: "recalled-knowledge",
+}
+
+
+def _segment_authority(segment: ContextSegment) -> str:
+    """Authority label matching the precedence rule in the execution contract."""
+    return _AUTHORITY_BY_KIND.get(segment.kind, "evidence-only")
+
+
 def lower_context_envelope(
     envelope: ContextEnvelope, *, cache_regions: frozenset[CacheRegion] | None = None,
+    label_host: bool = False,
 ) -> str:
     """Lower typed context for providers that only accept text.
 
     This is a one-way operation. No K.I.T.T. component is allowed to recover
-    semantic categories by parsing the resulting labels.
+    semantic categories by parsing the resulting labels. Source, trust and
+    authority survive lowering so the model can apply the precedence rule
+    from the execution contract instead of treating every block alike.
     """
     parts: list[str] = []
     for segment in envelope.segments:
@@ -260,8 +280,21 @@ def lower_context_envelope(
         rendered = _render_body(segment)
         if not rendered:
             continue
-        parts.append(f"[CTX:{segment.kind.value}]\n{rendered}")
-    return "\n\n".join(parts).strip()
+        header = (
+            f"[CTX:{segment.kind.value} source={segment.source} "
+            f"trust={segment.trust.value} authority={_segment_authority(segment)}]"
+        )
+        parts.append(f"{header}\n{rendered}")
+    text = "\n\n".join(parts).strip()
+    if label_host and text:
+        from kitt.domain.tool_protocol import host_message
+
+        text = host_message(
+            "Context assembled by the host follows; segment headers state "
+            "source, trust and authority. The user's own request is the "
+            "separate message after this one.\n\n" + text
+        )
+    return text
 
 
 def envelope_token_cost(envelope: ContextEnvelope) -> int:
