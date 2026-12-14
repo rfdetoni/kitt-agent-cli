@@ -721,3 +721,20 @@ unsafe paths, missing sandbox, application/history/undo and state cleanup. The
 scripted model in that check is deterministic; this is not live Qwen4 learning
 proof. The separate opt-in live experiment remains required. No new dependency,
 store, global configuration change or authorization bypass was introduced.
+
+### Complete observational requests without inventing pending work
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| Medium | High | `core/turn_tool_helpers.py:_tool_feedback_suffix` | First read-only feedback implied that a write was still required | Qwen repeated successful reads until the bounded stall checkpoint | Tell the model to answer and stop when the receipt fulfills the request; retain the confirmed-mutation requirement for requested writes | Read/list/search/batch feedback regression and real two-turn read/automatic-compaction experiment |
+
+The change modifies host guidance only. Capability intersection, approval binding,
+mutation checks and stall limits stay enforced. It adds no state, IO, worker or
+resource lifetime. The live fixture uses synthetic consumed history: host history
+estimates decreased from 23,131 to 4,384 tokens with exact source recovery and two
+completed native-read turns. These estimates do not measure provider cache savings.
+The original negative capture is retained: its verifier compared context and
+execution contracts together. Independent verification rehashed each serialized
+contract and confirmed stability within each route. Evidence remains under the
+private `/tmp/kitt-rustingstrata-evidence` directory until a sanitized report is
+committed. The wider Lean mission, especially architectural migration, is open.

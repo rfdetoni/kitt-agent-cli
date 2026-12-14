@@ -401,8 +401,8 @@ def _tool_feedback_suffix(discovery_streak: int, tool_calls: int, operation: str
                 "Execute a permitted next step or report the blocker; "
                 "do not repeat discovery commands.")
     if tool_calls == 1 and operation in _OBSERVATIONAL_ACTIONS:
-        return ("\nA read-only receipt is not evidence of a requested write. "
-                "Continue only with the necessary permitted action.")
+        return ("\nIf this fulfills the request, answer and stop. "
+                "A requested write still requires confirmed host mutation.")
     return ""
 
 

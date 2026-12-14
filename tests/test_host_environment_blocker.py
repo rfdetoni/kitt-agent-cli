@@ -61,6 +61,13 @@ class HostEnvironmentBlockerTests(unittest.TestCase):
         self.assertIn("repo.batch_read", instruction)
         self.assertIn("handles.resolve", instruction)
 
+    def test_first_read_can_finish_without_implying_a_write(self):
+        from kitt.core.turn_tool_helpers import _tool_feedback_suffix
+        for operation in ("repo.read", "repo.search", "repo.batch_read", "repo.list"):
+            instruction = _tool_feedback_suffix(0, 1, operation)
+            self.assertIn("If this fulfills the request, answer and stop", instruction)
+            self.assertIn("requires confirmed host mutation", instruction)
+
     def test_other_failures_can_be_replanned_or_retried(self):
         self.assertFalse(_nonretryable_host_environment_failure(
             "kitt_runtime", {"operation": "process.run"}, "pytest returned exit code 1",
