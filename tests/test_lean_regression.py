@@ -88,3 +88,41 @@ def test_disclosure_is_bounded_and_does_not_grant_capabilities(tmp_path):
         assert not runtime.execute("runtime.capabilities", {"operations": ["invalid"]}).success
     finally:
         registry.close()
+
+
+@pytest.mark.parametrize("response", [
+    'hello.txt\n```text\nREPLACED\n```',
+    '<write_file path="hello.txt">REPLACED</write_file>',
+    'hello.txt\n<<<<<<< SEARCH\nORIGINAL\n=======\nREPLACED\n>>>>>>> REPLACE',
+])
+def test_native_tool_turn_never_interprets_prose_as_a_mutation(tmp_path, response):
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.core.turn_command import TurnCommand
+    from kitt.core.turn_events import ToolStarted, TurnCompleted
+    from kitt.core.autonomy_policy import AutonomyPolicy
+    from kitt.domain.entities import ModelProfile
+    from kitt.history.service import HistoryService
+
+    class Client:
+        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture")
+
+        def chat_stream(self, messages, **kwargs):
+            assert kwargs["tool_definitions"]
+            yield response
+
+    target = tmp_path / "hello.txt"
+    target.write_text("ORIGINAL\n")
+    history = HistoryService(str(tmp_path))
+    conversation = history.new_conversation()
+    processor = build_turn_processor(str(tmp_path), execution_client=Client(), history_service=history,
+                                    config=RuntimeConfig(persistence_enabled=False))
+    processor.registry.policy.autonomy = AutonomyPolicy.preset("autonomous")
+    try:
+        events = list(processor.run_turn(TurnCommand(conversation["id"], "Read hello.txt and report its content.")))
+        assert isinstance(events[-1], TurnCompleted), events[-1]
+        assert not any(isinstance(event, ToolStarted) for event in events)
+        assert target.read_text() == "ORIGINAL\n"
+    finally:
+        processor.close()
+        processor.registry.close()
+        history.db.close()

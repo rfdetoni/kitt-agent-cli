@@ -547,3 +547,30 @@ an on-disk registry index with persistence disabled. Explicit shared assembly,
 an in-memory index and identity/cleanup tests fix that inconsistency. Authorization,
 single-use approvals, sandbox, scoped artifacts and secret handling retain their
 existing execution paths. No shared mutable factory singleton was introduced.
+
+## RustingStrata continuation — native response authority
+
+Baseline `69349a46`: 1,141 tests passed, eight environment-dependent skips and
+142 subtests; compileall, cleanroom and both deterministic benchmark gates passed.
+The unchanged launcher served RustingStrata 1.8.1 (`1e07b24a`), alias `qwen4`,
+Qwen4-35B-A3B-abliterated-UD-IQ2_XS, context 65,536, KV q4, chunk 256,
+reasoning low / budget 1,024, on an RTX 2060 (6 GiB). No competing instance
+was present. Full private logs live outside the checkout.
+
+The initial real turn read a disposable `hello.txt` through a native tool call.
+Three requests carried 1,033 / 1,162 / 1,379 prompt tokens, with respectively
+0 / 1,029 / 1,280 cached tokens reported by the server usage log. This is actual
+per-request KV reuse, separate from the deterministic host estimate. System/tools
+hash stayed constant. The old adapter dropped cache details and timings.
+
+The response's fenced file content was then interpreted as another tool proposal.
+The plan denied that write; it did not happen. Native-tool turns now accept only
+explicit tool envelopes and skip the legacy prose-to-patch finalizer. Text-only
+fallback remains for profiles without a native tool surface.
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+|---|---|---|---|---|---|---|
+| High | High | `core/turn_tool_loop.py`, `core/turn_finalization.py` | File examples/prose could become mutation proposals despite a native tool surface | With write authority, a quoted answer could overwrite a workspace file | Require explicit calls and disable prose patch inference for native turns | Real read exposed the proposal; three autonomous regression cases cover fences, XML-like text and SEARCH/REPLACE |
+
+This is the first continuation slice, not completion of the integration matrix,
+architecture migration or contrastive coding learning.

@@ -421,7 +421,7 @@ class TurnToolLoopMixin:
             general_call = None
             if python_args is None:
                 try:
-                    general_call = parse_tool_call(full_response, explicit_only=effective_agent_route == "agent-loop")
+                    general_call = parse_tool_call(full_response, explicit_only=bool(request.tool_definitions) or effective_agent_route == "agent-loop")
                 except (ValueError, TypeError) as exc:
                     malformed_calls += 1
                     if malformed_calls > self.config.max_malformed_tool_recoveries:
@@ -432,7 +432,7 @@ class TurnToolLoopMixin:
                         {"role": "user", "content": f"The host tool call is invalid ({exc}). Return one valid complete tool envelope, or answer directly."},
                     ])
                     continue
-                if general_call is None and effective_agent_route != "agent-loop":
+                if general_call is None and not request.tool_definitions and effective_agent_route != "agent-loop":
                     # Fallback 1: check if user asked to edit a specific file and model returned a markdown code block
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
                     if not candidate_files:
