@@ -258,7 +258,7 @@ class DeterministicFallbackPlanner:
                 candidate_symbols=task.symbols,
                 preferred_paths=task.paths,
                 enabled_tools=[
-                    "read_file", "run_command", "repository_map",
+                    "read_file", "search", "run_command", "repository_map",
                     "artifact_read", "artifact_store",
                 ],
                 instruction_modules=task.technologies,
@@ -270,6 +270,7 @@ class DeterministicFallbackPlanner:
             "write_file",
             "apply_patch",
             "read_file",
+            "search",
             "run_command",
             "repository_map",
             "python_compute",

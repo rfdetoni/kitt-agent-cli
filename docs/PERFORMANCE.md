@@ -639,3 +639,21 @@ environment-dependent skips (Docker/autopilot/container, QEMU cloud-localds,
 explicit Ollama preparation). Compileall, production-source cleanroom and critical
 Ruff passed. Both deterministic benchmark gates passed separately from the real
 read evidence; neither mock benchmark proves model quality or live KV savings.
+
+### Fallback repository search (2026-12-14)
+
+The first expanded live run is rejected as integration evidence: its execution
+client used qwen4, but the standalone harness left the router/classifier at its
+Ollama defaults. A classifier 404 activated the deterministic fallback. That
+exposed an independent fallback-plan omission: implementation and container-test
+plans allowed repository reads but excluded search. Both fallback branches now
+include the existing search tool. Explicit caller/child capabilities, role
+intersection, approval and path policy continue to constrain execution.
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| Medium | High | `context_filter/fallback.py:generate_plan` | Mutation/container fallback omitted search | Discovery failed closed and model spent requests compensating | Include the existing bounded search tool in those repository plans | Fallback capability regression covers implementation/debug/container tests and absence of network capability |
+
+No persistence format, shared mutable state, process lifetime or query bounds
+change. The live harness must configure every used route explicitly before its
+next run; the rejected run is retained privately, not counted as a pass.

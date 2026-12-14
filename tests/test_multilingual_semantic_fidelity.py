@@ -94,3 +94,13 @@ class LiteralSemanticsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_fallback_keeps_repository_search_available_before_edits_and_validation():
+    from kitt.domain.entities import SemanticTask
+    from kitt.security.capabilities import CAP_REPO_SEARCH, capabilities_for_tools
+    planner = DeterministicFallbackPlanner()
+    for intent, technologies in (("IMPLEMENT", []), ("DEBUG", []), ("TEST", ["docker"])):
+        plan = planner.generate_plan(SemanticTask(original_prompt="inspect project", intent=intent, technologies=technologies))
+        assert CAP_REPO_SEARCH in capabilities_for_tools(plan.enabled_tools)
+        assert "network.access" not in capabilities_for_tools(plan.enabled_tools)
