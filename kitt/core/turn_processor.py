@@ -692,14 +692,12 @@ class TurnProcessor(
     ) -> str:
         if not enabled_tools:
             return "No host tools are enabled. Answer directly."
+        from kitt.runtime.argument_contracts import lean_argument_guidance
         guidance = (
             "Use kitt_runtime with operation and arguments. "
-            "repo.read: path,start_line,end_line. "
-            "repo.list: path. repo.search: query. "
-            "repo.batch_read: calls[{id,operation,arguments}], maximum 8 read-only calls. "
-            "repo.write_file: path,content; inspect existing files before replacing. "
-            "patch.apply: patch, SEARCH/REPLACE or unified diff. "
-            "process.run: argv,cwd; no shell or file mutation through commands. "
+            + lean_argument_guidance() + " "
+            "Inspect existing files before replacing; patch supports SEARCH/REPLACE or unified diff. "
+            "Commands use argv without shell or file mutation. "
             "runtime.capabilities: discover other operations and their argument schemas. "
             "Host policy controls permissions, sandbox and approvals. "
             "Paths are workspace-relative; use Git commands to inspect protected .git. "

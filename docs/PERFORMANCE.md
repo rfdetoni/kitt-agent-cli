@@ -657,3 +657,25 @@ intersection, approval and path policy continue to constrain execution.
 No persistence format, shared mutable state, process lifetime or query bounds
 change. The live harness must configure every used route explicitly before its
 next run; the rejected run is retained privately, not counted as a pass.
+
+### Inline contracts from one source (2026-12-14)
+
+`runtime.argument_contracts.lean_argument_guidance()` renders the seven inline
+operations, their fields, and the bounded batch entry shape from the contracts
+already consumed by discovery/execution. Native `request.tools` remains the
+single generic function; text fallback consumes the same rendered guidance and
+wire schema. No conditional/duplicated native schema was added.
+
+The unchanged deterministic ten-call workload now estimates 24,166 input tokens
+versus 23,356 before this rendering (+810, or +81/request); this remains 78.85%
+below the historical 114,250 baseline. System prompt: 360 estimated tokens;
+startup median 158.49 ms, ten KITT modules. System+tools hash remains identical
+across all ten requests and the follow-up turn. These are host/mock measurements,
+not provider usage or a cache-improvement claim. Evidence is the reproducible
+`benchmarks/token_regression.py --check` output.
+
+Security/resource review: rendering uses the fixed execution-owned dictionaries,
+performs no IO, introduces no mutable cache or ownership change, and preserves
+approval/capability enforcement. A regression changes a contract field and proves
+that the inline renderer follows it; existing schema/fallback tests also pass.
+No additional concrete security/concurrency/data-integrity defect was found.

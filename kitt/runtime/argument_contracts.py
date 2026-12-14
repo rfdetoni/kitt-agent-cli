@@ -182,3 +182,17 @@ LEAN_ARGUMENT_CONTRACTS: dict[str, dict[str, Any]] = {
     "repo.batch_read": BATCH_READ_ARGUMENTS,
 }
 LEAN_ARGUMENT_CONTRACTS["process.run"]["additionalProperties"] = False
+
+
+def lean_argument_guidance() -> str:
+    """Render the inline loadout from the same seven contracts as discovery."""
+    rows = []
+    for operation, contract in LEAN_ARGUMENT_CONTRACTS.items():
+        schema = contract.get("oneOf", [contract])[0]
+        fields = ",".join(schema["properties"])
+        rows.append(f"{operation}: {fields}.")
+        if operation == "repo.batch_read":
+            calls = schema["properties"]["calls"]
+            entry_fields = ",".join(calls["items"]["oneOf"][0]["properties"])
+            rows.append(f"Batch entries use {entry_fields}; maximum {calls['maxItems']} read-only calls.")
+    return " ".join(rows)

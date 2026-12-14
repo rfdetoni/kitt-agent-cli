@@ -126,3 +126,13 @@ def test_native_tool_turn_never_interprets_prose_as_a_mutation(tmp_path, respons
         processor.close()
         processor.registry.close()
         history.db.close()
+
+
+def test_inline_guidance_tracks_the_execution_contract_source(monkeypatch):
+    from kitt.runtime.argument_contracts import LEAN_ARGUMENT_CONTRACTS, lean_argument_guidance
+    for operation, contract in LEAN_ARGUMENT_CONTRACTS.items():
+        schema = contract.get("oneOf", [contract])[0]
+        assert f"{operation}: {','.join(schema['properties'])}." in lean_argument_guidance()
+    changed = {"properties": {"sentinel_from_handler": {"type": "string"}}}
+    monkeypatch.setitem(LEAN_ARGUMENT_CONTRACTS, "repo.read", changed)
+    assert "repo.read: sentinel_from_handler." in lean_argument_guidance()
