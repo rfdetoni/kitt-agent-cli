@@ -5,10 +5,11 @@ import json
 import logging
 from typing import Any, Dict, Optional
 
+from kitt.domain.tokens import TokenCounter
+from kitt.runtime.progressive import compact_model_result
 from kitt.runtime.safe_runtime import SafeRuntime
 from kitt.tools.handlers import ToolContext, ToolHandler
 from kitt.tools.handlers.system import PATCH_INTEGRITY_KEY
-
 
 logger = logging.getLogger(__name__)
 
@@ -181,11 +182,39 @@ class SafeRuntimeHandler(ToolHandler):
                 kind="kitt_runtime",
             )
 
-        output = (
-            json.dumps(result.data, ensure_ascii=False)
-            if isinstance(result.data, (dict, list))
-            else str(result.data or "")
-        )
+        projected = None
+        if result.success and operation in {"repo.search", "repo.list"}:
+            search_view = str(operation_args.get("view", "files") or "files").strip().lower()
+            if operation == "repo.list" or search_view in {"matches", "detail", "detailed"}:
+                projected = compact_model_result(
+                    result.data,
+                    operation,
+                    artifact_store=ctx.registry.artifacts,
+                    workspace_id=ctx.workspace_id,
+                    conversation_id=ctx.conversation_id,
+                    turn_id=ctx.turn_id,
+                )
+        if projected is not None:
+            output, projection_metadata = projected
+            metadata.update(projection_metadata)
+        else:
+            output = (
+                json.dumps(
+                    result.data,
+                    ensure_ascii=False,
+                    separators=(",", ":") if metadata.get("aci_progressive") else None,
+                )
+                if isinstance(result.data, (dict, list))
+                else str(result.data or "")
+            )
+            if result.success and operation in {"repo.search", "repo.list"}:
+                output_tokens = TokenCounter.count_tokens(output)
+                if not metadata.get("aci_progressive"):
+                    metadata.update({
+                        "raw_estimated_tokens": output_tokens,
+                        "output_estimated_tokens": output_tokens,
+                        "tokens_saved": 0,
+                    })
         return ToolResult(
             success=result.success,
             output=output,

@@ -487,3 +487,28 @@ file and atomic replacement, avoiding symlink-following overwrites. Two artifact
 tests verify target preservation, mode 0600, rollback and temporary-file cleanup;
 critical Ruff and compileall pass. The probe uses no environment proxy or HTTP
 redirect, and refuses non-loopback destinations.
+
+### Recoverable search/list tables
+
+`benchmarks/tool_views.json` records synthetic fixtures through the real
+ArtifactStore. Exact detailed search rows, including surrounding lines, reduce
+**718 → 552 tokens (−23.1%)**; 20 list entries reduce **365 → 292 (−20.0%)**.
+The actual scoped recovery locator is included. A single-entry list remains
+unchanged at 20 tokens and creates no artifact. Unknown shapes, failed storage
+and projections below 10% savings preserve the original result. These isolated
+tool-body numbers are not whole-turn measurements.
+
+The existing default file summary now preserves all diagnostics and durable
+match recovery. Its **718 → 240** comparison is against full matches, not the
+previous unsafe summary. The old helper could discard context without archival
+and report positive savings even when its output grew. This Medium-severity,
+high-confidence finding is fixed by persist-before-lowering and exact emitted
+serialization accounting; tests cover failed archival, no-gain bypass, complete
+row reconstruction, real hydration, cross-conversation denial and handler output.
+
+Final integrated proof: **1,137 passed, 8 skipped, 142 subtests in 30.97s**;
+cleanroom, compileall, critical Ruff and `git diff --check` pass. Both the main
+and repeated-result benchmark gates pass. `benchmarks/token_optimizer.json`
+records **23,356 tokens** (unchanged by the search/list-only feature), **279**
+system tokens, the same cross-turn prefix, and help **93.03 ms / 10 KITT modules**.
+This fresh-process latency has uncontrolled filesystem caches.

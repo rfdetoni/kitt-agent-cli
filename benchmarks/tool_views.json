@@ -1,0 +1,77 @@
+{
+  "method": {
+    "counter": "kitt.domain.tokens.TokenCounter.count_tokens",
+    "serialization": "json.dumps(value, ensure_ascii=False); compact views use separators=(',', ':')",
+    "archive": "real temporary ArtifactStore; redacted original stored before view replacement",
+    "acceptance": "actual projected output, including scoped artifacts.hydrate locator, must save >=10% TokenCounter tokens",
+    "limitation": "synthetic bounded fixtures; no workspace or production tool output"
+  },
+  "cases": {
+    "search_matches_table_12_hits_4_paths": {
+      "input_sha256": "ac376c559d065a1089fc86c7e2f69e56b1e3680a4858fa631557ff733950035f",
+      "raw_bytes": 2802,
+      "raw_tokens": 718,
+      "view_sha256": "120e0c2dce8d0c0bffc69b801be0cd5a0a0d5e6475321b1338376e77b5632dfe",
+      "view_bytes": 2154,
+      "view_tokens": 552,
+      "saved_bytes": 648,
+      "saved_tokens": 166,
+      "reduction_percent": 23.12,
+      "artifact_locator": {
+        "operation": "artifacts.hydrate",
+        "artifact_id_chars": 36,
+        "artifact_id_sha256": "af131c2e8d2ff916555c4b58e393bbad83c10549a45a4c2814b8cfbc51d1a2e8",
+        "paging": "offset=offset+bytes_returned while has_more"
+      }
+    },
+    "search_default_files_12_hits_4_paths": {
+      "input_sha256": "ac376c559d065a1089fc86c7e2f69e56b1e3680a4858fa631557ff733950035f",
+      "raw_bytes": 2802,
+      "raw_tokens": 718,
+      "view_sha256": "04e8a4e9e5b027590d5603a97ad6ca53fcd7273993805f2866796d9040d754a2",
+      "view_bytes": 937,
+      "view_tokens": 240,
+      "saved_bytes": 1865,
+      "saved_tokens": 478,
+      "reduction_percent": 66.57,
+      "artifact_locator": {
+        "operation": "artifacts.hydrate",
+        "artifact_id_chars": 36,
+        "artifact_id_sha256": "33d27446b2d75a2bbb5f604179b0b7e66ba7ae104e85d4c2b6639b81629d9a1e",
+        "paging": "offset=offset+bytes_returned while has_more"
+      }
+    },
+    "list_table_20_entries": {
+      "input_sha256": "3503d7a32e9a7745df43394693fabde35a9b3531eae804f6ebe6793b0749caad",
+      "raw_bytes": 1425,
+      "raw_tokens": 365,
+      "view_sha256": "3811b46b19af1411e4a69c20415796ba2dc5d0fd8a500f04867095a88d7ed072",
+      "view_bytes": 1141,
+      "view_tokens": 292,
+      "saved_bytes": 284,
+      "saved_tokens": 73,
+      "reduction_percent": 20.0,
+      "artifact_locator": {
+        "operation": "artifacts.hydrate",
+        "artifact_id_chars": 36,
+        "artifact_id_sha256": "5ca1a90a38df85846efda870c7b92ffe9b9c4feb83e06c8d704a35d27c627668",
+        "paging": "offset=offset+bytes_returned while has_more"
+      }
+    },
+    "small_list_noop_1_entry": {
+      "input_sha256": "5341eae4d608a4d7aa006664adb5d69e7bbd98fa175014b29012ed1be74d8152",
+      "raw_bytes": 78,
+      "raw_tokens": 20,
+      "view_sha256": "5341eae4d608a4d7aa006664adb5d69e7bbd98fa175014b29012ed1be74d8152",
+      "view_bytes": 78,
+      "view_tokens": 20,
+      "saved_bytes": 0,
+      "saved_tokens": 0,
+      "reduction_percent": 0.0,
+      "artifact_locator": null,
+      "projection_applied": false,
+      "artifact_written": false,
+      "reason": "lossless table plus locator did not meet the 10% threshold"
+    }
+  }
+}

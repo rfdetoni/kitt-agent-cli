@@ -50,12 +50,46 @@ tokens (−0.8% additional; −79.6% from the 114,250-token P0 baseline). Repeat
 outputs are a distinct workload; their larger savings must not be generalized
 to sessions that mostly return unique evidence.
 
+## Search and list projections
+
+Supported detailed search/list results use tagged JSON tables with explicit
+columns, ordered rows and every original diagnostic field in `meta`. Search
+paths occur once in an indexed path array. Decoding restores every row value,
+including match text and surrounding lines. Unknown row shapes stay unchanged.
+The original redacted JSON is persisted first; the model output includes a
+scoped `artifacts.hydrate` locator and paging instructions. Storage failure or
+less than 10% savings preserves the original output.
+
+`benchmarks/tool_views.json` measures synthetic bounded fixtures with the real
+ArtifactStore. The comparison includes the actual recovery locator:
+
+| Fixture | Full result tokens | Projected tokens | Reduction |
+|---|---:|---:|---:|
+| Detailed search: 12 hits / 4 paths | 718 | 552 | 23.1% |
+| List: 20 entries | 365 | 292 | 20.0% |
+| List: one entry | 20 | 20 | No projection |
+| Search: default files view | 718 | 240 | 66.6% versus full matches |
+
+The last row compares full matches with a progressive summary; it is **not** an
+incremental win over the previous default summary. That old summary already
+discarded match context, could lose diagnostics without archival, and could
+overstate savings. It now retains diagnostics and a recoverable original, and
+reports only the measured serialization difference. Small results may remain
+detailed when a safe summary costs more. These fixture gains are not added to
+the multi-file benchmark percentage.
+
+Integrated validation: **1,137 passed, 8 skipped, 142 subtests**; cleanroom,
+compileall, critical Ruff and both benchmark gates passed. The final multi-file
+measurement is **23,356 estimated tokens**, stable system/tools across turns,
+279 system tokens and **93.03 ms / 10 KITT modules** for fresh-process help.
+
 ## Evidence and security review
 
 | Severity | Confidence | Location | Problem / impact | Secure fix | Validation |
 |---|---|---|---|---|---|
 | Medium | High | `application/evict_payloads.py` | A receipt could replace a result without durable storage; output text could masquerade as an artifact locator. | Persist redacted originals and use only the returned scoped artifact ID. | Storage-failure, forged-locator and real recovery tests. |
 | Medium | High | `core/turn_tool_loop.py` | Text headers alone could classify user input as host output. | Pass the actual host message objects to assistant/result eviction. | User-imitation and forged-receipt tests. |
+| Medium | High | `runtime/progressive.py` | The default summary could discard match context/diagnostics without recovery and overstate saved tokens. | Archive first, preserve diagnostics, compare exact emitted serialization and keep raw output on failure. | Actual scoped hydration, cross-conversation denial, failed-store, no-gain and handler-serialization tests. |
 
 Workspace containment, approvals, child capabilities, sandboxing and egress
 checks remain in the existing execution path. Artifact writes use the existing

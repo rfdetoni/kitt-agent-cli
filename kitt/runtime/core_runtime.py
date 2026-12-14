@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from kitt.runtime.models import SafeRuntimeResult
-
-import json
 import hashlib
-
+import json
 import time
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, Optional, Set
@@ -12,8 +9,9 @@ from typing import Any, Dict, Optional, Set
 from kitt.context_engine.context_map import ContextMapBuilder
 from kitt.domain.entities import FileSnapshot
 from kitt.integrations.lsp import LanguageServerClient
-from kitt.runtime.handles import ContextHandleResolver
 from kitt.runtime.argument_contracts import (
+    MAX_OUTPUT_TOKENS,
+    MIN_OUTPUT_TOKENS,
     READ_DEFAULT_MAX_TOKENS,
     READ_DEFAULT_WINDOW_LINES,
     SEARCH_DEFAULT_CONTEXT_LINES,
@@ -23,30 +21,28 @@ from kitt.runtime.argument_contracts import (
     SEARCH_MAX_CONTEXT_LINES,
     SEARCH_MAX_PER_FILE,
     SEARCH_MAX_RESULTS,
-    MIN_OUTPUT_TOKENS,
-    MAX_OUTPUT_TOKENS,
 )
+from kitt.runtime.handles import ContextHandleResolver
+from kitt.runtime.models import SafeRuntimeResult
 from kitt.runtime.operations import BASE_OPERATION_REGISTRY as OPERATION_REGISTRY
-
-from kitt.runtime.programmatic_flow import ProgrammaticToolFlow
-from kitt.runtime.program_runtime import BoundedProgramRuntime
 from kitt.runtime.persistent_program import PersistentProgramSessions
-from kitt.runtime.recipe_runtime import ReadOnlyRecipeService
-from kitt.runtime.workspace_review import WorkspaceReview
+from kitt.runtime.program_runtime import BoundedProgramRuntime
+from kitt.runtime.programmatic_flow import ProgrammaticToolFlow
 from kitt.runtime.progressive import apply_progressive_search_view
-from kitt.tools.build_detector import BuildDetector
+from kitt.runtime.recipe_runtime import ReadOnlyRecipeService
 from kitt.runtime.retrieval_guard import RetrievalGuard
 from kitt.runtime.state import RuntimeStateStore
-from kitt.security.control_plane import control_plane_paths
-from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
-from kitt.security.risk_budget import is_automatic_origin
+from kitt.runtime.workspace_review import WorkspaceReview
 from kitt.security.capabilities import (
     CAP_CONTROL_PLANE_WRITE,
     CAP_NETWORK_ACCESS,
     CAP_PROCESS_RUN,
     CAP_REPO_WRITE,
 )
-
+from kitt.security.control_plane import control_plane_paths
+from kitt.security.risk_budget import is_automatic_origin
+from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
+from kitt.tools.build_detector import BuildDetector
 
 OPERATION_SPECS = OPERATION_REGISTRY
 
@@ -731,7 +727,14 @@ class SafeRuntime:
                 automatic_budget_reserved,
             )
             if op == "repo.search":
-                result = apply_progressive_search_view(result, args)
+                result = apply_progressive_search_view(
+                    result,
+                    args,
+                    artifact_store=self.artifacts,
+                    workspace_id=self.workspace_id,
+                    conversation_id=self.conversation_id,
+                    turn_id=turn_id,
+                )
             if op in {"repo.read", "repo.search"}:
                 result = self.retrieval_guard.observe(op, args, result)
             elif result.success and op in {"repo.edit_symbol", "repo.create_directory", "patch.apply"}:
@@ -1052,6 +1055,7 @@ class SafeRuntime:
             requested_cwd = args.get("cwd", ".")
             if task is not None:
                 from pathlib import PurePosixPath
+
                 from kitt.tools.process_runner import ProcessRunner
                 relative = PurePosixPath(str(requested_cwd))
                 if relative.is_absolute() or ".." in relative.parts:
