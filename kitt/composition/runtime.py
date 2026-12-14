@@ -911,9 +911,9 @@ class KittRuntime:
             ("artifacts", None, getattr(self.artifacts, "close", None)),
             ("events", None, getattr(self.events, "close", None)),
             (
-                "repository_index",
+                "context_engine",
                 None,
-                getattr(self.repository_index, "close", None),
+                getattr(self.context_engine, "close", None),
             ),
             ("database", None, getattr(self.database, "close", None)),
         ):
@@ -961,7 +961,7 @@ class KittRuntime:
             ("metrics", getattr(self.metrics, "close", None)),
             ("artifacts", getattr(self.artifacts, "close", None)),
             ("events", getattr(self.events, "close", None)),
-            ("repository_index", getattr(self.repository_index, "close", None)),
+            ("context_engine", getattr(self.context_engine, "close", None)),
             ("database", getattr(self.database, "close", None)),
         ):
             try:

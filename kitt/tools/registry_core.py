@@ -79,7 +79,8 @@ class ToolRegistry:
         self.post_edit_validator = PostEditValidator(
             self.root_path, self.process_runner
         )
-        self.context_engine = context_engine or ContextEngine(
+        self._owns_context_engine = context_engine is None
+        self.context_engine = context_engine if context_engine is not None else ContextEngine(
             repository_index=RepositoryIndex(self.root_path)
         )
 
@@ -140,7 +141,7 @@ class ToolRegistry:
             self.process_manager = None
         with self._browser_gateway_lock:
             self._browser_gateways.clear()
-        if self.context_engine is not None:
+        if self._owns_context_engine and self.context_engine is not None:
             try:
                 self.context_engine.close()
             except Exception:

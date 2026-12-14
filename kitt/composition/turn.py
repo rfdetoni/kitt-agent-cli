@@ -72,15 +72,18 @@ def build_turn_processor(
         )
     )
 
-    with ExitStack() as cleanup:
+    cleanup = ExitStack()
+    try:
         if registry is None and context_engine is None:
             index = RepositoryIndex(root, in_memory=not config.persistence_enabled)
             cleanup.callback(index.close)
             context_engine = ContextEngine(
                 repository_index=index, persistence_enabled=config.persistence_enabled
             )
+            cleanup.callback(context_engine.close)
         if registry is None:
             registry = ToolRegistry(root_dir=str(root), context_engine=context_engine)
+            cleanup.callback(registry.close)
         context_engine = (
             context_engine
             if context_engine is not None
@@ -123,6 +126,7 @@ def build_turn_processor(
             log_reducer=LogReducer(),
             surface_selector=ToolSurfaceSelector(),
             model_client_factory=LLMClient,
+            dispose=cleanup.close,
             context_client=context_client,
             execution_client=execution_client,
             event_callback=event_callback,
@@ -133,5 +137,7 @@ def build_turn_processor(
             workspace_id=workspace_id,
             enable_context_summary=enable_context_summary,
         )
-        cleanup.pop_all()
         return processor
+    except BaseException:
+        cleanup.close()
+        raise

@@ -268,3 +268,37 @@ def test_failed_turn_assembly_closes_only_its_owned_index(monkeypatch, tmp_path)
         assert not borrowed._closed
     finally:
         borrowed.close()
+
+
+def test_successful_turn_shutdown_preserves_borrowed_engine(tmp_path):
+    from kitt.composition.turn import build_turn_processor
+    from kitt.context_engine.engine import ContextEngine
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.index.repository import RepositoryIndex
+
+    index = RepositoryIndex(tmp_path, in_memory=True)
+    engine = ContextEngine(index)
+    try:
+        processor = build_turn_processor(str(tmp_path), context_engine=engine,
+                                        config=RuntimeConfig(persistence_enabled=False))
+        processor.close()
+        processor.close()
+        processor.registry.close()
+        assert engine.index is index and not index._closed
+    finally:
+        engine.close()
+
+
+def test_standalone_turn_shutdown_disposes_owned_registry_and_engine(tmp_path):
+    from unittest.mock import Mock
+    from kitt.composition.turn import build_turn_processor
+    from kitt.core.runtime_config import RuntimeConfig
+
+    processor = build_turn_processor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False))
+    index = processor.context_engine.index
+    manager = Mock()
+    processor.registry.process_manager = manager
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        list(executor.map(lambda _: processor.close(), range(8)))
+    assert index._closed and processor.context_engine.index is None
+    manager.close.assert_called_once()

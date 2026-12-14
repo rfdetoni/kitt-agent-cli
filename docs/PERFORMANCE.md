@@ -53,6 +53,22 @@ tests exercise the modules owned by this distribution.
 
 Application/domain separation remains incomplete.
 
+## Turn resource ownership
+
+Standalone turn composition retains its ExitStack for shutdown, including its
+registry, engine and index. Injected resources remain with their caller. Registry
+shutdown closes an engine only when it created that engine; the runtime closes
+its own shared engine after consumers stop. Processor disposal is serialized and
+idempotent. Resource cleanup failures propagate instead of disappearing.
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| Medium | High | `kitt/core/turn_processor.py`, `kitt/tools/registry_core.py`, `kitt/composition/turn.py` | Consumers closed borrowed context engines and successful assembly discarded ownership | Another consumer could lose its shared index; process resources could remain open | Retain composition-owned cleanup callbacks and close only owned engines; runtime owns shared-engine disposal | Successful/failed assembly, borrowed-index preservation, concurrent idempotent disposal; 31 focused tests passed |
+
+The full suite after this slice passed 1,168 tests and 142 subtests, with the same
+eight environment-dependent skips. Those skips are not live integration proof.
+No permissions, path containment, capabilities or process sandbox were relaxed.
+
 ## Lean P5: executable regression gates
 
 `python benchmarks/token_regression.py --check --output benchmarks/token_p5_lean.json`

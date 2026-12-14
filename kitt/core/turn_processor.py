@@ -119,6 +119,7 @@ class TurnProcessor(
         log_reducer: Any,
         surface_selector: Any,
         model_client_factory: Callable,
+        dispose: Callable[[], None],
         context_client: Optional[LLMClient] = None,
         execution_client: Optional[LLMClient] = None,
         event_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
@@ -149,6 +150,8 @@ class TurnProcessor(
         self.log_reducer = log_reducer
         self.surface_selector = surface_selector
         self.model_client_factory = model_client_factory
+        self._dispose = dispose
+        self._dispose_lock = threading.Lock()
         self.diff_applier = registry.applier
         self.session_state = SessionState()
         self.pending_actions: Dict[str, PendingAction] = {}
@@ -240,12 +243,11 @@ class TurnProcessor(
         self.close()
 
     def close(self):
-        self._closed = True
-        if hasattr(self, "context_engine") and self.context_engine:
-            try:
-                self.context_engine.close()
-            except Exception:
-                pass
+        with self._dispose_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._dispose()
 
     def _cancel_requested(self, turn_id: str) -> bool:
         guard = getattr(self, "turn_guard", None)
