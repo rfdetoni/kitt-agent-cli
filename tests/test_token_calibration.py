@@ -43,3 +43,48 @@ def test_model_calibration_is_restored_and_conversations_are_isolated(tmp_path):
         processor.close()
         processor.registry.close()
         db.close()
+
+
+def test_usage_survives_turn_callback_and_is_recorded_once(tmp_path):
+    from kitt.core.turn_command import TurnCommand
+    from kitt.core.turn_events import TurnCompleted
+    from kitt.history.service import HistoryService
+
+    class Client:
+        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture")
+
+        def chat_stream(self, messages, **kwargs):
+            observation = {"prompt_tokens": 100, "completion_tokens": 3,
+                           "prompt_tokens_details": {"cached_tokens": 90},
+                           "timings": {"prompt_n": 10, "prompt_ms": 12.5}}
+            kwargs["usage_callback"](observation)
+            kwargs["usage_callback"](observation)
+            yield "Done."
+
+    db, events, conversation = _ledger(tmp_path)
+    history = HistoryService(str(tmp_path), db=db)
+    processor = build_turn_processor(str(tmp_path), execution_client=Client(), history_service=history,
+                                     config=RuntimeConfig(persistence_enabled=False))
+    processor.event_ledger = events
+    try:
+        result = list(processor.run_turn(TurnCommand(conversation, "Say done.")))
+        assert isinstance(result[-1], TurnCompleted), result[-1]
+        observation = events.latest_event(conversation, "ContextCacheObserved").payload
+        assert observation["prompt_tokens"] == 100
+        assert observation["new_prefill_tokens"] == 10
+        assert observation["timings"]["prompt_ms"] == 12.5
+        assert len(observation["request_id"]) == 32
+        with db.get_connection() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM session_events WHERE conversation_id=? AND event_type='ContextCacheObserved'", (conversation,)).fetchone()[0] == 1
+    finally:
+        processor.close()
+        processor.registry.close()
+        db.close()
+
+
+def test_numeric_telemetry_does_not_exempt_credentials_from_redaction():
+    from kitt.domain.redaction import redact_value
+    assert redact_value({"prompt_tokens": 100, "cached_tokens": 90, "access_token": 1234,
+                         "prompt_tokens_secret": 100, "input_tokens": "credential"}) == {
+        "prompt_tokens": 100, "cached_tokens": 90, "access_token": "[REDACTED]",
+        "prompt_tokens_secret": "[REDACTED]", "input_tokens": "[REDACTED]"}

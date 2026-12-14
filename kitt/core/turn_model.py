@@ -230,6 +230,7 @@ class TurnModelMixin:
             except Exception:
                 pass
 
+        request_id = ""
         provider_usage: Dict[str, object] = {}
         cache_observation_recorded = False
         calibration_recorded = False
@@ -279,6 +280,11 @@ class TurnModelMixin:
                         "ContextCacheObserved",
                         {
                             "cached_tokens": cached_tokens,
+                            "prompt_tokens": measured,
+                            "completion_tokens": provider_usage.get("completion_tokens"),
+                            "new_prefill_tokens": max(0, measured - cached_tokens) if type(measured) is int else None,
+                            "timings": provider_usage.get("timings", {}),
+                            "request_id": request_id,
                             "prefix_tokens": prefix_tokens,
                             "route": route,
                             "provider": str(
@@ -332,6 +338,7 @@ class TurnModelMixin:
                 )
 
         def _invoke_chat_stream(msgs, sys_prompt):
+            nonlocal request_id
             request_id = uuid.uuid4().hex
             logical_ids = getattr(self, "_logical_request_ids", None)
             if logical_ids is not None:

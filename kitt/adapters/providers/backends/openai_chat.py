@@ -4,6 +4,7 @@ from __future__ import annotations
 from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
 
 import json
+import math
 import re
 import socket
 import threading
@@ -197,6 +198,24 @@ def openai_models_url(base_url: Optional[str], default: str = DEFAULT_OPENAI_URL
     return f"{base}/v1/models"
 
 
+def _response_usage(body: dict) -> dict:
+    """Only bounded numeric telemetry crosses the provider usage boundary."""
+    usage = body.get("usage")
+    if not isinstance(usage, dict):
+        return {}
+    result = {key: value for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+              if type(value := usage.get(key)) is int and 0 <= value <= 1_000_000_000}
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict) and type(cached := details.get("cached_tokens")) is int and 0 <= cached <= 1_000_000_000:
+        result["prompt_tokens_details"] = {"cached_tokens": cached}
+    timings = body.get("timings")
+    if isinstance(timings, dict):
+        result["timings"] = {key: value for key in ("cache_n", "prompt_n", "prompt_ms", "predicted_n", "predicted_ms")
+                             if type(value := timings.get(key)) in (int, float)
+                             and 0 <= value <= 1_000_000_000_000 and math.isfinite(value)}
+    return result
+
+
 class OpenAIChatAdapter:
     """Adapter for OpenAI Chat Completions API (/v1/chat/completions)."""
 
@@ -215,12 +234,7 @@ class OpenAIChatAdapter:
 
         usage = body.get("usage")
         if isinstance(usage, dict) and request.usage_callback is not None:
-            request.usage_callback({
-                key: value for key, value in usage.items()
-                if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
-                and isinstance(value, int) and not isinstance(value, bool)
-                and value >= 0
-            })
+            request.usage_callback(_response_usage(body))
 
         choices = body.get("choices", [])
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -400,12 +414,7 @@ class OpenAIChatAdapter:
                         raise ProviderProtocolError("OpenAI streaming error: " + sanitize_remote_text(message))
                     usage = chunk.get("usage")
                     if isinstance(usage, dict) and request.usage_callback is not None:
-                        request.usage_callback({
-                            key: value for key, value in usage.items()
-                            if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
-                            and isinstance(value, int) and not isinstance(value, bool)
-                            and value >= 0
-                        })
+                        request.usage_callback(_response_usage(chunk))
                     choices = chunk.get("choices", [])
                     if (
                         not isinstance(choices, list)

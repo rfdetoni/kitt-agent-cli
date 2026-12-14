@@ -269,3 +269,33 @@ class TestProviderRuntimeContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRustingStrataUsage(unittest.TestCase):
+    def test_stream_and_nonstream_preserve_only_bounded_numeric_usage(self):
+        usage = {"prompt_tokens": 1033, "completion_tokens": 144, "total_tokens": 1177,
+                 "prompt_tokens_details": {"cached_tokens": 1029, "secret": "not telemetry"},
+                 "unknown": "not telemetry"}
+        timings = {"prompt_n": 4, "cache_n": 1029, "prompt_ms": 1295.698,
+                   "predicted_ms": 11875.7, "predicted_n": 144, "secret": "not telemetry"}
+        observed = []
+        request = LLMRequest(model="qwen4", messages=[{"role": "user", "content": "hi"}],
+                             usage_callback=observed.append)
+        body = {"usage": usage, "timings": timings,
+                "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]}
+        self.assertEqual("".join(OpenAIChatAdapter()._emit_non_stream_response(body, request, [])), "OK")
+        raw = b'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n'
+        raw += b'data: ' + json.dumps({"choices": [], "usage": usage, "timings": timings}).encode() + b'\n\ndata: [DONE]\n\n'
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
+            self.assertEqual("".join(OpenAIChatAdapter().stream(request)), "OK")
+        self.assertEqual(len(observed), 2)
+        self.assertEqual(observed[0], observed[1])
+        self.assertEqual(observed[0]["prompt_tokens_details"], {"cached_tokens": 1029})
+        self.assertEqual(observed[0]["timings"]["prompt_n"], 4)
+        self.assertNotIn("secret", repr(observed))
+
+    def test_invalid_telemetry_never_enters_usage(self):
+        from kitt.adapters.providers.backends.openai_chat import _response_usage
+        self.assertEqual(_response_usage({"usage": {"prompt_tokens": True, "completion_tokens": -1,
+            "total_tokens": 10**50, "prompt_tokens_details": {"cached_tokens": False}},
+            "timings": {"cache_n": "4", "prompt_ms": float("inf"), "predicted_ms": float("nan")}}), {"timings": {}})

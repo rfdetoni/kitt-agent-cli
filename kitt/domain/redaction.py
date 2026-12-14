@@ -34,7 +34,16 @@ _SENSITIVE_KEY = re.compile(
 )
 
 
+_TOKEN_COUNT_KEYS = frozenset({
+    "prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens",
+    "cached_tokens", "prefix_tokens", "new_prefill_tokens", "cache_read_input_tokens",
+})
+
+
 def redact_value(value: Any, key: str = "") -> Any:
+    # Counter names contain "token" but only bounded integers are telemetry.
+    if key in _TOKEN_COUNT_KEYS and type(value) is int and 0 <= value <= 1_000_000_000:
+        return value
     if key and _SENSITIVE_KEY.search(key):
         return "[REDACTED]"
     if isinstance(value, str):

@@ -584,3 +584,29 @@ architecture migration or contrastive coding learning.
 No persistence format or workspace identity changes. Explicit constructor paths
 retain precedence. Existing private-directory owner/permission checks and secure
 writes remain in place. No dependency or new store was added.
+
+### RustingStrata usage transport
+
+The adapter now preserves bounded numeric cached-token details and server timing
+fields in both SSE and nonstream responses. The existing single cache-observation
+writer records actual prompt/completion/cached/new-prefill counts and timings,
+with request identity. Prompt-prefix token cost remains explicitly an estimate.
+Known token-count fields preserve only bounded integers through redaction;
+credential keys, string values and arbitrary provider fields remain redacted or
+excluded. No second metrics store/writer or assumed server cache key was added.
+
+A real read after the native-response fix completed in two requests and one
+successful `repo.read`, returning `KITT_REAL_READ_4927` in a fenced final answer
+without proposing a write. Requests contained 1,033 / 1,162 prompt tokens and
+1,029 / 1,029 actual cached tokens; server prefill was 246.319 / 1,215.758 ms and
+decode 11,915.926 / 10,241.002 ms. The first request was already warm from preceding
+probes, so these numbers are not a cold-start or comparative throughput claim.
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+|---|---|---|---|---|---|---|
+| Medium | High | `adapters/providers/backends/openai_chat.py` | Cache details/timings were discarded | Host could not distinguish measured KV reuse from estimates | One numeric allowlist shared by streaming and nonstream adapters | Both wire forms and malformed telemetry tests |
+| Medium | High | `domain/redaction.py` | Every field containing `token` was treated as a credential | Actual cache counts disappeared from durable events | Permit exact known counter names only for bounded integers | Credential/string-key regression plus real turn callback persisted once |
+
+An intermediate live call exposed a callback request-id scope error introduced
+in this slice. The corrected scope is covered by a real turn regression and the
+successful live read above. Failed attempts are not counted as successful proof.
