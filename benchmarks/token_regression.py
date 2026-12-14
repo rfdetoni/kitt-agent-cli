@@ -113,10 +113,22 @@ def run_benchmark():
             completed = [e for e in events if isinstance(e, ToolCompleted)]
             assert len(completed) == 9 and all(e.success for e in completed), completed
             assert all((Path(root) / f"file_{i}.py").read_text() == content for i in range(5))
+            first_turn_requests = list(requests)
+            first_turn_event_reads = list(event_reads)
+            followup = list(processor.run_turn(TurnCommand(conversation["id"],
+                "Inspect file_0.py and report whether the previous verification succeeded.")))
+            assert isinstance(followup[-1], TurnCompleted), followup[-1]
+            followup_requests = requests[len(first_turn_requests):]
+            assert followup_requests, "Follow-up turn did not reach the provider"
         finally:
             processor.close()
             processor.registry.close()
             history.db.close()
+
+    requests = first_turn_requests
+
+    def prefix_hash(request):
+        return hashlib.sha256(canonical([request["system_prompt"], request["tools"]]).encode()).hexdigest()
 
     per_round = [TokenCounter.count_tokens(r["system_prompt"]) +
                  TokenCounter.count_messages(r["messages"]).count +
@@ -125,21 +137,42 @@ def run_benchmark():
                          "written_bytes": len(content.encode()) * 5},
             "token_method": "host-estimate/calibrated-v1; includes native schemas",
             "input_tokens": sum(per_round), "tokens_per_round": per_round,
-            "prefix_sha256": [hashlib.sha256(canonical([r["system_prompt"], r["tools"]]).encode()).hexdigest() for r in requests],
+            "prefix_sha256": [prefix_hash(r) for r in requests],
+            "followup_prefix_sha256": [prefix_hash(r) for r in followup_requests],
+            "system_tokens_per_round": [TokenCounter.count_tokens(r["system_prompt"]) for r in requests],
             "request_bytes_per_round": [len(canonical(r).encode()) for r in requests],
-            "events_read": sum(event_reads), "event_read_batches": event_reads,
+            "events_read": sum(first_turn_event_reads), "event_read_batches": first_turn_event_reads,
+            "followup_events_read": sum(event_reads[len(first_turn_event_reads):]),
             "startup": startup()}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--check", action="store_true", help="Enforce lean regression budgets against the committed baseline")
     args = parser.parse_args()
     result = run_benchmark()
     encoded = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.write_text(encoded, encoding="utf-8")
     print(encoded, end="")
+    if args.check:
+        baseline = json.loads((ROOT / "benchmarks/token_baseline.json").read_text(encoding="utf-8"))
+        failures = []
+        if result["workload"] != baseline["workload"]:
+            failures.append("benchmark workload changed")
+        if result["input_tokens"] > baseline["input_tokens"] * 0.30:
+            failures.append("input tokens exceed 30% of baseline")
+        if len(set(result["prefix_sha256"] + result["followup_prefix_sha256"])) != 1:
+            failures.append("system + native tools prefix changed within/between turns")
+        if max(result["system_tokens_per_round"]) > 800:
+            failures.append("fixed system contract exceeds 800 estimated tokens")
+        if result["startup"]["median_ms"] >= 300:
+            failures.append("help startup median exceeds 300 ms")
+        if max(result["startup"]["kitt_modules"]) >= 60:
+            failures.append("help imports 60 or more KITT modules")
+        if failures:
+            parser.exit(1, "Lean regression gate failed: " + "; ".join(failures) + "\n")
 
 
 if __name__ == "__main__":

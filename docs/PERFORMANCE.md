@@ -1,5 +1,59 @@
 # Performance and benchmark methodology
 
+## Lean P5: executable regression gates
+
+`python benchmarks/token_regression.py --check --output benchmarks/token_p5_lean.json`
+replays the original ten-call, nine-tool workload writing 43,000 bytes to five
+files, then makes an additional follow-up turn in the same session. Follow-up
+tokens are excluded from the original workload total and its prefix is checked
+against all ten original requests. The added turn decodes one prior event.
+
+| Metric | P0 baseline | P5 |
+| --- | ---: | ---: |
+| Estimated input tokens | 114,250 | 23,554 (−79.4%) |
+| First / tenth request tokens | 3,113 / 15,229 | 1,078 / 3,676 |
+| Fixed system prompt tokens | not separately recorded | 279 |
+| Help startup median | 517.54 ms | 101.59 ms |
+| KITT modules imported by help | 331 | 9 |
+| Prefix hashes in original + follow-up turns | variable | one |
+
+CI rejects workload drift, input above 30% of baseline, a changing system/tools
+prefix, a fixed system prompt above 800 estimated tokens, help median at or above
+300 ms, or 60 or more KITT imports. Replay and CLI import tests run alongside
+the complete suite. CI saves the measurement JSON as a workflow artifact.
+
+P5 validation: **1,104 passed, eight skipped, 142 subtests passed** in 30.70 seconds.
+Cleanroom, compileall and critical Ruff checks passed. Golden replay is included
+in the full suite; the benchmark gate passed with the measurements above.
+
+The prefix check covers the same loadout across two real TurnProcessor turns;
+schema-only tests additionally cover differing planned tool sets. Token counts
+are host estimates. Replay preserves canonical redacted host request bytes,
+segment order and native definitions, not exact HTTP serialization. Startup uses
+fresh processes with uncontrolled filesystem caches; the module budget counts
+KITT modules, not Python's standard library. Actual local prompt evaluation and
+KV-cache reuse have not been measured.
+
+### Security and data-integrity review
+
+| Severity | Confidence | Location | Problem / impact | Fix | Validation |
+| --- | --- | --- | --- | --- | --- |
+| Medium | High | `kitt/runtime/safe_runtime.py::_dispatch` | Policy aliases exposed incorrect argument contracts for direct handlers | Reuse only verified delegate metadata; explicitly mark missing contracts unavailable | Wrong-alias, missing-registry and unavailable-contract tests |
+| Medium | High | `kitt/runtime/safe_runtime.py::_dispatch` | Missing `args` in artifacts.store metadata raised KeyError during discovery | Read optional metadata safely and return explicit unavailable status | Artifact-discovery regression |
+| Medium | High | `kitt/runtime/safe_runtime.py::_dispatch` | `authorized` implied that capability presence granted permission | Rename to `capability_permitted` and state that execution still checks host policy | Denied write leaves workspace untouched |
+
+Discovery still accepts at most eight registered names, and its eight-delegate
+response is tested below 32,000 bytes. These changes grant no authority and do
+not change execution, approvals, sandbox or containment. Documentation cleanup
+removes 104 historical release notes; Git and CHANGELOG preserve their history.
+`docs/REPOSITORY_PRUNING.md` lists merged refs for operator review only.
+
+Remaining mission scope: complete physical/dependency separation into
+domain/application/adapters/interface/composition; lazy optional services during
+full runtime composition; full direct-handler argument disclosure and the
+requested explicit lean operation loadout; live local KV measurements. The
+current performance results do not establish completion of those requirements.
+
 ## Lean P4: on-demand skills and offline learning
 
 The same 600-line skill fixture injected 4,000 characters / 1,025 estimated

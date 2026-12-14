@@ -580,7 +580,6 @@ class TurnContextMixin:
                              exposed_tools: Optional[List[str]] = None,
                              execution_slice: Any = None) -> tuple:
         mandatory_constraints = [c.text for c in task.constraints if c.mandatory]
-        use_agent_prompt = bool(plan.enabled_tools) or agent_addressed
         tools_for_contract = exposed_tools if exposed_tools is not None else plan.enabled_tools
         tool_definitions = self._tool_definitions(
             tools_for_contract,
