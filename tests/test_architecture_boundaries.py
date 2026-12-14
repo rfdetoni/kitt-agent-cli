@@ -195,3 +195,76 @@ def test_workspace_metadata_cannot_redirect_canonical_root(tmp_path):
         assert resolved.canonical_root == tmp_path.resolve()
     finally:
         db.close()
+
+
+def test_turn_constructor_receives_services_without_assembling_them():
+    path = ROOT / "kitt/core/turn_processor.py"
+    tree = ast.parse(path.read_text())
+    coordinator = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "TurnProcessor")
+    constructor = next(n for n in coordinator.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+    assembled_services = {
+        "TaskRouter", "RoutingPolicy", "MemoryManager", "SkillManager", "ContextEngine",
+        "ConversationWorkingSetStore", "ContextResolver", "SkillDiscovery", "ToolRegistry",
+        "PatchParser", "EditStrategySelector", "EditStrategyTracker", "BuildDetector", "LLMClient",
+    }
+    assert not {
+        n.func.id for n in ast.walk(constructor)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }.intersection(assembled_services)
+
+
+def test_standalone_turn_shares_an_in_memory_index_when_persistence_disabled(tmp_path):
+    from kitt.composition.turn import build_turn_processor
+    from kitt.core.runtime_config import RuntimeConfig
+
+    with build_turn_processor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False)) as processor:
+        assert processor.context_engine is processor.registry.context_engine
+        assert processor.context_engine.index is processor.registry.repository_index
+        assert processor.context_engine.index.in_memory
+        assert not (tmp_path / ".kitt/index/index.db").exists()
+
+
+def test_conflicting_injected_engines_fail_before_constructing_services(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import pytest
+    from kitt.composition import turn
+
+    def unexpected_router(**_kwargs):
+        raise AssertionError("must reject conflicting engines before allocating services")
+
+    monkeypatch.setattr(turn, "TaskRouter", unexpected_router)
+    with pytest.raises(ValueError, match="share one ContextEngine"):
+        turn.build_turn_processor(str(tmp_path), context_engine=object(),
+            registry=SimpleNamespace(context_engine=object()))
+
+
+def test_failed_turn_assembly_closes_only_its_owned_index(monkeypatch, tmp_path):
+    import pytest
+    from kitt.composition import turn
+    from kitt.core.runtime_config import RuntimeConfig
+
+    indexes = []
+    real_index = turn.RepositoryIndex
+
+    def record_index(*args, **kwargs):
+        index = real_index(*args, **kwargs)
+        indexes.append(index)
+        return index
+
+    def broken_registry(**_kwargs):
+        raise RuntimeError("registry construction failed")
+
+    monkeypatch.setattr(turn, "RepositoryIndex", record_index)
+    monkeypatch.setattr(turn, "ToolRegistry", broken_registry)
+    with pytest.raises(RuntimeError, match="registry construction failed"):
+        turn.build_turn_processor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False))
+    assert len(indexes) == 1 and indexes[0]._closed
+
+    borrowed = real_index(tmp_path, in_memory=True)
+    from kitt.context_engine.engine import ContextEngine
+    try:
+        with pytest.raises(RuntimeError, match="registry construction failed"):
+            turn.build_turn_processor(str(tmp_path), context_engine=ContextEngine(borrowed))
+        assert not borrowed._closed
+    finally:
+        borrowed.close()

@@ -163,7 +163,7 @@ class TurnContextMixin:
                 )
 
             if summary_profile is not profile:
-                with LLMClient(summary_profile) as summary_client:
+                with self.model_client_factory(summary_profile) as summary_client:
                     summary = call_summary(summary_client)
             else:
                 summary = call_summary(client)

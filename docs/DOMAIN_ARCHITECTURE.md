@@ -156,3 +156,14 @@ eviction are application code and cannot import infrastructure. AST gates enforc
 those completed boundaries. The turn coordinator and remaining concrete
 persistence/workspace/execution services still require migration; the presence
 of these directories alone does not establish complete architectural separation.
+
+`composition.turn.build_turn_processor` owns standalone turn assembly. The
+coordinator receives its router, context/index, registry, memory, skills, editing
+helpers and model-client factory explicitly. It does not construct these services
+or import their implementations at runtime for annotations. All production and
+test construction sites use the composition entry point. Conflicting injected
+context engines are rejected before service allocation; standalone assembly uses
+the same engine/index as its registry and an in-memory index when persistence is
+disabled. Failed assembly closes its own index without closing a borrowed one.
+This completes construction ownership, not the migration of the turn orchestration
+methods and their remaining concrete infrastructure dependencies.

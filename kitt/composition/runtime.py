@@ -1,4 +1,5 @@
 from __future__ import annotations
+from kitt.composition.turn import build_turn_processor
 
 import asyncio
 import threading
@@ -351,7 +352,7 @@ class KittRuntime:
         path_policy = PathPolicy(canonical_root)
         network_policy = NetworkPolicy()
 
-        processor = TurnProcessor(
+        processor = build_turn_processor(
             canonical_root,
             history_service=history,
             registry=registry,

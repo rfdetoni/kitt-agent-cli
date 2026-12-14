@@ -1,8 +1,8 @@
+from kitt.composition.turn import build_turn_processor
 import pytest
 
 from kitt.application.token_ledger import TokenLedger
 from kitt.core.runtime_config import RuntimeConfig
-from kitt.core.turn_processor import TurnProcessor
 from kitt.domain.entities import ModelProfile
 from tests.test_event_ledger_replay import _ledger
 
@@ -28,7 +28,7 @@ def test_invalid_persisted_calibration_is_rejected(factor):
 
 def test_model_calibration_is_restored_and_conversations_are_isolated(tmp_path):
     db, events, conversation = _ledger(tmp_path)
-    processor = TurnProcessor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False))
+    processor = build_turn_processor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False))
     processor.event_ledger = events
     profile = ModelProfile("ollama", "qwen-local")
     try:

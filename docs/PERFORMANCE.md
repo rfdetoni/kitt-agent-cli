@@ -512,3 +512,38 @@ and repeated-result benchmark gates pass. `benchmarks/token_optimizer.json`
 records **23,356 tokens** (unchanged by the search/list-only feature), **279**
 system tokens, the same cross-turn prefix, and help **93.03 ms / 10 KITT modules**.
 This fresh-process latency has uncontrolled filesystem caches.
+
+## Explicit turn composition
+
+`composition.turn.build_turn_processor` now assembles the coordinator's
+collaborators. The AST comparison in `benchmarks/turn_service_assembly.json`
+records **17 → 0** service constructions in `TurnProcessor.__init__`; execution,
+architect and summary model clients use the injected factory. Ordinary runtime
+composition continues to supply the shared context engine and repository index.
+The standalone path previously created a separate engine for the coordinator and
+registry; it now shares one and rejects conflicting injected engines before
+allocating services. Disabled persistence now gives the standalone registry an
+in-memory index. A failed build closes its owned index, preserving borrowed ones.
+
+The direct default-constructing `TurnProcessor(...)` API was intentionally removed:
+callers use `build_turn_processor(...)` or provide all constructor collaborators.
+No compatibility wrapper or new dependency was added. Remaining orchestration
+methods still have concrete dependencies; complete architectural separation is
+not claimed.
+
+Validation: **1,141 passed, 8 skipped, 142 subtests in 31.09s**, including standalone
+identity, disabled persistence, conflicting-engine rejection, failure cleanup,
+concurrent conversations, cancellation and fail-closed tool journal tests.
+Cleanroom, compileall, critical Ruff and whitespace checks pass.
+`benchmarks/token_turn_services.json` preserves **23,356** estimated input tokens,
+**279** system tokens and the same cross-turn system/tools prefix. Help measured
+**100.23 ms / 10 KITT modules**; filesystem caches remain uncontrolled and no
+latency improvement is claimed.
+
+Security/resource review: **Medium severity, high confidence** — the previous
+standalone constructor built separate coordinator/registry context engines, with
+different persistence settings. This duplicated context ownership and could keep
+an on-disk registry index with persistence disabled. Explicit shared assembly,
+an in-memory index and identity/cleanup tests fix that inconsistency. Authorization,
+single-use approvals, sandbox, scoped artifacts and secret handling retain their
+existing execution paths. No shared mutable factory singleton was introduced.

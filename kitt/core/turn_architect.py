@@ -16,7 +16,6 @@ from kitt.application.project_budget import PromptBudget
 from kitt.adapters.observability.logging import trace_event
 from kitt.core.turn_command import TurnCommand
 from kitt.domain.entities import ModelProfile, SemanticTask
-from kitt.adapters.providers.client import LLMClient
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.router.features import TaskFeatureExtractor
 from kitt.domain.routing import TaskFeatures
@@ -301,7 +300,7 @@ class TurnArchitectMixin:
                     cost=estimated_input_cost,
                     stage="architect",
                 )
-            with LLMClient(profile) as client:
+            with self.model_client_factory(profile) as client:
                 raw = client.chat(
                     [{"role": "user", "content": prompt}],
                     system_prompt=_ARCHITECT_SYSTEM_PROMPT,

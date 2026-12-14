@@ -11,19 +11,10 @@ from kitt.adapters.providers.privacy import profile_processing_is_local
 
 from dataclasses import replace
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Callable, Iterator
+from typing import List, Dict, Any, Optional, Callable, Iterator, TYPE_CHECKING
 from kitt.domain.entities import ModelProfile
-from kitt.router.router import TaskRouter
 from kitt.domain.routing import ModelCapabilities
-from kitt.router.policy import RoutingPolicy
-from kitt.memory.memory_manager import MemoryManager
 from kitt.memory.shared_client import KittMemoryUnavailable
-from kitt.skills.skill_manager import SkillManager
-from kitt.skills.discovery import SkillDiscovery
-from kitt.skills.loader import ProgressiveSkillLoader
-from kitt.context_engine.engine import ContextEngine
-from kitt.context.working_set import ConversationWorkingSetStore
-from kitt.context_filter.context_resolver import ContextResolver
 from kitt.domain.tokens import TokenCounter
 from kitt.application.project_budget import PromptBudget
 from kitt.application.evict_payloads import (
@@ -31,18 +22,9 @@ from kitt.application.evict_payloads import (
     compact_executed_tool_calls,
 )
 from kitt.application.token_ledger import TokenLedger
-from kitt.context_filter.deterministic_extractor import DeterministicExtractor
-from kitt.edit_format.parser import PatchParser
 from kitt.edit_format.strategy import (
-    EditStrategySelector,
-    EditStrategyTracker,
     infer_edit_strategy_context,
 )
-from kitt.tools.build_detector import BuildDetector
-from kitt.tools.log_reducer import LogReducer
-from kitt.tools.registry import ToolRegistry
-from kitt.tools.surface_selector import ToolSurfaceSelector
-from kitt.adapters.providers.client import LLMClient
 from kitt.domain.providers import ProviderRecoverableError
 from kitt.adapters.providers.http_security import TransportCancelled
 from kitt.core.session_state import SessionState
@@ -92,6 +74,12 @@ from kitt.security.capabilities import (
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from kitt.adapters.providers.client import LLMClient
+    from kitt.router.policy import RoutingPolicy
+    from kitt.router.router import TaskRouter
+    from kitt.tools.registry import ToolRegistry
+
 _TURN_CONCURRENCY = 4
 _TURN_THREAD_CAPACITY = _TURN_CONCURRENCY * 2
 _TURN_SLOTS = threading.BoundedSemaphore(_TURN_CONCURRENCY)
@@ -110,58 +98,58 @@ class TurnProcessor(
 
     def __init__(
         self,
-        root_dir: str = ".",
+        root_dir: str,
+        *,
+        config: RuntimeConfig,
+        router: TaskRouter,
+        routing_policy: RoutingPolicy,
+        memory_service: Any,
+        skill_manager: Any,
+        context_engine: Any,
+        working_set: Any,
+        registry: ToolRegistry,
+        context_resolver: Any,
+        deterministic_extractor: Any,
+        skill_discovery: Any,
+        skill_loader: Any,
+        diff_parser: Any,
+        edit_strategy_selector: Any,
+        edit_strategy_tracker: Any,
+        build_detector: Any,
+        log_reducer: Any,
+        surface_selector: Any,
+        model_client_factory: Callable,
         context_client: Optional[LLMClient] = None,
         execution_client: Optional[LLMClient] = None,
         event_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         history_service: Any = None,
-        registry: Optional[ToolRegistry] = None,
         metrics_collector: Any = None,
         harness_service: Any = None,
         compaction_service: Any = None,
-        memory_service: Any = None,
-        skill_manager: Any = None,
-        context_engine: Any = None,
-        working_set: Any = None,
-        config: Optional[RuntimeConfig] = None,
         workspace_id: Optional[str] = None,
         enable_context_summary: bool = False,
     ):
-        self.root_path = Path(root_dir).resolve()
-        self.config = config or RuntimeConfig()
-        self.router = TaskRouter(root_dir=root_dir)
-        self.routing_policy = RoutingPolicy()
-        self.memory = memory_service or MemoryManager(
-            root_dir=root_dir, persistence_enabled=self.config.persistence_enabled)
-        self.skill_manager = skill_manager or SkillManager(
-            root_dir=root_dir, persistence_enabled=self.config.persistence_enabled,
-            requirements_config=vars(self.config))
-        self.context_engine = context_engine or ContextEngine(
-            persistence_enabled=self.config.persistence_enabled
-        )
-        self.working_set = working_set or ConversationWorkingSetStore(
-            root_dir=root_dir,
-            persistence_enabled=self.config.persistence_enabled,
-        )
-        self.context_resolver = ContextResolver(root_dir=root_dir)
-        self.deterministic_extractor = DeterministicExtractor()
-        self.skill_discovery = SkillDiscovery(
-            manager=self.skill_manager,
-            max_roots=self.config.skill_discovery_max_roots,
-            max_depth=self.config.skill_discovery_max_depth,
-            max_files=self.config.skill_discovery_max_files,
-            max_file_bytes=self.config.skill_discovery_max_file_bytes,
-            max_total_bytes=self.config.skill_discovery_max_total_bytes,
-        )
-        self.skill_loader = ProgressiveSkillLoader()
-        self.diff_parser = PatchParser()
-        self.edit_strategy_selector = EditStrategySelector()
-        self.edit_strategy_tracker = EditStrategyTracker()
-        self.build_detector = BuildDetector(root_dir=root_dir)
-        self.log_reducer = LogReducer()
-        self.registry = registry or ToolRegistry(root_dir=root_dir)
-        self.diff_applier = self.registry.applier
-        self.surface_selector = ToolSurfaceSelector()
+        self.root_path = Path(root_dir)
+        self.config = config
+        self.router = router
+        self.routing_policy = routing_policy
+        self.memory = memory_service
+        self.skill_manager = skill_manager
+        self.context_engine = context_engine
+        self.working_set = working_set
+        self.registry = registry
+        self.context_resolver = context_resolver
+        self.deterministic_extractor = deterministic_extractor
+        self.skill_discovery = skill_discovery
+        self.skill_loader = skill_loader
+        self.diff_parser = diff_parser
+        self.edit_strategy_selector = edit_strategy_selector
+        self.edit_strategy_tracker = edit_strategy_tracker
+        self.build_detector = build_detector
+        self.log_reducer = log_reducer
+        self.surface_selector = surface_selector
+        self.model_client_factory = model_client_factory
+        self.diff_applier = registry.applier
         self.session_state = SessionState()
         self.pending_actions: Dict[str, PendingAction] = {}
         self.cancelled_turns: set[str] = set()
@@ -178,8 +166,6 @@ class TurnProcessor(
         self.execution_client = execution_client
         self.event_callback = event_callback
         self.history_service = history_service
-        if self.history_service is not None and hasattr(self.history_service, "repo"):
-            self.edit_strategy_tracker.bind_repository(self.history_service.repo)
         self.metrics_collector = metrics_collector
         self.harness_service = harness_service
         self.compaction_service = compaction_service
@@ -258,11 +244,6 @@ class TurnProcessor(
         if hasattr(self, "context_engine") and self.context_engine:
             try:
                 self.context_engine.close()
-            except Exception:
-                pass
-        if hasattr(self, "working_set") and self.working_set:
-            try:
-                self.working_set.close()
             except Exception:
                 pass
 
@@ -1042,7 +1023,7 @@ class TurnProcessor(
             exe_client = self.execution_client or (
                 client_factory(exe_profile)
                 if client_factory is not None
-                else LLMClient(exe_profile)
+                else self.model_client_factory(exe_profile)
             )
             edit_context = infer_edit_strategy_context(
                 workspace_id=workspace_id,

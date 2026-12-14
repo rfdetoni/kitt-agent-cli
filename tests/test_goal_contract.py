@@ -1,4 +1,5 @@
 from __future__ import annotations
+from kitt.composition.turn import build_turn_processor
 
 import json
 import sqlite3
@@ -334,7 +335,7 @@ class GoalContractTests(unittest.TestCase):
                 else:
                     yield _as_json_result({"verdict": "OK", "issues": []})
 
-        processor = TurnProcessor(
+        processor = build_turn_processor(
             root_dir=self.tmp.name, workspace_id="ws", execution_client=Client(),
             config=RuntimeConfig(history_enabled=False, persistence_enabled=False,
                 max_input_tokens_per_turn=1, max_output_tokens_per_turn=1, max_total_tokens_per_turn=1),
@@ -363,7 +364,7 @@ class GoalContractTests(unittest.TestCase):
             model="gemini-web", base_url="http://127.0.0.1:3000",
             context_window=8192, max_output_tokens=4096, supports_tools=True,
         )
-        processor = TurnProcessor(
+        processor = build_turn_processor(
             root_dir=self.tmp.name, workspace_id="ws",
             execution_client=SimpleNamespace(profile=profile),
             config=RuntimeConfig(history_enabled=False, persistence_enabled=False),

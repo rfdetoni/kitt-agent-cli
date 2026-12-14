@@ -1,13 +1,13 @@
+from kitt.composition.turn import build_turn_processor
 import asyncio
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_events import TurnCancelled, TurnCompleted, TurnStarted
 import kitt.core.turn_processor as turn_processor_module
-from kitt.core.turn_processor import TurnProcessor
 
 async def _collect_async(stream):
     return [event async for event in stream]
@@ -16,7 +16,7 @@ async def _collect_async(stream):
 class TestCancellationRealStop(unittest.TestCase):
     def test_turn_cancellation_aborts_processing_immediately(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-            processor = TurnProcessor(root_dir=tmp_dir)
+            processor = build_turn_processor(root_dir=tmp_dir)
             cmd = TurnCommand(conversation_id="conv_1", prompt="Long running task", turn_id="turn_abc")
 
             # 1. Trigger cancellation
@@ -37,7 +37,7 @@ class TestCancellationRealStop(unittest.TestCase):
     def test_ctrl_c_does_not_block_next_prompt(self):
         async def scenario():
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-                processor = TurnProcessor(root_dir=tmp_dir)
+                processor = build_turn_processor(root_dir=tmp_dir)
                 blocked = threading.Event()
                 release_old = threading.Event()
 
@@ -105,7 +105,7 @@ class TestCancellationRealStop(unittest.TestCase):
     def test_cancelled_blocked_turns_do_not_exhaust_global_prompt_capacity(self):
         async def scenario():
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-                processor = TurnProcessor(root_dir=tmp_dir)
+                processor = build_turn_processor(root_dir=tmp_dir)
                 release_blocked = threading.Event()
 
                 def fake_run_turn(cmd):
@@ -174,7 +174,7 @@ class TestCancellationRealStop(unittest.TestCase):
     def test_cancelled_producer_quarantine_remains_bounded(self):
         async def scenario():
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-                processor = TurnProcessor(root_dir=tmp_dir)
+                processor = build_turn_processor(root_dir=tmp_dir)
                 release_blocked = threading.Event()
 
                 def fake_run_turn(cmd):

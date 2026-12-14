@@ -1,9 +1,10 @@
 from __future__ import annotations
+from kitt.composition.turn import build_turn_processor
 
 import hashlib
 import json
-
 import pytest
+
 
 from kitt.evidence.replay import SessionReplayService
 from tests.test_event_ledger_replay import _ledger
@@ -46,9 +47,8 @@ def test_replay_captures_redacted_request_bytes_schema_and_segment_order(tmp_pat
 
 def test_native_schema_prefix_stable_across_turn_plans(tmp_path):
     from kitt.core.runtime_config import RuntimeConfig
-    from kitt.core.turn_processor import TurnProcessor
 
-    processor = TurnProcessor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False))
+    processor = build_turn_processor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False))
     try:
         read = processor._tool_definitions(["kitt_runtime"], planned_tools=["read_file"])
         write = processor._tool_definitions(["kitt_runtime"], planned_tools=["read_file", "write_file"])
@@ -60,8 +60,7 @@ def test_native_schema_prefix_stable_across_turn_plans(tmp_path):
 
 def test_native_guidance_has_one_schema_and_text_fallback_reuses_it(tmp_path):
     from kitt.core.runtime_config import RuntimeConfig
-    from kitt.core.turn_processor import TurnProcessor
-    processor = TurnProcessor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False))
+    processor = build_turn_processor(str(tmp_path), config=RuntimeConfig(persistence_enabled=False))
     try:
         native = processor._tool_instructions(["kitt_runtime"])
         assert "<kitt-tool>" not in native and "\"args\"" not in native

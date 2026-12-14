@@ -1,3 +1,4 @@
+from kitt.composition.turn import build_turn_processor
 import io
 import json
 import urllib.error
@@ -48,7 +49,6 @@ def test_context_overflow_http_classification_is_narrow():
 def test_local_context_overflow_retries_at_most_once(tmp_path):
     from unittest.mock import patch
     from kitt.core.runtime_config import RuntimeConfig
-    from kitt.core.turn_processor import TurnProcessor
     from kitt.core.turn_command import TurnCommand
     from kitt.core.turn_events import TurnFailed
     from kitt.domain.entities import ModelProfile
@@ -56,7 +56,7 @@ def test_local_context_overflow_retries_at_most_once(tmp_path):
     class Client:
         profile = ModelProfile(backend="ollama", model="local", context_window=32768)
 
-    processor = TurnProcessor(str(tmp_path), execution_client=Client(),
+    processor = build_turn_processor(str(tmp_path), execution_client=Client(),
         config=RuntimeConfig(history_enabled=False, persistence_enabled=False))
     try:
         with patch.object(processor, "_stream_execution_response",

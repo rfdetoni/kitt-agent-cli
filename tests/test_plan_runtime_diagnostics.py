@@ -1,11 +1,11 @@
 from __future__ import annotations
+from kitt.composition.turn import build_turn_processor
 
 import tempfile
 import unittest
 from types import SimpleNamespace
 
 from kitt.core.runtime_config import RuntimeConfig
-from kitt.core.turn_processor import TurnProcessor
 from kitt.runtime.plan_runtime import execute_plan_action
 from kitt.security.execution_sandbox import SandboxUnavailable
 from kitt.tools.handlers.system import RunCommandHandler
@@ -54,7 +54,7 @@ class PlanRuntimeContractRegressionTests(unittest.TestCase):
     def test_prompt_defers_plan_schema_discovery(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             registry = ToolRegistry(root_dir=tmp)
-            processor = TurnProcessor(
+            processor = build_turn_processor(
                 root_dir=tmp, registry=registry,
                 config=RuntimeConfig(history_enabled=False, persistence_enabled=False),
             )

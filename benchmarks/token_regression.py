@@ -44,13 +44,13 @@ def startup(samples=3):
 
 
 def run_benchmark():
+    from kitt.composition.turn import build_turn_processor
     from kitt.artifacts.store import ArtifactStore
     from kitt.domain.tokens import TokenCounter
     from kitt.core.autonomy_policy import AutonomyPolicy
     from kitt.core.runtime_config import RuntimeConfig
     from kitt.core.turn_command import TurnCommand
     from kitt.core.turn_events import TurnCompleted, ToolCompleted
-    from kitt.core.turn_processor import TurnProcessor
     from kitt.domain.entities import ModelProfile
     from kitt.evidence.ledger import EventLedger
     from kitt.history.service import HistoryService
@@ -80,7 +80,7 @@ def run_benchmark():
     with tempfile.TemporaryDirectory(prefix="kitt-token-benchmark-") as root:
         history = HistoryService(root)
         conversation = history.new_conversation("Token regression")
-        processor = TurnProcessor(root_dir=root, execution_client=LocalProvider(),
+        processor = build_turn_processor(root_dir=root, execution_client=LocalProvider(),
             history_service=history, workspace_id=history.workspace_id,
             config=RuntimeConfig(max_model_calls_per_turn=12, max_tool_calls_per_turn=12,
                                  max_total_tokens_per_turn=1000000, max_input_tokens_per_turn=1000000))

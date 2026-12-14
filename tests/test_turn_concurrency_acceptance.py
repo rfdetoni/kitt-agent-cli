@@ -1,4 +1,5 @@
 from __future__ import annotations
+from kitt.composition.turn import build_turn_processor
 
 import asyncio
 import tempfile
@@ -8,7 +9,6 @@ import unittest
 
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_events import TurnCompleted, TurnStarted
-from kitt.core.turn_processor import TurnProcessor
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository
 from kitt.native.coordinator import LeaseRequest, WorkspaceCoordinator
@@ -25,7 +25,7 @@ class TurnConcurrencyAcceptanceTests(unittest.TestCase):
     def test_same_conversation_turns_are_serialized(self):
         async def scenario():
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-                processor = TurnProcessor(root_dir=tmp)
+                processor = build_turn_processor(root_dir=tmp)
                 release_first = threading.Event()
                 started: list[str] = []
 
@@ -72,7 +72,7 @@ class TurnConcurrencyAcceptanceTests(unittest.TestCase):
     def test_different_conversations_execute_in_parallel(self):
         async def scenario():
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-                processor = TurnProcessor(root_dir=tmp)
+                processor = build_turn_processor(root_dir=tmp)
                 release = threading.Event()
 
                 def fake_run_turn(cmd):

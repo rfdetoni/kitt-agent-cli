@@ -1,4 +1,5 @@
 from __future__ import annotations
+from kitt.composition.turn import build_turn_processor
 
 import tempfile
 import unittest
@@ -36,7 +37,7 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
                 raise PermissionError("permission denied: .kitt/history.db")
 
         with tempfile.TemporaryDirectory() as root:
-            processor = TurnProcessor(
+            processor = build_turn_processor(
                 root_dir=root, execution_client=Client(),
                 config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"),
             )
@@ -67,7 +68,7 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
                 yield ""
 
         with tempfile.TemporaryDirectory() as root:
-            processor = TurnProcessor(
+            processor = build_turn_processor(
                 root_dir=root,
                 execution_client=ProxyClient(),
                 config=RuntimeConfig(
@@ -113,7 +114,7 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
                 yield ""
 
         with tempfile.TemporaryDirectory() as root:
-            processor = TurnProcessor(
+            processor = build_turn_processor(
                 root_dir=root,
                 execution_client=ProxyClient(),
                 config=RuntimeConfig(
@@ -164,7 +165,7 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "report.md").write_text("READ_OK")
             client = Client()
-            processor = TurnProcessor(root_dir=root, execution_client=client,
+            processor = build_turn_processor(root_dir=root, execution_client=client,
                 config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"))
             try:
                 events = list(processor.run_turn(TurnCommand("conv", "Read report.md and return its contents.", no_history=True)))
@@ -196,7 +197,7 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
                 path = Path(root) / "report.md"
                 path.write_text("unchanged")
-                processor = TurnProcessor(
+                processor = build_turn_processor(
                     root_dir=root, execution_client=Client(),
                     config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"),
                 )
@@ -273,7 +274,7 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
     def test_agent_engineering_keeps_native_entrypoints_and_returns_role_denial(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
             registry = ToolRegistry(root_dir=tmp_dir)
-            processor = TurnProcessor(
+            processor = build_turn_processor(
                 root_dir=tmp_dir,
                 registry=registry,
                 config=RuntimeConfig(
