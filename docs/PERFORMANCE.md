@@ -1,5 +1,40 @@
 # Performance and benchmark methodology
 
+## Runtime composition and optional dreaming
+
+The composition root now lives at `kitt/composition/runtime.py`; the old module
+was removed. Dreaming is constructed on an explicit `/dream` request, using the
+existing egress policy. `/dream --help` constructs nothing. Initialization and
+shutdown share the lifecycle lock. Failed construction closes the provider
+client; successful construction registers it for shutdown.
+
+Five fresh processes per revision, using runtime source immediately before and
+after this change, produced these medians. Filesystem caches were uncontrolled;
+the small timing difference does not prove a reliable latency improvement.
+Raw samples: `benchmarks/runtime_lazy_dreaming.json`.
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Runtime import | 358.91 ms | 352.18 ms |
+| Runtime build, ephemeral persistence | 43.53 ms | 43.58 ms |
+| KITT modules after build | 349 | 339 |
+| Dreaming modules after build | 10 | 0 |
+| Dreaming provider clients created on build | 1 | 0 |
+
+Validation: 21 lifecycle/resilience/architecture tests passed, covering concurrent
+initialization, disabled mode, failure cleanup, and a fresh process asserting
+that building a runtime imports no dreaming modules. The composition relocation
+separately passed 45 tests and two subtests.
+
+Security review: **Medium severity, high confidence**. The previous composition
+built a dreaming provider client without registering it for runtime shutdown
+(`kitt/composition/runtime.py`), retaining unused transport resources. Lazy setup
+now closes it on failure and shutdown; lifecycle tests validate both paths.
+Approval, path, sandbox, capability, and egress boundaries are unchanged.
+
+Application/domain separation remains incomplete. Extensions are still built by
+the composition root during a full runtime build.
+
 ## Lean P5: executable regression gates
 
 `python benchmarks/token_regression.py --check --output benchmarks/token_p5_lean.json`

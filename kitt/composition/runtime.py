@@ -16,9 +16,6 @@ from kitt.core.autonomy_store import AutonomyStore
 from kitt.core.event_bus import EventBus
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.turn_processor import TurnProcessor
-from kitt.dreaming.repository import MemoryRepository
-from kitt.dreaming.scheduler import DreamScheduler
-from kitt.dreaming.service import DreamingService
 from kitt.goals.scheduler import GoalScheduler
 from kitt.goals.service import GoalService
 from kitt.harness.repository import HarnessRepository
@@ -52,6 +49,9 @@ from kitt.tools.policy_engine import PolicyEngine
 from kitt.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
+    from kitt.dreaming.repository import MemoryRepository
+    from kitt.dreaming.scheduler import DreamScheduler
+    from kitt.dreaming.service import DreamingService
     from kitt.extensions.manager import ExtensionManager
 
 
@@ -183,6 +183,7 @@ class KittRuntime:
         self._started = False
         self._close_lock = threading.RLock()
         self._lifecycle_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._dream_client: Optional[LLMClient] = None
 
     @classmethod
     def build(
@@ -305,11 +306,9 @@ class KittRuntime:
         )
 
         memory_client = KittMemoryClient()
-        memory_repo = MemoryRepository(client=memory_client)
         memory = MemoryManager(
             state_root,
             persistence_enabled=persistence_enabled,
-            memory_repo=memory_repo,
             workspace_id=identity.id,
             shared_client=memory_client,
         )
@@ -350,19 +349,6 @@ class KittRuntime:
         sensitive_scanner = SensitiveDataScanner()
         path_policy = PathPolicy(canonical_root)
         network_policy = NetworkPolicy()
-
-        _, context_profile = task_router.resolve_profile_for_task("context-gather")
-        dream_llm = LLMClient(context_profile)
-        dream_service = DreamingService(
-            db=database,
-            memory_repo=memory_repo,
-            history_repo=history_repo,
-            session_tree=session_tree,
-            root_dir=state_root,
-            llm_client=dream_llm,
-            egress_policy=egress_policy,
-            event_callback=lambda name, payload: events.publish(name, payload),
-        )
 
         processor = TurnProcessor(
             canonical_root,
@@ -449,23 +435,6 @@ class KittRuntime:
             ),
         )
 
-        def is_idle() -> bool:
-            active_conversation = history.get_active_read_only()
-            conversation_id = active_conversation["id"] if active_conversation else ""
-            pending = len(processor.pending_actions)
-            queued = len(queue.repo.pending(conversation_id)) if conversation_id else 0
-            pending_approval = bool(approval.list_pending())
-            return pending == 0 and queued == 0 and not pending_approval
-
-        dream_scheduler = DreamScheduler(
-            dream_service=dream_service,
-            memory_repo=memory_repo,
-            db=database,
-            config=config,
-            idle_checker=is_idle,
-            workspace_id_getter=lambda: identity.id,
-        )
-
         runtime_holder = {}
         from kitt.goals.executor import GoalStepExecutor
 
@@ -539,9 +508,6 @@ class KittRuntime:
             sensitive_scanner,
             path_policy,
             network_policy,
-            memory_repo=memory_repo,
-            dream_service=dream_service,
-            dream_scheduler=dream_scheduler,
             goal_scheduler=goal_scheduler,
             extensions=extensions,
             native=native,
@@ -574,6 +540,56 @@ class KittRuntime:
         from kitt.runtime.rpc import RuntimeRPC
         runtime.rpc = RuntimeRPC(runtime)
         return runtime
+
+    def initialize_dreaming(self) -> None:
+        """Compose the optional maintenance subsystem only on explicit use."""
+        with self._close_lock:
+            if self._closed or self._closing:
+                raise RuntimeError("Cannot initialize dreaming on a closed KittRuntime")
+            if self.dream_service is not None or not self.config.dream_enabled:
+                return
+            from kitt.dreaming.repository import MemoryRepository
+            from kitt.dreaming.scheduler import DreamScheduler
+            from kitt.dreaming.service import DreamingService
+
+            repo = self.memory_repo or MemoryRepository(client=self.memory.client)
+            _, profile = self.processor.router.resolve_profile_for_task("context-gather")
+            client = LLMClient(profile)
+            try:
+                service = DreamingService(
+                    db=self.database,
+                    memory_repo=repo,
+                    history_repo=self.history.repo,
+                    session_tree=self.session_tree,
+                    root_dir=str(self.history.workspace.canonical_root),
+                    llm_client=client,
+                    egress_policy=self.egress_policy,
+                    event_callback=self.events.publish,
+                )
+
+                def is_idle() -> bool:
+                    active = self.history.get_active_read_only()
+                    conversation_id = active["id"] if active else ""
+                    queued = self.queue.repo.pending(conversation_id) if conversation_id else ()
+                    return not (
+                        self.processor.pending_actions or queued or self.approval.list_pending()
+                    )
+
+                scheduler = DreamScheduler(
+                    dream_service=service,
+                    memory_repo=repo,
+                    db=self.database,
+                    config=self.config,
+                    idle_checker=is_idle,
+                    workspace_id_getter=lambda: self.workspace_id,
+                )
+            except BaseException:
+                client.close()
+                raise
+            self.memory_repo = repo
+            self._dream_client = client
+            self.dream_service = service
+            self.dream_scheduler = scheduler
 
     async def start(self) -> None:
         """Start async-owned runtime services exactly once."""
@@ -875,6 +891,7 @@ class KittRuntime:
             ("wake_scheduler", None, getattr(self.wake_scheduler, "stop", None)),
             ("goal_scheduler", None, getattr(self.goal_scheduler, "stop", None)),
             ("dream_scheduler", None, getattr(self.dream_scheduler, "close", None)),
+            ("dream_client", None, getattr(self._dream_client, "close", None)),
             ("extensions", getattr(self.extensions, "stop", None), None),
             ("children", None, getattr(self.children, "close", None)),
             ("run_coordinator", None, getattr(self.run_coordinator, "close", None)),
@@ -926,6 +943,7 @@ class KittRuntime:
             ("wake_scheduler", getattr(self.wake_scheduler, "stop", None)),
             ("goal_scheduler", getattr(self.goal_scheduler, "stop", None)),
             ("dream_scheduler", getattr(self.dream_scheduler, "close", None)),
+            ("dream_client", getattr(self._dream_client, "close", None)),
             ("children", getattr(self.children, "close", None)),
             ("run_coordinator", getattr(self.run_coordinator, "close", None)),
             ("registry", getattr(self.registry, "close", None)),

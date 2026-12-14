@@ -14,9 +14,6 @@ def execute_dream_command(runtime, command_str: str) -> str:
     parts = arg.split()
     flag = parts[0].lower() if parts else ""
 
-    if not runtime.dream_service:
-        return "Dreaming Mode is not initialized."
-
     ws_id = getattr(runtime, "workspace_id", "local")
 
     if flag in ("--help", "-h", "help"):
@@ -35,6 +32,10 @@ def execute_dream_command(runtime, command_str: str) -> str:
             "/dream --help\n"
             "    Show this help."
         )
+
+    runtime.initialize_dreaming()
+    if not runtime.dream_service:
+        return "Dreaming Mode is disabled."
 
     if flag in ("--status", "-s", "status"):
         mem_repo = runtime.memory_repo

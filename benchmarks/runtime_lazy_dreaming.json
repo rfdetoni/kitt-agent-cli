@@ -1,0 +1,84 @@
+{
+  "before": {
+    "samples": [
+      {
+        "import_ms": 360.8311599996341,
+        "build_ms": 44.23025599999164,
+        "kitt_modules": 349,
+        "dream_modules": 10,
+        "dream_client_created": true
+      },
+      {
+        "import_ms": 358.03284900021026,
+        "build_ms": 43.30631300035748,
+        "kitt_modules": 349,
+        "dream_modules": 10,
+        "dream_client_created": true
+      },
+      {
+        "import_ms": 376.80681099982394,
+        "build_ms": 43.55242800011183,
+        "kitt_modules": 349,
+        "dream_modules": 10,
+        "dream_client_created": true
+      },
+      {
+        "import_ms": 356.0956530000112,
+        "build_ms": 43.00360900015221,
+        "kitt_modules": 349,
+        "dream_modules": 10,
+        "dream_client_created": true
+      },
+      {
+        "import_ms": 358.9072770000712,
+        "build_ms": 43.530139999802486,
+        "kitt_modules": 349,
+        "dream_modules": 10,
+        "dream_client_created": true
+      }
+    ],
+    "median_import_ms": 358.9072770000712,
+    "median_build_ms": 43.530139999802486
+  },
+  "after": {
+    "samples": [
+      {
+        "import_ms": 353.04148599971086,
+        "build_ms": 43.241046000275674,
+        "kitt_modules": 339,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 352.135769999677,
+        "build_ms": 43.58372100023189,
+        "kitt_modules": 339,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 353.44909500008725,
+        "build_ms": 43.51094599996941,
+        "kitt_modules": 339,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 352.1780649998618,
+        "build_ms": 44.44105500033402,
+        "kitt_modules": 339,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 348.1041329996515,
+        "build_ms": 43.85038500004157,
+        "kitt_modules": 339,
+        "dream_modules": 0,
+        "dream_client_created": false
+      }
+    ],
+    "median_import_ms": 352.1780649998618,
+    "median_build_ms": 43.58372100023189
+  }
+}
