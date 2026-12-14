@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Iterator, Optional
 
-from kitt.llm.domain import ModelDescriptor, ModelDiscoveryResult, ProviderHealth
+from kitt.domain.providers import ModelDescriptor, ModelDiscoveryResult, ProviderHealth
 from kitt.llm.providers.base import LLMRequest
 from kitt.llm.providers.openai_chat import OpenAIChatAdapter
 

@@ -10,7 +10,7 @@ from kitt.children.manager import ChildAgentManager
 from kitt.children.repository import ChildRepository
 from kitt.compaction.service import CompactionService
 from kitt.context.working_set import ConversationWorkingSetStore
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 from kitt.context_engine.engine import ContextEngine
 from kitt.core.autonomy_store import AutonomyStore
 from kitt.core.event_bus import EventBus
@@ -39,7 +39,7 @@ from kitt.router.router import TaskRouter
 from kitt.security.egress import EgressPolicy
 from kitt.security.network_policy import NetworkPolicy
 from kitt.security.path_policy import PathPolicy
-from kitt.security.sensitive_data import SensitiveDataScanner
+from kitt.domain.sensitive_data import SensitiveDataScanner
 from kitt.skills.skill_manager import SkillManager
 from kitt.scheduling.service import PersistentWakeScheduler
 from kitt.surfaces.service import SurfaceService

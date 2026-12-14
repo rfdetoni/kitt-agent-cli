@@ -160,7 +160,7 @@ class HistoryRepository:
         return True
 
     def save_message(self, conv_id: str, turn_id: str, role: str, content: str, token_count: int = 0) -> str:
-        from kitt.history.redaction import redact
+        from kitt.domain.redaction import redact
         msg_id = uuid.uuid4().hex
         now = time.time()
 

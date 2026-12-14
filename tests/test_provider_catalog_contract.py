@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from kitt.llm.catalog import BUILTIN_PROVIDERS, ProviderCatalogService
-from kitt.llm.domain import ModelDescriptor, ProviderDescriptor
+from kitt.domain.providers import ModelDescriptor, ProviderDescriptor
 
 
 class TestProviderCatalogContract(unittest.TestCase):

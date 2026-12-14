@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from kitt.domain.entities import SemanticTask, ContextPlan, ModelProfile
 from kitt.llm.client import LLMClient, LLMError
 from kitt.context_filter.deterministic_extractor import DeterministicExtractor
-from kitt.context_filter.schema import ContextFilterSchemaValidator
+from kitt.domain.context_schema import ContextFilterSchemaValidator
 from kitt.context_filter.fallback import DeterministicFallbackPlanner
 from kitt.context_filter.context_planner import ContextPlanner
 from kitt.context_filter.local_intent import explicit_task, get_local_classifier

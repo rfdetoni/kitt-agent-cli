@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import Any
 
-from kitt.history.redaction import redact_value
+from kitt.domain.redaction import redact_value
 
 from .models import SessionEventRecord
 

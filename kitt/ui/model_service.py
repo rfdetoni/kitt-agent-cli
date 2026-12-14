@@ -178,7 +178,7 @@ async def _toggle_role_local_limits(ui, role: str) -> None:
 async def _models_for_provider(ui, provider: str, base_url: str) -> list[str]:
     from kitt.llm.auth import ProviderAuthService
     from kitt.llm.catalog import ProviderCatalogService
-    from kitt.llm.domain import ProviderDiscoveryStatus
+    from kitt.domain.providers import ProviderDiscoveryStatus
     from kitt.llm.endpoint_security import (
         ProviderEndpointTrustStore,
         resolve_endpoint_credential,

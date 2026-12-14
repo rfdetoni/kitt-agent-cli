@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kitt.llm.domain import ProviderAuthError
+from kitt.domain.providers import ProviderAuthError
 from kitt.llm.endpoint_security import ProviderEndpointTrustStore
 from kitt.reverse_proxy.bindings import bind_instance_to_role
 from kitt.reverse_proxy.contracts import ReverseProxyInstance

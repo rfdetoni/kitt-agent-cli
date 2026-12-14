@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from kitt.artifacts.store import ArtifactStore
-from kitt.context.tool_receipts import compact_executed_tool_calls
+from kitt.application.evict_payloads import compact_executed_tool_calls
 from tests.test_event_ledger_replay import _ledger
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Callable, Iterator
 from kitt.domain.entities import ModelProfile
 from kitt.router.router import TaskRouter
-from kitt.router.models import ModelCapabilities
+from kitt.domain.routing import ModelCapabilities
 from kitt.router.policy import RoutingPolicy
 from kitt.memory.memory_manager import MemoryManager
 from kitt.memory.shared_client import KittMemoryUnavailable
@@ -24,13 +24,14 @@ from kitt.skills.loader import ProgressiveSkillLoader
 from kitt.context_engine.engine import ContextEngine
 from kitt.context.working_set import ConversationWorkingSetStore
 from kitt.context_filter.context_resolver import ContextResolver
-from kitt.context_filter.prompt_budget import PromptBudget, TokenCounter
-from kitt.context.tool_receipts import (
+from kitt.domain.tokens import TokenCounter
+from kitt.application.project_budget import PromptBudget
+from kitt.application.evict_payloads import (
     compact_consumed_tool_results as compact_tool_results,
     externalize_large_tool_results,
     compact_executed_tool_calls,
 )
-from kitt.context.token_ledger import TokenLedger
+from kitt.application.token_ledger import TokenLedger
 from kitt.context_filter.deterministic_extractor import DeterministicExtractor
 from kitt.edit_format.parser import PatchParser
 from kitt.edit_format.strategy import (
@@ -43,7 +44,7 @@ from kitt.tools.log_reducer import LogReducer
 from kitt.tools.registry import ToolRegistry
 from kitt.tools.surface_selector import ToolSurfaceSelector
 from kitt.llm.client import LLMClient
-from kitt.llm.domain import ProviderRecoverableError
+from kitt.domain.providers import ProviderRecoverableError
 from kitt.llm.http_security import TransportCancelled
 from kitt.core.session_state import SessionState
 from kitt.core.turn_command import TurnCommand

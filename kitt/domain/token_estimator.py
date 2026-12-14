@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Sequence, Dict, Any, Protocol, Optional
-from kitt.router.models import ModelCapabilities
+from kitt.domain.routing import ModelCapabilities
 
 
 @dataclass(frozen=True)

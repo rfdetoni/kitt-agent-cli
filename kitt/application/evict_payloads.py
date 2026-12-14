@@ -6,10 +6,11 @@ import json
 import re
 from typing import Any
 
-from kitt.context_filter.prompt_budget import TokenCounter
-from kitt.history.redaction import redact as redact_secret_text, redact_value
+from kitt.domain.tokens import TokenCounter
+from kitt.domain.redaction import redact as redact_secret_text, redact_value
 from kitt.domain.tool_effects import is_file_mutation
-from kitt.tools.protocol import parse_tool_call
+from kitt.domain.tool_protocol import parse_tool_call
+from kitt.domain.ports import ArtifactStore
 
 
 _HOST_RESULT_MARKER = " result from the host."
@@ -26,7 +27,7 @@ def _excerpt(value: str, max_chars: int) -> str:
 
 
 def compact_executed_tool_calls(
-    messages: list[dict[str, Any]], *, store: Any, workspace_id: str,
+    messages: list[dict[str, Any]], *, store: ArtifactStore | None, workspace_id: str,
     conversation_id: str, turn_id: str | None = None,
     min_tokens: int = 160, max_excerpt_chars: int = 320,
 ) -> int:
@@ -83,7 +84,7 @@ def compact_executed_tool_calls(
 def externalize_large_tool_results(
     messages: list[dict[str, Any]],
     *,
-    store: Any,
+    store: ArtifactStore | None,
     workspace_id: str,
     conversation_id: str,
     turn_id: str | None = None,

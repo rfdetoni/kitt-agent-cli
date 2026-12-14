@@ -6,7 +6,7 @@ import unittest
 import urllib.error
 from unittest.mock import MagicMock, patch
 
-from kitt.llm.domain import (
+from kitt.domain.providers import (
     ProviderAuthError,
     ProviderConnectionError,
     ProviderDiscoveryStatus,
@@ -173,7 +173,7 @@ class TestProviderRuntimeContract(unittest.TestCase):
                         next(OpenAIChatAdapter().stream(request))
 
     def test_parallel_native_calls_are_rejected_without_emitting_an_action(self):
-        from kitt.llm.domain import ProviderRecoverableError
+        from kitt.domain.providers import ProviderRecoverableError
         parts = [{"index": index, "id": "call_" + str(index), "function": {"name": "read_file", "arguments": '{"path":"README.md"}'}} for index in (0, 1)]
         raw = b"data: " + json.dumps({"choices": [{"delta": {"tool_calls": parts}}]}).encode() + b"\n\ndata: [DONE]\n\n"
         request = LLMRequest(model="auto", messages=[], tool_definitions=[{"name": "read_file", "args": {"path": "string"}}])

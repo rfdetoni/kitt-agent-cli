@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from kitt.llm.failover import FailoverLLMClient, ProviderCircuitPool
-from kitt.llm.domain import ProviderRecoverableError
+from kitt.domain.providers import ProviderRecoverableError
 
 
 def test_browser_gateway_is_delegated_only_to_selected_primary():

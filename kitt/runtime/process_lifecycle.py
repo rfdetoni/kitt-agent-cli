@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kitt.history.redaction import redact
+from kitt.domain.redaction import redact
 from kitt.security.authority_snapshot import (
     capture_authority_snapshot,
     validate_authority_snapshot,

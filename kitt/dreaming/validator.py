@@ -12,7 +12,7 @@ from kitt.dreaming.models import (
     MEMORY_KINDS,
     DREAM_OPERATIONS,
 )
-from kitt.security.sensitive_data import SensitiveDataScanner
+from kitt.domain.sensitive_data import SensitiveDataScanner
 
 
 class DreamValidator:

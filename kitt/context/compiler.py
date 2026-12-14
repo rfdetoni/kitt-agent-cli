@@ -9,7 +9,7 @@ from typing import Dict, List, Tuple
 
 from kitt.context.candidates import ContextCandidate
 from kitt.context.query_plan import QueryPlan
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 
 
 @dataclass(frozen=True)

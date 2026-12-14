@@ -9,8 +9,8 @@ from kitt.children.worker import _bind_child_proxy_session
 from kitt.domain.entities import ModelProfile
 from kitt.llm.client import LLMClient
 from kitt.llm.kitt_proxy_capabilities import KittProxyCapabilities
-from kitt.llm.domain import ProviderProtocolError
-from kitt.tools.protocol import extract_tool_reasoning_summary, parse_tool_call
+from kitt.domain.providers import ProviderProtocolError
+from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_call
 from kitt.llm.providers.base import LLMRequest
 from kitt.llm.providers.kitt_reverse_proxy import (
     KittReverseProxyAdapter,

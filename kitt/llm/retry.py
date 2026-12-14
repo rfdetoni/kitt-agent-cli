@@ -8,7 +8,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Generator, Tuple, TypeVar
 
-from kitt.llm.domain import (
+from kitt.domain.providers import (
     ProviderConnectionError,
     ProviderRateLimitError,
     ProviderTimeoutError,

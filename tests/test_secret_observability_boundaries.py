@@ -3,13 +3,13 @@ from __future__ import annotations
 import json
 import logging
 
-from kitt.context.tool_receipts import externalize_large_tool_results
+from kitt.application.evict_payloads import externalize_large_tool_results
 from kitt.core.logging import StructuredFormatter, summarize_trace_messages
 from kitt.evidence.ledger import EventLedger
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository
 from kitt.runtime.conversation_runtime import _sanitized_config
-from kitt.security.sensitive_data import SensitiveDataScanner
+from kitt.domain.sensitive_data import SensitiveDataScanner
 
 
 SECRET = "sk-supersecretvalue123456789"

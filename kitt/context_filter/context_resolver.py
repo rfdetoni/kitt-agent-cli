@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
 from kitt.context_engine.agents_reader import HierarchicalAgentsReader
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 from kitt.security.workspace_fs import WorkspaceFileSystem
 
 FORBIDDEN_PATTERNS: Set[str] = {".git", ".env"}

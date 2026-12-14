@@ -5,7 +5,7 @@ from typing import Iterable
 
 from kitt.context_filter import instruction_selector_core as _core
 from kitt.context_filter.instruction_selector_core import InstructionDescriptor
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 
 
 @dataclass(frozen=True)

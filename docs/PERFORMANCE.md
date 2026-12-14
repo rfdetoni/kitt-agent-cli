@@ -357,3 +357,27 @@ error only if the same loop has closed; otherwise re-raise. **Validation:** both
 closing-loop and live-loop-error regression tests pass. No unresolved concrete
 findings in changed paths; approvals, capability intersection and sandbox remain
 host-owned.
+
+### Context application boundary — 2026-12-14
+
+Pure token/routing/provider contracts, secret classification and tool/JSON parsing
+now belong to `domain`; budget projection, envelope lowering, incremental token
+accounting and durable eviction belong to `application`. Eviction consumes the
+`ArtifactStore` protocol. Old modules were removed, with all internal imports
+migrated. An AST gate rejects infrastructure dependencies in both layers, including
+imports inside functions. The shared `kitt-protocol` contract package is allowed.
+
+`benchmarks/token_context_boundaries.json`: the unchanged deterministic workload
+still uses **23,554 estimated input tokens** (P0: 114,250; −79.4%), with one frozen
+prefix across ten calls and the following turn. Help median **101.59 → 91.12 ms**,
+**9 → 8 KITT modules**; three fresh processes, filesystem caches uncontrolled.
+The timing difference is observational; the dependency and token invariants are
+exact. Full combined integration proof: **1,112 passed, 8 skipped, 142 subtests**;
+cleanroom, compileall and critical Ruff passed.
+
+Security/concurrency review found no changed execution authority or persistence
+ordering in this relocation. Eviction still persists before replacing content,
+retains original evidence on storage failure, redacts before offload, and uses the
+same bounded previews. Shared token estimates and parsing behavior are unchanged.
+The broader turn orchestration and concrete infrastructure still need separation;
+this is not a claim that the entire architecture migration is complete.

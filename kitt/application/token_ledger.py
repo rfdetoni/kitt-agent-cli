@@ -11,7 +11,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-from kitt.context.token_estimator import CalibratedTokenEstimator
+from kitt.domain.token_estimator import CalibratedTokenEstimator
 
 
 @dataclass(frozen=True)

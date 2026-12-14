@@ -13,7 +13,7 @@ from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Protocol
 
-from kitt.llm.domain import (
+from kitt.domain.providers import (
     ModelDiscoveryResult,
     ProviderHealth,
     ProviderAuthError,

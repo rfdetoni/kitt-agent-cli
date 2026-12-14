@@ -1,7 +1,8 @@
 import json
 
-from kitt.context.envelope import ContextEnvelopeBuilder
-from kitt.context_filter.prompt_budget import PromptBudget, TokenCounter
+from kitt.application.context_envelope import ContextEnvelopeBuilder
+from kitt.domain.tokens import TokenCounter
+from kitt.application.project_budget import PromptBudget
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.domain.entities import ModelProfile
 from kitt_protocol import CacheRegion, ContextKind, ContextStability, ContextTrust

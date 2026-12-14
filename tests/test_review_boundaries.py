@@ -11,7 +11,7 @@ import pytest
 from kitt.native.bridge import NativeCodeEngine
 from kitt.core.run_coordinator import RunCoordinator
 from kitt.ui.daemon_bridge import DaemonUIBridge
-from kitt.llm.domain import ProviderProtocolError
+from kitt.domain.providers import ProviderProtocolError
 from kitt.llm.providers.base import LLMRequest
 from kitt.llm.providers.kitt_reverse_proxy import KittReverseProxyAdapter
 from kitt.memory.shared_client import KittMemoryClient, KittMemoryUnavailable

@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 
 from kitt.llm.client import LLMClient
-from kitt.llm.domain import ProviderRecoverableError
+from kitt.domain.providers import ProviderRecoverableError
 from kitt.llm.retry import RetryPolicy
 
 

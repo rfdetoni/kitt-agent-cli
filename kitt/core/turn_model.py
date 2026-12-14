@@ -12,8 +12,9 @@ import uuid
 from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional
 
-from kitt.context_filter.prompt_budget import PromptBudget, TokenCounter
-from kitt.context.token_ledger import TokenLedger
+from kitt.domain.tokens import TokenCounter
+from kitt.application.project_budget import PromptBudget
+from kitt.application.token_ledger import TokenLedger
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_helpers import _reverse_proxy_identity
 from kitt.core.turn_events import (
@@ -26,8 +27,8 @@ from kitt.llm.attachments import attach_to_first_user_message
 from kitt.llm.client import LLMClient
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.router.features import TaskFeatureExtractor
-from kitt.router.models import RoutingDecision
-from kitt.tools.protocol import TOOL_CALL_OPEN
+from kitt.domain.routing import RoutingDecision
+from kitt.domain.tool_protocol import TOOL_CALL_OPEN
 from kitt.tools.safe_python import PYTHON_TOOL_CALL_OPEN
 from kitt.llm.http_security import TransportCancellation
 from kitt_protocol import KittRequestMetadata

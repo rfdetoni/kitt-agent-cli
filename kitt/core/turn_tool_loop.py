@@ -10,8 +10,8 @@ import time
 from typing import Iterator, Optional
 
 from kitt.domain.context_projection import compaction_reserve
-from kitt.context_filter.prompt_budget import TokenCounter
-from kitt.context.tool_receipts import compact_executed_tool_calls
+from kitt.domain.tokens import TokenCounter
+from kitt.application.evict_payloads import compact_executed_tool_calls
 from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.execution_request import ExecutionRequest
 from kitt.core.logging import summarize_trace_messages, summarize_trace_text, trace_event
@@ -38,10 +38,10 @@ from kitt.edit_format.strategy import (
 from kitt.llm.attachments import AttachmentError
 from kitt.llm.client import LLMClient
 from kitt.llm.http_security import TransportCancelled
-from kitt.llm.domain import ProviderContextOverflowError, ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
+from kitt.domain.providers import ProviderContextOverflowError, ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
 from kitt.security.context import ExecutionSecurityContext
 from kitt.security.capabilities import CAP_REPO_WRITE
-from kitt.tools.protocol import extract_tool_reasoning_summary, parse_tool_call
+from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_call
 from kitt.tools.models import ToolResult
 from kitt.tools.safe_python import parse_python_compute_call
 

@@ -17,7 +17,7 @@ from kitt.llm.tool_messages import (
     openai_tools_from_definitions,
 )
 
-from kitt.llm.domain import (
+from kitt.domain.providers import (
     ProviderConnectionError,
     ProviderProtocolError,
     ProviderRecoverableError,

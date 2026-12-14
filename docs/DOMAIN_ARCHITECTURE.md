@@ -34,6 +34,16 @@ This makes wiring ownership explicit without a compatibility facade. The turn
 processor still depends on concrete infrastructure; moving the composition root
 does not establish the complete application/domain boundary by itself.
 
+The context hot path now has an explicit inward boundary. Pure token estimation,
+provider/routing contracts, secret classification, protocol decoding and JSON
+validation live in `kitt/domain`. Budget projection, envelope lowering, incremental
+accounting and durable payload eviction live in `kitt/application`; eviction
+depends on the `domain.ports.ArtifactStore` protocol, not its SQLite implementation.
+These modules import only stdlib, domain/application modules and the shared
+`kitt-protocol` contracts. Architecture tests enforce this boundary recursively.
+The former import paths have been removed. The broader turn orchestrator still
+requires infrastructure separation; this context boundary is a completed slice.
+
 KITT already has domain concepts under `kitt/domain` such as `WorkspaceIdentity`, `SemanticTask`, constraints, context plans and edit results. New domain behavior should keep those concepts free from prompt-toolkit, provider SDK, SQLite and filesystem details.
 
 A practical dependency direction is:

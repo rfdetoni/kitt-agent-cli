@@ -1,12 +1,12 @@
 import unittest
 
-from kitt.llm.domain import ProviderProtocolError
+from kitt.domain.providers import ProviderProtocolError
 from kitt.llm.providers.kitt_reverse_proxy import (
     _reject_legacy_tool_contract,
     openai_tools_from_definitions,
 )
 from kitt.prompts import EXECUTION_CONTRACT
-from kitt.tools.protocol import parse_tool_call
+from kitt.domain.tool_protocol import parse_tool_call
 
 
 class ToolPayloadContractTests(unittest.TestCase):

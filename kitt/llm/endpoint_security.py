@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from kitt.llm.catalog import BUILTIN_PROVIDERS
-from kitt.llm.domain import ProviderAuthError
+from kitt.domain.providers import ProviderAuthError
 from kitt.security.credentials import atomic_write_secure
 
 

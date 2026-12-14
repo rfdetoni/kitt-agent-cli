@@ -10,11 +10,11 @@ import pytest
 from kitt.llm.client import _wait_for_local_kitt_proxy
 from kitt.llm.http_security import TransportCancellation
 
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 from kitt.core.execution_budget import ExecutionBudgetLedger
 from kitt.core.turn_model import TurnModelMixin
 from kitt.domain.entities import ModelProfile
-from kitt.llm.domain import ProviderConnectionError
+from kitt.domain.providers import ProviderConnectionError
 from kitt.llm.retry import RetryConfig, RetryPolicy
 from kitt_protocol import ExecutionBudget
 

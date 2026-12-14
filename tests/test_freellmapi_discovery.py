@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from kitt.cli.commands import handle_models_command
 from kitt.llm.catalog import ProviderCatalogService
-from kitt.llm.domain import ProviderDiscoveryStatus
+from kitt.domain.providers import ProviderDiscoveryStatus
 from kitt.llm.endpoint_security import ProviderEndpointTrustStore
 from kitt.llm.registry import ProviderRegistry
 from kitt.router.model_selector import fetch_provider_models

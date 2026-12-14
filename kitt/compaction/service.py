@@ -13,7 +13,7 @@ from typing import Callable, List, Optional
 
 from kitt.compaction.models import CompactionResult, WorkingState
 from kitt.compaction.validator import CompactionValidator
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 from kitt.history.database import HistoryDatabase
 from kitt.history.session_tree import SessionTreeRepository
 from kitt_protocol import CompactionCheckpoint, ContextRecoveryRef, RecoveryMode

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from kitt.composition.runtime import KittRuntime
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 from kitt.tools.surface_selector import ToolSurfaceSelector
 
 

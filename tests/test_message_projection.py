@@ -5,7 +5,7 @@ import urllib.error
 import pytest
 
 from kitt.domain.context_projection import project_messages
-from kitt.llm.domain import ProviderContextOverflowError, ProviderProtocolError
+from kitt.domain.providers import ProviderContextOverflowError, ProviderProtocolError
 from kitt.llm.providers.base import handle_http_error
 
 

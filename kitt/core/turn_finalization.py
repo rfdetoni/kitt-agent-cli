@@ -7,7 +7,7 @@ from typing import Iterator, Optional
 
 from kitt.domain.context_projection import compaction_reserve
 from kitt.context_filter.deterministic_extractor import DeterministicExtractor
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 from kitt.core.execution_request import ExecutionRequest
 from kitt.core.pending_action import PendingAction
 from kitt.core.turn_command import TurnCommand

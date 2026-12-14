@@ -10,7 +10,8 @@ from difflib import SequenceMatcher
 from dataclasses import replace
 from typing import Any, Callable, List, Optional
 
-from kitt.context_filter.prompt_budget import PromptBudget, TokenCounter
+from kitt.domain.tokens import TokenCounter
+from kitt.application.project_budget import PromptBudget
 from kitt.context_filter.semantic_filter import SemanticFilter, llm_first_filter_result
 from kitt.core.execution_request import ExecutionRequest
 from kitt.core.roles import resolve_agent_role, restrict_tools
@@ -22,7 +23,7 @@ from kitt.core.turn_helpers import (
 )
 from kitt.domain.entities import ContextPlan, ModelProfile, SemanticTask
 from kitt.formatting.contract import FormattingContractManager
-from kitt.context.envelope import (
+from kitt.application.context_envelope import (
     ContextEnvelopeBuilder,
     envelope_mapping,
     envelope_token_cost,

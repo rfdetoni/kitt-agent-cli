@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict
 
-from kitt.history.redaction import redact as redact_secret_text
+from kitt.domain.redaction import redact as redact_secret_text
 
 
 TRACE_LEVEL = 5

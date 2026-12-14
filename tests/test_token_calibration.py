@@ -1,6 +1,6 @@
 import pytest
 
-from kitt.context.token_ledger import TokenLedger
+from kitt.application.token_ledger import TokenLedger
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.turn_processor import TurnProcessor
 from kitt.domain.entities import ModelProfile

@@ -8,7 +8,7 @@ import json
 import time
 from contextlib import nullcontext
 
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 from kitt.memory.shared_client import KittMemoryClient
 
 

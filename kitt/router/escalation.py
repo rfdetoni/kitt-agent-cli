@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import List, Dict, Any, Optional
-from kitt.router.models import ExecutionHandoff
+from kitt.domain.routing import ExecutionHandoff
 
 ESCALATION_STATES = {
     "SMALL_ATTEMPT",

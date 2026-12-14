@@ -97,7 +97,7 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
                 processor.registry.close()
 
     def test_webchat_composer_protocol_error_creates_safe_checkpoint(self):
-        from kitt.llm.domain import ProviderProtocolError
+        from kitt.domain.providers import ProviderProtocolError
 
         class ProxyClient:
             profile = ModelProfile(
@@ -145,7 +145,7 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
                 processor.registry.close()
 
     def test_native_call_repair_keeps_prior_host_receipts(self):
-        from kitt.llm.domain import ProviderRecoverableError
+        from kitt.domain.providers import ProviderRecoverableError
 
         class Client:
             profile = ModelProfile(backend="freellmapi", protocol="openai-compatible", model="auto", context_window=32768)

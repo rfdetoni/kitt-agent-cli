@@ -30,7 +30,7 @@ from kitt.llm.endpoint_security import (
     ProviderEndpointTrustStore,
     resolve_endpoint_credential,
 )
-from kitt.llm.domain import (
+from kitt.domain.providers import (
     ProviderConnectionError,
     ProviderRateLimitError,
     ProviderError,
@@ -46,7 +46,7 @@ from kitt.llm.providers.kitt_reverse_proxy import KittReverseProxyAdapter
 from kitt.llm.registry import ProviderRegistry
 from kitt.llm.retry import RetryConfig, RetryPolicy, ProviderCooldowns
 from kitt.prompts import normalize_execution_system_prompt
-from kitt.router.models import ModelCapabilities
+from kitt.domain.routing import ModelCapabilities
 
 
 logger = logging.getLogger(__name__)

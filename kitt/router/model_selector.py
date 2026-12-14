@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 from kitt.domain.entities import ModelProfile, RouterConfig
-from kitt.llm.domain import (
+from kitt.domain.providers import (
     ModelDiscoveryResult,
     ProviderDiscoveryStatus,
 )

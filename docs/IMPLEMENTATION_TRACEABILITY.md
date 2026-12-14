@@ -9,7 +9,7 @@
 | **Tool schemas** | `kitt/tools/registry.py`, `kitt/tools/policy_engine.py` | `test_tool_registry.py:test_tool_definitions_filtering` | Schemas validados runtime por capability e tipo | DONE |
 | **Policy / capabilities** | `kitt/tools/policy_engine.py` | `test_iteration9_regressions.py:test_05` | Origem `MODEL` exige `ASK` em tools mutáveis; bloqueio emite `TurnBlocked` | DONE |
 | **Approval transacional** | `kitt/tools/approval.py`, `kitt/core/turn_processor.py` | `test_iteration9_regressions.py:test_08`, `test_prime_runtime.py` | Transações com nonce de uso único e tratamento gracioso de `grant=None` | DONE |
-| **Budget incremental** | `kitt/context_filter/prompt_budget.py`, `kitt/core/turn_processor.py` | `test_phase0_security.py` | Rebudgeting dinâmico; outputs > 4k chars salvos em `ArtifactStore` | DONE |
+| **Budget incremental** | `kitt/application/project_budget.py`, `kitt/core/turn_processor.py` | `test_phase0_security.py` | Rebudgeting dinâmico; outputs > 4k chars salvos em `ArtifactStore` | DONE |
 | **Artifact / read / search** | `kitt/artifacts/store.py`, `kitt/tools/registry.py` | `test_prime_runtime.py:test_artifact_integrity_and_pagination` | Leitura paginada com verificação de integridade sha256 | DONE |
 | **Branch / fork** | `kitt/history/service.py`, `kitt/history/session_tree.py` | `test_phase2_history.py:test_fork_conversation` | Fork sem duplicação de ordinais via `clone_active_path` | DONE |
 | **Steering / follow-up** | `kitt/queueing/service.py`, `kitt/core/turn_processor.py` | `test_prime_runtime.py:test_queue_steering_priority_and_single_delivery` | Fila com prioridade `STEERING` consumida nos checkpoints do turno | DONE |

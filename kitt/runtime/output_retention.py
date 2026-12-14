@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
-from kitt.history.redaction import redact
+from kitt.domain.redaction import redact
 
 
 @dataclass(frozen=True)

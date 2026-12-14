@@ -1,5 +1,5 @@
 import unittest
-from kitt.context_filter.prompt_budget import PromptBudget, PromptSections
+from kitt.application.project_budget import PromptBudget, PromptSections
 from kitt.core.turn_context import TurnContextMixin
 from kitt.domain.entities import SemanticTask
 

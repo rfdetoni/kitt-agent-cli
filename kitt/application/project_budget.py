@@ -4,28 +4,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from kitt.context.token_estimator import CalibratedTokenEstimator
+from kitt.domain.tokens import TokenCounter
 
 
 class PromptTooLargeError(Exception):
     """Raised when mandatory prompt sections cannot fit the model context window."""
-
-
-class TokenCounter:
-    """Compatibility facade over the single calibrated token estimator."""
-
-    estimator = CalibratedTokenEstimator()
-
-    @staticmethod
-    def count_tokens(text: str, num_messages: int = 0) -> int:
-        if not text:
-            return 0
-        overhead = num_messages * 3 if num_messages > 0 else 0
-        return TokenCounter.estimator.count_text(text).count + overhead
-
-    @staticmethod
-    def count_messages(messages: List[Dict[str, Any]]) -> Any:
-        return TokenCounter.estimator.count_messages(messages)
 
 
 @dataclass

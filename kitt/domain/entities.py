@@ -6,6 +6,7 @@ from typing import List, Dict, Optional, Literal
 
 
 DEFAULT_CONTEXT_WINDOW = 32768
+DEFAULT_MAX_FILE_BYTES = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True)

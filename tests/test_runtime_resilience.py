@@ -15,7 +15,7 @@ from kitt.composition.runtime import _build_compaction_summarizer
 from kitt.domain.entities import ModelProfile
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository
-from kitt.llm.domain import (
+from kitt.domain.providers import (
     ProviderConnectionError,
     ProviderProtocolError,
     ProviderRateLimitError,

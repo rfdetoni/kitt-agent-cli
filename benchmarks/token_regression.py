@@ -45,7 +45,7 @@ def startup(samples=3):
 
 def run_benchmark():
     from kitt.artifacts.store import ArtifactStore
-    from kitt.context_filter.prompt_budget import TokenCounter
+    from kitt.domain.tokens import TokenCounter
     from kitt.core.autonomy_policy import AutonomyPolicy
     from kitt.core.runtime_config import RuntimeConfig
     from kitt.core.turn_command import TurnCommand

@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 import uuid
 from typing import Dict, List, Tuple, Optional
-from kitt.router.models import TaskFeatures, ModelCapabilities, RoutingDecision
+from kitt.domain.routing import TaskFeatures, ModelCapabilities, RoutingDecision
 
 class RoutingPolicy:
     """Evaluates hard safety constraints and scores candidate profiles to select optimal model."""

@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from typing import Dict, Iterator, List, Optional, Tuple
 
-from kitt.llm.domain import (
+from kitt.domain.providers import (
     ModelDescriptor,
     ModelDiscoveryResult,
     ProviderDiscoveryStatus,

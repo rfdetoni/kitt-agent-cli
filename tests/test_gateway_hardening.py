@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 import pytest
 from kitt.llm.privacy import profile_processing_is_local
 from kitt.llm.http_security import TransportCancellation, TransportCancelled, cancellation_scope, secure_urlopen
-from kitt.context.envelope import ContextEnvelopeBuilder
+from kitt.application.context_envelope import ContextEnvelopeBuilder
 from kitt_protocol import ContextKind, ContextTrust, ContextStability
 from kitt.memory.shared_client import KittMemoryClient, KittMemoryUnavailable
 from kitt.tools.registry import ToolRegistry

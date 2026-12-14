@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
 
-from kitt.context_filter.prompt_budget import TokenCounter
+from kitt.domain.tokens import TokenCounter
 from kitt.goals.review import AdversarialCodeReviewer, combine_adversarial_reviews
 from kitt.goals.risk import ReviewRisk, classify_review_risk
 from kitt.llm.client import LLMClient

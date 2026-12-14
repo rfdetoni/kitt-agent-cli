@@ -4,7 +4,7 @@ from pathlib import Path
 
 from kitt.tools.spec import ToolSpec
 from kitt.security.egress import EgressPolicy
-from kitt.security.sensitive_data import SensitiveDataScanner
+from kitt.domain.sensitive_data import SensitiveDataScanner
 from kitt.security.path_policy import PathPolicy
 from kitt.security.workspace_fs import WorkspaceFileSystem
 from kitt.security.network_policy import NetworkPolicy

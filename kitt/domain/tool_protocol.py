@@ -412,7 +412,7 @@ def parse_tool_call(text: str, *, explicit_only: bool = False) -> Optional[Tuple
                 return tool_name, {key: path_match.group(1)}
 
     try:
-        from kitt.context_filter.schema import ContextFilterSchemaValidator
+        from kitt.domain.context_schema import ContextFilterSchemaValidator
 
         val = ContextFilterSchemaValidator._parse_json_robust(body)
         if isinstance(val, dict):

@@ -433,11 +433,11 @@ class LearnService:
         candidate is composed only when both arms pass that same outcome check.
         Harness revisions and rollback remain owned by HarnessRefiner.
         """
-        from kitt.context_filter.prompt_budget import TokenCounter
+        from kitt.domain.tokens import TokenCounter
         from kitt.harness.evolution import HarnessEvolutionService
         from kitt.harness.repository import HarnessRepository
         from kitt.harness.refiner import HarnessRefiner
-        from kitt.history.redaction import redact
+        from kitt.domain.redaction import redact
         if (not isinstance(manifest, dict) or set(manifest) - {"name", "task", "expected", "candidate", "recursion_budget"}
             or type(manifest.get("recursion_budget")) is not int or manifest["recursion_budget"] != 0
             or any(not isinstance(manifest.get(key), str) or not manifest[key].strip() or len(manifest[key]) > 4000

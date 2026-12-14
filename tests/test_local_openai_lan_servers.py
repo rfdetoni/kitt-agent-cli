@@ -16,7 +16,7 @@ from kitt.cli.commands import handle_models_command
 from kitt.domain.entities import ModelProfile
 from kitt.llm.catalog import ProviderCatalogService
 from kitt.llm.client import LLMClient
-from kitt.llm.domain import ProviderDiscoveryStatus
+from kitt.domain.providers import ProviderDiscoveryStatus
 from kitt.llm.endpoint_security import ProviderEndpointTrustStore
 from kitt.llm.health import ProviderHealthChecker
 from kitt.llm.providers.base import LLMRequest
@@ -466,7 +466,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
         self.assertEqual(json_out, '{"ok":true}')
 
     def test_parse_tool_call_handles_leading_think_blocks_without_weakening_boundaries(self):
-        from kitt.tools.protocol import parse_tool_call
+        from kitt.domain.tool_protocol import parse_tool_call
 
         native = '<think>planning write</think><kitt-tool>{"id":"call_1","name":"kitt_runtime","arguments":{"operation":"repo.write_file","arguments":{"path":"birds.html","content":"<html/>"}}}</kitt-tool>'
         parsed_native = parse_tool_call(native, explicit_only=True)

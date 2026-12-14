@@ -1,6 +1,6 @@
 from typing import List
-from kitt.context_filter.prompt_budget import TokenCounter
-from kitt.history.redaction import redact
+from kitt.domain.tokens import TokenCounter
+from kitt.domain.redaction import redact
 from kitt.history.session_tree import SessionTreeRepository
 
 class HistoryContextBuilder:

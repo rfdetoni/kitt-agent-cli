@@ -13,10 +13,14 @@ from kitt.history.repository import resolve_workspace_identity
 
 
 ROOT = Path(__file__).resolve().parents[1]
+INFRASTRUCTURE_IMPORTS = {
+    "sqlite3", "urllib", "http", "socket", "subprocess",
+    "httpx", "prompt_toolkit", "docker", "mcp",
+}
 
 
 def test_domain_imports_only_stdlib_and_domain():
-    for path in (ROOT / "kitt/domain").glob("*.py"):
+    for path in (ROOT / "kitt/domain").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Import):
                 names = [item.name for item in node.names]
@@ -25,8 +29,29 @@ def test_domain_imports_only_stdlib_and_domain():
             else:
                 continue
             for name in names:
-                assert name.split(".")[0] in sys.stdlib_module_names or name.startswith(
-                    "kitt.domain"
+                assert name.split(".")[0] not in INFRASTRUCTURE_IMPORTS, (path, node.lineno, name)
+                assert (
+                    name.split(".")[0] in sys.stdlib_module_names
+                    or name.startswith("kitt.domain")
+                    or name == "kitt_protocol"
+                ), (path, node.lineno, name)
+
+
+def test_application_depends_only_on_domain_and_protocol_contracts():
+    for path in (ROOT / "kitt/application").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                names = [item.name for item in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                assert name.split(".")[0] not in INFRASTRUCTURE_IMPORTS, (path, node.lineno, name)
+                assert (
+                    name.split(".")[0] in sys.stdlib_module_names
+                    or name.startswith(("kitt.application", "kitt.domain"))
+                    or name == "kitt_protocol"
                 ), (path, node.lineno, name)
 
 

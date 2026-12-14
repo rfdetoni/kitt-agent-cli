@@ -11,14 +11,15 @@ import re
 import time
 from typing import Any, Callable, Optional
 
-from kitt.context_filter.prompt_budget import PromptBudget, TokenCounter
+from kitt.domain.tokens import TokenCounter
+from kitt.application.project_budget import PromptBudget
 from kitt.core.logging import trace_event
 from kitt.core.turn_command import TurnCommand
 from kitt.domain.entities import ModelProfile, SemanticTask
 from kitt.llm.client import LLMClient
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.router.features import TaskFeatureExtractor
-from kitt.router.models import TaskFeatures
+from kitt.domain.routing import TaskFeatures
 
 
 _ARCHITECT_SYSTEM_PROMPT = """You are the architecture phase of a coding agent.

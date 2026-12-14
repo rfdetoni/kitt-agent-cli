@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from kitt.llm.http_security import secure_urlopen
-from kitt.llm.domain import ModelDescriptor, ProviderDescriptor
+from kitt.domain.providers import ModelDescriptor, ProviderDescriptor
 
 MODELS_DEV_URL = "https://models.dev/api.json"
 CACHE_VERSION = 1

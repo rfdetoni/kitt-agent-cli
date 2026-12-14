@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 FORBIDDEN_PARTS = frozenset({".git", ".env"})
-DEFAULT_MAX_FILE_BYTES = 8 * 1024 * 1024
+from kitt.domain.entities import DEFAULT_MAX_FILE_BYTES
 # Streaming checks do not relax the 8 MiB limit on in-memory file reads.
 MAX_STREAM_VERIFY_BYTES = 512 * 1024 * 1024
 STREAM_VERIFY_CHUNK_BYTES = 1024 * 1024

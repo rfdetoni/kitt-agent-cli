@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Set
 from kitt.llm.auth import ProviderAuthService
 from kitt.llm.catalog import ProviderCatalogService
 from kitt.llm.endpoint_security import ProviderEndpointTrustStore, resolve_endpoint_credential
-from kitt.llm.domain import (
+from kitt.domain.providers import (
     ModelDescriptor,
     ModelDiscoveryResult,
     ProviderDescriptor,

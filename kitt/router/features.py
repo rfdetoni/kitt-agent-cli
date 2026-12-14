@@ -6,7 +6,7 @@ import re
 import unicodedata
 from pathlib import Path
 from typing import Any, Set
-from kitt.router.models import TaskFeatures
+from kitt.domain.routing import TaskFeatures
 
 READ_KEYWORDS = {
     "show", "list", "view", "find", "search", "explain", "read", "check", "describe", "what", "where", "how",

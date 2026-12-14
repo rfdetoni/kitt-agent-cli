@@ -8,8 +8,8 @@ class TestSmoke(unittest.TestCase):
         import kitt.context_engine.graph
         import kitt.context_engine.agents_reader
         import kitt.context_filter.semantic_filter
-        import kitt.context_filter.prompt_budget
-        import kitt.context_filter.schema
+        import kitt.application.project_budget
+        import kitt.domain.context_schema
         import kitt.context_filter.deterministic_extractor
         import kitt.context_filter.fallback
         import kitt.context_filter.context_planner

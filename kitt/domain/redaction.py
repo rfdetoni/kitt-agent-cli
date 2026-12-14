@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from kitt.security.sensitive_data import SensitiveDataScanner
+from kitt.domain.sensitive_data import SensitiveDataScanner
 
 
 SECRET_PATTERNS = [

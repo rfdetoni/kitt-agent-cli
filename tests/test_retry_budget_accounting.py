@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kitt.llm.domain import ProviderConnectionError
+from kitt.domain.providers import ProviderConnectionError
 from kitt.llm.retry import RetryConfig, RetryPolicy
 
 
