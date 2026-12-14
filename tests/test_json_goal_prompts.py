@@ -1,6 +1,6 @@
 """Examples in model instructions use the active JSON result contract."""
 from kitt.goals.contract import ContractPlanner
-from kitt.llm.agent_contract import structured_result_instruction
+from kitt.adapters.providers.agent_contract import structured_result_instruction
 from kitt.goals.contract_validation import _VALIDATION_JSON_EXAMPLE, parse_validation_report
 from kitt_protocol import decode_json_object
 

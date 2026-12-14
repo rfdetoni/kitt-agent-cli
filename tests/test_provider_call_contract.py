@@ -6,7 +6,7 @@ import inspect
 from unittest.mock import patch
 import weakref
 
-from kitt.llm import call_contract as contracts
+from kitt.adapters.providers import call_contract as contracts
 
 
 def test_bound_methods_resolve_once_without_retaining_client():

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from kitt import re_workspace
-from kitt.cli.main import build_parser
+from kitt.interface.cli.main import build_parser
 from kitt.vm_supervisor import VMError
 
 

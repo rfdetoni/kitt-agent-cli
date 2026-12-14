@@ -89,7 +89,7 @@ class FreeLLMAPIIntegrationTests(unittest.TestCase):
         auth.return_value.state.return_value.is_valid = False
 
     def test_registration_reuses_saved_login_without_exporting_secret(self):
-        from kitt.llm.auth import CredentialStore, ProviderAuthService
+        from kitt.adapters.providers.auth import CredentialStore, ProviderAuthService
         from kitt.optional_providers import register_freellmapi
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -156,7 +156,7 @@ class CLISurfaceTests(unittest.TestCase):
     def test_setup_cli_does_not_check_for_updates(self):
         from contextlib import redirect_stdout
         from io import StringIO
-        from kitt.cli.main import main as cli_main
+        from kitt.interface.cli.main import main as cli_main
 
         with tempfile.TemporaryDirectory() as tmp:
             with patch("kitt.update_check.start_update_check") as checker:
@@ -170,7 +170,7 @@ class CLISurfaceTests(unittest.TestCase):
     def test_cli_registration_writes_only_referenced_key(self):
         from contextlib import redirect_stdout
         from io import StringIO
-        from kitt.cli.main import main as cli_main
+        from kitt.interface.cli.main import main as cli_main
 
         auth = self.enterContext(patch("kitt.optional_providers.ProviderAuthService"))
         auth.return_value.state.return_value.is_valid = False
@@ -187,7 +187,7 @@ class CLISurfaceTests(unittest.TestCase):
             self.assertNotIn("FREELLAPI_SECRET", config)
 
     def test_new_commands_parse(self):
-        from kitt.cli.main import build_parser
+        from kitt.interface.cli.main import build_parser
 
         parser = build_parser()
         args = parser.parse_args(["setup", "recommend", "--json"])

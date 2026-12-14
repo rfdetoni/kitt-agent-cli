@@ -11,7 +11,7 @@ from kitt.vm_supervisor import VMError
 
 
 def test_cli_contract_and_dry_run_flags():
-    from kitt.cli.main import build_parser
+    from kitt.interface.cli.main import build_parser
     parsed = build_parser().parse_args([
         "re", "lab", "setup", "--runtime", "docker", "--windows", "11",
         "--linux-profile", "full", "--yes", "--accept-license", "--dry-run",

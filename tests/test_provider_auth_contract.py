@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kitt.llm.auth import CredentialStore, ProviderAuthService
+from kitt.adapters.providers.auth import CredentialStore, ProviderAuthService
 
 
 class TestProviderAuthContract(unittest.TestCase):

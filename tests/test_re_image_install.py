@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from kitt import re_image_install
-from kitt.cli.main import build_parser
+from kitt.interface.cli.main import build_parser
 from kitt.vm_supervisor import VMError
 
 

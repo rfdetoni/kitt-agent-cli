@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 from kitt import __version__
-from kitt.cli.main import build_parser
-from kitt.ui.fallback import PlainLineUI
+from kitt.interface.cli.main import build_parser
+from kitt.interface.tui.fallback import PlainLineUI
 
 
 class _Runtime:

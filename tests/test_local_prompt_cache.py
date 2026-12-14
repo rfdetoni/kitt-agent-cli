@@ -7,9 +7,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from kitt.domain.entities import ModelProfile
-from kitt.llm.client import LLMClient
-from kitt.llm.providers.base import LLMRequest
-from kitt.llm.providers.openai_chat import OpenAIChatAdapter
+from kitt.adapters.providers.client import LLMClient
+from kitt.domain.providers import LLMRequest
+from kitt.adapters.providers.backends.openai_chat import OpenAIChatAdapter
 from kitt.router.router import TaskRouter
 
 
@@ -17,7 +17,7 @@ def request_for(profile, session="conversation", metadata=None):
     registry = MagicMock()
     adapter = registry.get_adapter_for_protocol.return_value
     adapter.stream.side_effect = lambda request: iter(["done"])
-    with patch("kitt.llm.client.resolve_endpoint_credential", return_value=None):
+    with patch("kitt.adapters.providers.client.resolve_endpoint_credential", return_value=None):
         with LLMClient(profile, registry=registry) as client:
             assert list(client.chat_stream([{"role": "user", "content": "inspect"}],
                 session_key=session, request_metadata=metadata)) == ["done"]
@@ -61,7 +61,7 @@ def test_openai_payload_includes_key_only_when_requested(cache_key):
     response.headers = {"Content-Type": "text/event-stream"}
     request = LLMRequest(model="fixture", messages=[], base_url="http://127.0.0.1:8080",
                          prompt_cache_key=cache_key)
-    with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=response) as send:
+    with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=response) as send:
         assert "".join(OpenAIChatAdapter().stream(request)) == "done"
     body = json.loads(send.call_args.args[0].data)
     if cache_key is None:

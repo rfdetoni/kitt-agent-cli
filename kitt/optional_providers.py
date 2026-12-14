@@ -6,8 +6,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from kitt.domain.entities import ModelProfile
-from kitt.llm.auth import ProviderAuthService
-from kitt.llm.endpoint_security import ProviderEndpointTrustStore
+from kitt.adapters.providers.auth import ProviderAuthService
+from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
 from kitt.router.router import TaskRouter
 
 

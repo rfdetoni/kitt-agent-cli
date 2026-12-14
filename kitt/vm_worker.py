@@ -45,7 +45,7 @@ def handle(request: dict, workspace: Path, *, runner=None) -> dict:
     if not isinstance(goal, str) or not goal.strip() or len(goal.encode("utf-8")) > 8192:
         raise ValueError("Invalid goal")
     args = [
-        sys.executable, "-m", "kitt.cli.main",
+        sys.executable, "-m", "kitt.interface.cli.main",
         "--root", str(workspace), "--ui", "plain",
         "--contract", "--contract-yes", "--allow", "all", "-p", goal,
     ]

@@ -27,7 +27,7 @@ def startup(samples=3):
     durations = []
     counts = []
     probe = (
-        "import sys,json; from kitt.cli.main import main; "
+        "import sys,json; from kitt.interface.cli.main import main; "
         "\ntry: main(['--help'])"
         "\nexcept SystemExit as e:"
         "\n assert e.code in (None,0)"

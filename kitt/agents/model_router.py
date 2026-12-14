@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from kitt.domain.entities import ModelProfile
-from kitt.llm.privacy import profile_processing_is_local
+from kitt.adapters.providers.privacy import profile_processing_is_local
 from kitt.router.router import TaskRouter
 from kitt.security.workspace_fs import WorkspaceFileSystem
 
@@ -224,7 +224,7 @@ def apply_child_model_route(runtime, request: dict) -> None:
     ):
         raise ValueError("Child route contains invalid credential reference")
     selected = ModelProfile(**primary)
-    from kitt.llm.privacy import profile_processing_is_local
+    from kitt.adapters.providers.privacy import profile_processing_is_local
     privacy = str(runtime.config.privacy_mode)
     remote_egress = route.get("remote_egress", "inherit")
     if remote_egress not in {"inherit", "deny"}:
@@ -257,7 +257,7 @@ def apply_child_model_route(runtime, request: dict) -> None:
     levels = {"low": 25, "medium": 50, "high": 90}
     if route.get("reasoning") in levels:
         runtime.processor.reasoning_effort = levels[route["reasoning"]]
-    from kitt.llm.failover import ProviderCircuitPool
+    from kitt.adapters.providers.failover import ProviderCircuitPool
     pool = ProviderCircuitPool(runtime.config.provider_park_seconds)
     runtime.processor.provider_client_factory = lambda profile: pool.wrap(profile, fallbacks)
     # Direct specialist models also own their semantic/context classification.

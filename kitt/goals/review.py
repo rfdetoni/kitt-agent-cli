@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kitt.llm.agent_contract import parse_structured_result, structured_result_instruction
+from kitt.adapters.providers.agent_contract import parse_structured_result, structured_result_instruction
 
 import hashlib
 import json

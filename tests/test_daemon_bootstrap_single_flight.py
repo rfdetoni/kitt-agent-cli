@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from kitt.ui.event_bridge import TurnEventBridge
+from kitt.interface.tui.event_bridge import TurnEventBridge
 
 
 class DaemonBootstrapSingleFlightTests(unittest.IsolatedAsyncioTestCase):
@@ -57,7 +57,7 @@ class DaemonBootstrapSingleFlightTests(unittest.IsolatedAsyncioTestCase):
         )
         bridge = TurnEventBridge(rt, lambda event: None, lambda: None)
         try:
-            with patch("kitt.ui.daemon_bridge.DaemonUIBridge", FakeDaemon):
+            with patch("kitt.interface.tui.daemon_bridge.DaemonUIBridge", FakeDaemon):
                 results = await asyncio.gather(
                     *(bridge._ensure_daemon("same-conversation") for _ in range(3))
                 )

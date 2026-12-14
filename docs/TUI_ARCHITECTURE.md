@@ -10,26 +10,26 @@ The refactor in Agent CLI 0.70.0 replaces the former monolithic UI implementatio
 
 | Module | Responsibility |
 | --- | --- |
-| `kitt/ui/app.py` | Lifecycle/orchestration, state ownership and thin compatibility wrappers |
-| `kitt/ui/controls.py` | Stable Buffer/Control construction and completion wiring |
-| `kitt/ui/layout.py` | Retained container tree and five logical modal surfaces |
-| `kitt/ui/scroll.py` | Central scroll registry and isolated wheel routing |
-| `kitt/ui/mouse.py` | Mouse event routing and semantic action activation |
-| `kitt/ui/interaction.py` | Local-cell hit regions, hover/press state and hit testing |
-| `kitt/ui/keymap.py` | Shortcut metadata/source of truth for discoverable actions |
-| `kitt/ui/keybindings.py` | prompt_toolkit binding installation and contextual bindings |
-| `kitt/ui/render/core.py` | Home, header, transcript, sidebar, status and toast projections |
-| `kitt/ui/render/overlays.py` | Modal/context projection functions |
-| `kitt/ui/command_dispatcher.py` | Slash-command dispatch |
-| `kitt/ui/model_service.py` | Model/profile application and discovery |
-| `kitt/ui/model_picker_state.py` | Model/role selection state and model badges |
-| `kitt/ui/provider_picker_state.py` | Provider protocol-template selection |
-| `kitt/ui/provider_catalog_state.py` | Provider ordering, favorites and custom-provider CRUD |
-| `kitt/ui/provider_popup_state.py` | Provider-popup navigation and mouse row mapping |
-| `kitt/ui/provider_flow.py` | Provider setup/authentication workflow |
-| `kitt/ui/navigation.py` | Palette/sidebar/context navigation actions |
-| `kitt/ui/runtime_actions.py` | UI-facing runtime/tool/workspace/approval actions |
-| `kitt/ui/reverse_proxy_panel.py` | Reverse-proxy control-center projection and user actions |
+| `kitt/interface/tui/app.py` | Lifecycle/orchestration, state ownership and thin compatibility wrappers |
+| `kitt/interface/tui/controls.py` | Stable Buffer/Control construction and completion wiring |
+| `kitt/interface/tui/layout.py` | Retained container tree and five logical modal surfaces |
+| `kitt/interface/tui/scroll.py` | Central scroll registry and isolated wheel routing |
+| `kitt/interface/tui/mouse.py` | Mouse event routing and semantic action activation |
+| `kitt/interface/tui/interaction.py` | Local-cell hit regions, hover/press state and hit testing |
+| `kitt/interface/tui/keymap.py` | Shortcut metadata/source of truth for discoverable actions |
+| `kitt/interface/tui/keybindings.py` | prompt_toolkit binding installation and contextual bindings |
+| `kitt/interface/tui/render/core.py` | Home, header, transcript, sidebar, status and toast projections |
+| `kitt/interface/tui/render/overlays.py` | Modal/context projection functions |
+| `kitt/interface/tui/command_dispatcher.py` | Slash-command dispatch |
+| `kitt/interface/tui/model_service.py` | Model/profile application and discovery |
+| `kitt/interface/tui/model_picker_state.py` | Model/role selection state and model badges |
+| `kitt/interface/tui/provider_picker_state.py` | Provider protocol-template selection |
+| `kitt/interface/tui/provider_catalog_state.py` | Provider ordering, favorites and custom-provider CRUD |
+| `kitt/interface/tui/provider_popup_state.py` | Provider-popup navigation and mouse row mapping |
+| `kitt/interface/tui/provider_flow.py` | Provider setup/authentication workflow |
+| `kitt/interface/tui/navigation.py` | Palette/sidebar/context navigation actions |
+| `kitt/interface/tui/runtime_actions.py` | UI-facing runtime/tool/workspace/approval actions |
+| `kitt/interface/tui/reverse_proxy_panel.py` | Reverse-proxy control-center projection and user actions |
 | `kitt/reverse_proxy/client.py` | Typed resident HTTP control client with bounded CLI bootstrap/fallback |
 
 No extracted module introduces another application owner. `ModelSetupModel` is a compatibility facade composed from small selection behaviors; each behavior has one reason to change.

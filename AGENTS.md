@@ -21,7 +21,7 @@ K.I.T.T. Agent CLI is a Python local-first coding agent. It supports local and O
 - `kitt/index/` - SQLite repository index, scanner, graph.
 - `kitt/context_filter/` - semantic filter, prompt budget, context planning.
 - `kitt/tools/` - tool registry, policy, approvals, process runner.
-- `kitt/ui/` - terminal UI, reducer, event bridge, components.
+- `kitt/interface/tui/` - terminal UI, reducer, event bridge, components.
 - `kitt/history/`, `kitt/memory/`, `kitt/metrics/` - persistence and telemetry.
 - `tests/` - test suite executed with pytest.
 

@@ -12,7 +12,7 @@ from kitt.core.host_capabilities import capability_snapshot_for_prompt
 from kitt.core.turn_processor import TurnProcessor
 from kitt.re_source_stage import stage_wine
 from kitt.vm_supervisor import VMError
-from kitt.cli.main import build_parser
+from kitt.interface.cli.main import build_parser
 
 
 def test_generated_planner_contract_does_not_pollute_retrieval():

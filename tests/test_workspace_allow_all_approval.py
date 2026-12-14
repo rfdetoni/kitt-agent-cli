@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from kitt.core.autonomy_policy import AutonomyPolicy
-from kitt.ui.runtime_actions import _resolve_approval_once
+from kitt.interface.tui.runtime_actions import _resolve_approval_once
 
 
 class TestWorkspaceAllowAllApproval(unittest.IsolatedAsyncioTestCase):

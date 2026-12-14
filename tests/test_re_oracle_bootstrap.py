@@ -141,7 +141,7 @@ def test_bootstrap_fails_preflight_before_reset(tmp_path, monkeypatch):
 
 
 def test_oracle_bootstrap_cli_requires_gate_flags():
-    from kitt.cli.main import build_parser
+    from kitt.interface.cli.main import build_parser
     args = build_parser().parse_args(["re", "oracle", "bootstrap",
                                      "--recreate", "--yes", "--accept-license"])
     assert args.re_action == "oracle" and args.oracle_action == "bootstrap"

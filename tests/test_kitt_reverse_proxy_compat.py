@@ -7,12 +7,12 @@ from unittest.mock import MagicMock, patch
 
 from kitt.children.worker import _bind_child_proxy_session
 from kitt.domain.entities import ModelProfile
-from kitt.llm.client import LLMClient
-from kitt.llm.kitt_proxy_capabilities import KittProxyCapabilities
+from kitt.adapters.providers.client import LLMClient
+from kitt.adapters.providers.kitt_proxy_capabilities import KittProxyCapabilities
 from kitt.domain.providers import ProviderProtocolError
 from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_call
-from kitt.llm.providers.base import LLMRequest
-from kitt.llm.providers.kitt_reverse_proxy import (
+from kitt.domain.providers import LLMRequest
+from kitt.adapters.providers.backends.kitt_reverse_proxy import (
     KittReverseProxyAdapter,
     normalize_native_tool_messages,
     openai_tools_from_definitions,
@@ -30,7 +30,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
             return io.BytesIO(raw)
         request = LLMRequest(model='fixture', messages=[{'role':'user','content':'hello'}],
                              extra_headers={AGENT_CONTRACT_HEADER: AGENT_CONTRACT_VERSION})
-        with patch('kitt.llm.providers.kitt_reverse_proxy.secure_urlopen', side_effect=fake_urlopen):
+        with patch('kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen', side_effect=fake_urlopen):
             self.assertEqual(list(KittReverseProxyAdapter().stream(request)), ['{"verdict":"OK"}'])
         self.assertIsNone(captured[0].get_header('X-kitt-kap'))
         self.assertEqual(captured[0].get_header('X-kitt-agent-contract'), AGENT_CONTRACT_VERSION)
@@ -81,7 +81,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         encoded = f"data: {json.dumps(tool_event)}\n\n".encode()
         for raw in [encoded, b'data: {"error":{"code":"upstream_error"}}\n\ndata: [DONE]\n', b'data: broken\n']:
             with self.subTest(raw=raw), patch(
-                'kitt.llm.providers.kitt_reverse_proxy.secure_urlopen', return_value=io.BytesIO(raw)
+                'kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen', return_value=io.BytesIO(raw)
             ):
                 with self.assertRaises(ProviderProtocolError):
                     list(KittReverseProxyAdapter().stream(LLMRequest(
@@ -102,7 +102,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
             messages=[{"role": "user", "content": "inspect"}],
         )
         with patch(
-            "kitt.llm.providers.kitt_reverse_proxy.secure_urlopen",
+            "kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen",
             return_value=ResponseWithHeaders(raw),
         ):
             with self.assertRaises(ProviderProtocolError) as raised:
@@ -126,7 +126,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         )
         for failure in failures:
             with self.subTest(failure=type(failure).__name__), patch(
-                "kitt.llm.providers.kitt_reverse_proxy.secure_urlopen",
+                "kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen",
                 side_effect=failure,
             ):
                 with self.assertRaisesRegex(ProviderProtocolError, "do not automatically replay"):
@@ -136,7 +136,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         error = {"error": {"code": "ui_timeout", "message": "assistant not captured"}}
         raw = ("data: " + json.dumps(error) + "\n\ndata: [DONE]\n").encode()
         request = LLMRequest(model="chatgpt-web", messages=[{"role": "user", "content": "inspect"}])
-        with patch("kitt.llm.providers.kitt_reverse_proxy.secure_urlopen",
+        with patch("kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen",
                    return_value=io.BytesIO(raw)):
             with self.assertRaisesRegex(
                 ProviderProtocolError, "No model action was received or executed"
@@ -150,7 +150,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
                 self_test.assertLessEqual(size, 4 * 1024 * 1024 + 1)
                 return super().readline(size)
         self_test = self
-        with patch('kitt.llm.providers.kitt_reverse_proxy.secure_urlopen',
+        with patch('kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen',
                    return_value=BoundedResponse(b'x' * (4 * 1024 * 1024 + 2))):
             with self.assertRaises(ProviderProtocolError):
                 list(KittReverseProxyAdapter().stream(LLMRequest(model='fixture', messages=[])))
@@ -175,7 +175,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
             }]}}]}
             raw = f'data: {json.dumps(event)}\n\ndata: [DONE]\n'.encode()
             with self.subTest(size=len(arguments.encode())), patch(
-                'kitt.llm.providers.kitt_reverse_proxy.secure_urlopen', return_value=io.BytesIO(raw)
+                'kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen', return_value=io.BytesIO(raw)
             ):
                 if allowed:
                     self.assertEqual(len(list(KittReverseProxyAdapter().stream(request))), 1)
@@ -305,7 +305,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         )
 
         with patch(
-            "kitt.llm.providers.kitt_reverse_proxy.secure_urlopen",
+            "kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen",
             side_effect=fake_open,
         ):
             list(KittReverseProxyAdapter().stream(request))
@@ -397,7 +397,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         )
 
         with patch(
-            "kitt.llm.providers.kitt_reverse_proxy.secure_urlopen",
+            "kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen",
             side_effect=fake_open,
         ):
             output = "".join(KittReverseProxyAdapter().stream(request))
@@ -420,7 +420,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         self.assertEqual(headers["x-kitt-session-id"], "abc123")
         self.assertEqual(headers["x-kitt-request-id"], "req123")
 
-    @patch("kitt.llm.client.discover_kitt_proxy_capabilities", return_value=KittProxyCapabilities())
+    @patch("kitt.adapters.providers.client.discover_kitt_proxy_capabilities", return_value=KittProxyCapabilities())
     def test_agent_loop_waits_for_slow_webchat_contract_without_replaying(self, _discover):
         captured = []
 
@@ -436,7 +436,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
             model="chatgpt-web", base_url="http://127.0.0.1:3000",
             request_timeout_seconds=300,
         )
-        with patch("kitt.llm.client.resolve_endpoint_credential", return_value=None):
+        with patch("kitt.adapters.providers.client.resolve_endpoint_credential", return_value=None):
             with LLMClient(profile, registry=registry, auth_service=MagicMock(),
                            endpoint_policy=MagicMock()) as client:
                 self.assertEqual("".join(client.chat_stream(
@@ -480,7 +480,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         self.assertIn("retained-child:workspace-a:child-a", key_a1)
         self.assertIn("conversation:childconv_child-a", key_a1)
 
-    @patch("kitt.llm.client.discover_kitt_proxy_capabilities", return_value=KittProxyCapabilities())
+    @patch("kitt.adapters.providers.client.discover_kitt_proxy_capabilities", return_value=KittProxyCapabilities())
     def test_llm_client_uses_stable_session_per_conversation_and_unique_request_ids(self, _discover):
         captured = []
 
@@ -501,7 +501,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
             base_url="http://127.0.0.1:3000",
             supports_tools=True,
         )
-        with patch("kitt.llm.client.resolve_endpoint_credential", return_value=None):
+        with patch("kitt.adapters.providers.client.resolve_endpoint_credential", return_value=None):
             with LLMClient(
                 profile,
                 registry=registry,
@@ -614,7 +614,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
             extra_headers={"X-Kitt-Reasoning-Effort": "50"},
         )
 
-        with patch("kitt.llm.providers.kitt_reverse_proxy.secure_urlopen", side_effect=fake_urlopen):
+        with patch("kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen", side_effect=fake_urlopen):
             chunks = list(adapter.stream(request))
 
         self.assertEqual("".join(chunks), "ok without reasoning")
@@ -696,7 +696,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         )
 
         with patch(
-            "kitt.llm.providers.kitt_reverse_proxy.secure_urlopen",
+            "kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen",
             side_effect=fake_urlopen,
         ):
             with self.assertRaises(ProviderProtocolError):
@@ -748,7 +748,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
             usage_callback=lambda usage: observed.append(dict(usage)),
         )
         with patch(
-            "kitt.llm.providers.kitt_reverse_proxy.secure_urlopen",
+            "kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen",
             return_value=FakeResponse(),
         ):
             self.assertEqual(
@@ -834,7 +834,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         )
 
         with patch(
-            "kitt.llm.providers.kitt_reverse_proxy.secure_urlopen",
+            "kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen",
             side_effect=fake_open,
         ):
             with self.assertRaises(ProviderProtocolError):
@@ -845,7 +845,7 @@ class TestKittReverseProxyCompatibility(unittest.TestCase):
         self.assertEqual(body["kitt_meta"], request_metadata)
 
     def test_read_error_body_caches_on_repeated_reads(self):
-        from kitt.llm.http_security import read_error_body
+        from kitt.adapters.providers.http_security import read_error_body
 
         class SingleReadError(urllib.error.HTTPError):
             def __init__(self):

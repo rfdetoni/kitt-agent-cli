@@ -1,5 +1,5 @@
 """Review subcommand exposes explicit, non-default write confirmation."""
-from kitt.cli.main import build_parser
+from kitt.interface.cli.main import build_parser
 
 
 def test_review_cli_operations_require_explicit_action():

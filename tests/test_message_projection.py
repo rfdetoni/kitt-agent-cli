@@ -6,7 +6,7 @@ import pytest
 
 from kitt.domain.context_projection import project_messages
 from kitt.domain.providers import ProviderContextOverflowError, ProviderProtocolError
-from kitt.llm.providers.base import handle_http_error
+from kitt.adapters.providers.backends.base import handle_http_error
 
 
 def test_projection_preserves_intent_live_tail_and_whole_json_units():

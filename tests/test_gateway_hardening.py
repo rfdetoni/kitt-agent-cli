@@ -3,8 +3,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 import pytest
-from kitt.llm.privacy import profile_processing_is_local
-from kitt.llm.http_security import TransportCancellation, TransportCancelled, cancellation_scope, secure_urlopen
+from kitt.adapters.providers.privacy import profile_processing_is_local
+from kitt.adapters.providers.http_security import TransportCancellation, TransportCancelled, cancellation_scope, secure_urlopen
 from kitt.application.context_envelope import ContextEnvelopeBuilder
 from kitt_protocol import ContextKind, ContextTrust, ContextStability
 from kitt.memory.shared_client import KittMemoryClient, KittMemoryUnavailable
@@ -16,7 +16,7 @@ from kitt_protocol import ExecutionBudget
 @pytest.mark.parametrize('scheme', ['HTTP', 'HTTPS'])
 def test_cancellable_connection_preserves_response_timeout_before_headers(scheme):
     import http.client
-    from kitt.llm import http_security
+    from kitt.adapters.providers import http_security
 
     parent = getattr(http.client, scheme + 'Connection')
     connection_type = getattr(http_security, '_Cancellable' + scheme + 'Connection')

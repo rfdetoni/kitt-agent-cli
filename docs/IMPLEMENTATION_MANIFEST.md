@@ -15,7 +15,7 @@ Owns the Python control plane:
 - durable session events, exact model-request ledger, Task Episodes, evidence states, projections and replay fingerprints
 - local harness snapshots, materialization receipts and intervention ledger contracts
 - Python `kitt/native` bridge and compatibility fallback
-- retained full-screen TUI presentation layer (`kitt/ui`), including scroll routing, overlays, keyboard discovery, rendering and provider/model setup UI
+- retained full-screen TUI presentation layer (`kitt/interface/tui`), including scroll routing, overlays, keyboard discovery, rendering and provider/model setup UI
 
 The Agent repository intentionally does not contain Rust crates/Cargo workspace files, `kitt/daemon`, `kitt/remote`, `kitt/evals`, or `kitt/evolution`.
 

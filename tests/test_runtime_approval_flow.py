@@ -18,7 +18,7 @@ from kitt.domain.entities import ModelProfile
 from kitt.goals.auto_contract import resolve_goal_approval
 from kitt.security.capabilities import CAP_PROCESS_RUN, CAP_REPO_WRITE
 from kitt.security.context import ExecutionSecurityContext
-from kitt.ui.fallback import PlainLineUI
+from kitt.interface.tui.fallback import PlainLineUI
 
 
 @pytest.fixture

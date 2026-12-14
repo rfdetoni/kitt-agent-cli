@@ -6,8 +6,8 @@ import statistics
 import time
 from types import SimpleNamespace
 
-from kitt.ui.render.core import _transcript_text
-from kitt.ui.state import TranscriptBlock
+from kitt.interface.tui.render.core import _transcript_text
+from kitt.interface.tui.state import TranscriptBlock
 
 
 def measure_ms(fn, iterations: int) -> list[float]:

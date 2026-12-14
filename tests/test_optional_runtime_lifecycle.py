@@ -76,7 +76,7 @@ def test_failed_dreaming_initialization_closes_client_without_partial_state(runt
 
 
 def test_disabled_dreaming_and_help_do_not_initialize(runtime, monkeypatch):
-    from kitt.ui.dream_commands import execute_dream_command
+    from kitt.interface.tui.dream_commands import execute_dream_command
 
     factory = Mock(side_effect=AssertionError("unexpected provider construction"))
     monkeypatch.setattr(composition, "LLMClient", factory)

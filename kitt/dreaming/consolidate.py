@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from kitt.llm.privacy import profile_processing_is_local
+from kitt.adapters.providers.privacy import profile_processing_is_local
 
 from typing import List, Tuple, Optional, Dict, Any
 
@@ -14,7 +14,7 @@ from kitt.dreaming.models import (
     DreamSnapshot,
     MemoryRecord,
 )
-from kitt.llm.client import LLMClient
+from kitt.adapters.providers.client import LLMClient
 from kitt.security.egress import EgressPolicy
 
 CONSOLIDATION_SYSTEM_PROMPT = """You are a strict memory consolidation classifier for an AI agent's long-term memory.

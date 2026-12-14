@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from kitt import re_lab, vm_container
-from kitt.cli.main import build_parser
+from kitt.interface.cli.main import build_parser
 from kitt.vm_supervisor import VMError
 
 

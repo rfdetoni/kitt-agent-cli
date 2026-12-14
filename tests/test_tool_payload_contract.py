@@ -1,7 +1,7 @@
 import unittest
 
 from kitt.domain.providers import ProviderProtocolError
-from kitt.llm.providers.kitt_reverse_proxy import (
+from kitt.adapters.providers.backends.kitt_reverse_proxy import (
     _reject_legacy_tool_contract,
     openai_tools_from_definitions,
 )

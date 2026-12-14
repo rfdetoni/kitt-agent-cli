@@ -10,10 +10,10 @@ import pytest
 
 from kitt.native.bridge import NativeCodeEngine
 from kitt.core.run_coordinator import RunCoordinator
-from kitt.ui.daemon_bridge import DaemonUIBridge
+from kitt.interface.tui.daemon_bridge import DaemonUIBridge
 from kitt.domain.providers import ProviderProtocolError
-from kitt.llm.providers.base import LLMRequest
-from kitt.llm.providers.kitt_reverse_proxy import KittReverseProxyAdapter
+from kitt.domain.providers import LLMRequest
+from kitt.adapters.providers.backends.kitt_reverse_proxy import KittReverseProxyAdapter
 from kitt.memory.shared_client import KittMemoryClient, KittMemoryUnavailable
 from kitt.runtime.search_fallback import full_scan_search
 
@@ -82,7 +82,7 @@ async def test_daemon_replay_buffers_live_events_until_history_is_delivered():
 def test_invalid_utf8_never_becomes_a_tool_path():
     chunk = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_test", "function": {"name": "read_file", "arguments": '{"path":"badPLACEHOLDER.txt"}'}}]}}]}
     raw = ("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n").encode().replace(b"PLACEHOLDER", b"\xff")
-    with patch("kitt.llm.providers.kitt_reverse_proxy.secure_urlopen", return_value=io.BytesIO(raw)):
+    with patch("kitt.adapters.providers.backends.kitt_reverse_proxy.secure_urlopen", return_value=io.BytesIO(raw)):
         with pytest.raises(ProviderProtocolError, match="UTF-8"):
             list(KittReverseProxyAdapter().stream(LLMRequest(model="fixture", messages=[])))
 

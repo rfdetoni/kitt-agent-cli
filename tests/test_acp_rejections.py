@@ -4,7 +4,7 @@ import io
 import json
 from types import SimpleNamespace
 
-from kitt.acp.server import ACPServer
+from kitt.interface.headless.server import ACPServer
 
 
 def test_acp_malformed_prompt_returns_error_not_silent_task_failure():

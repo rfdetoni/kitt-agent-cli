@@ -4,7 +4,7 @@ import json
 import logging
 
 from kitt.application.evict_payloads import externalize_large_tool_results
-from kitt.core.logging import StructuredFormatter, summarize_trace_messages
+from kitt.adapters.observability.logging import StructuredFormatter, summarize_trace_messages
 from kitt.evidence.ledger import EventLedger
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository

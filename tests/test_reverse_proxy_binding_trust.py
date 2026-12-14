@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from kitt.domain.providers import ProviderAuthError
-from kitt.llm.endpoint_security import ProviderEndpointTrustStore
+from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
 from kitt.reverse_proxy.bindings import bind_instance_to_role
 from kitt.reverse_proxy.contracts import ReverseProxyInstance
 
@@ -54,7 +54,7 @@ def test_failed_trust_write_does_not_change_router(monkeypatch):
 
 
 def test_explicit_model_picker_trusts_selected_proxy_before_applying(monkeypatch, tmp_path):
-    from kitt.ui.provider_flow import _apply_pending_model
+    from kitt.interface.tui.provider_flow import _apply_pending_model
 
     monkeypatch.setattr('pathlib.Path.home', lambda: tmp_path)
     policy = ProviderEndpointTrustStore()
@@ -73,8 +73,8 @@ def test_explicit_model_picker_trusts_selected_proxy_before_applying(monkeypatch
 
 
 def test_model_picker_with_no_auth_uses_the_same_trusted_selection_path(monkeypatch, tmp_path):
-    from kitt.ui.provider_flow import _apply_selected_model
-    from kitt.llm.auth import ProviderAuthService
+    from kitt.interface.tui.provider_flow import _apply_selected_model
+    from kitt.adapters.providers.auth import ProviderAuthService
 
     monkeypatch.setattr('pathlib.Path.home', lambda: tmp_path)
     monkeypatch.setattr(ProviderAuthService,'state',lambda *_args: SimpleNamespace(auth_type='none'))

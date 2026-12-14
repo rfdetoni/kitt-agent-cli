@@ -26,9 +26,9 @@ from kitt.history.repository import HistoryRepository, resolve_workspace_identit
 from kitt.history.service import HistoryService
 from kitt.history.session_tree import SessionTreeRepository
 from kitt.index.repository import RepositoryIndex
-from kitt.llm.client import LLMClient
-from kitt.llm.retry import RetryConfig, RetryPolicy
-from kitt.llm.failover import ProviderCircuitPool
+from kitt.adapters.providers.client import LLMClient
+from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+from kitt.adapters.providers.failover import ProviderCircuitPool
 from kitt.memory.memory_manager import MemoryManager
 from kitt.memory.shared_client import KittMemoryClient
 from kitt.prompts import COMPACTION_SUMMARY_SYSTEM, COMPACTION_SUMMARY_USER_TEMPLATE

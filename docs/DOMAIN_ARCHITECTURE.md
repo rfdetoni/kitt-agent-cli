@@ -148,3 +148,11 @@ validation have explicit owners rather than reverse imports into their callers.
 contract loading, runtime import acyclicity and shared context/index composition.
 The audit, changes, security review, API changes and validation evidence are in
 [AGENT_IMPROVEMENTS.md](AGENT_IMPROVEMENTS.md).
+
+Provider DTOs and the model port are domain contracts. HTTP transports live in
+`adapters/providers`; CLI, TUI and JSON-RPC live in `interface`; runtime assembly
+lives in `composition`. Context projection, budgets, envelopes, token ledgers and
+eviction are application code and cannot import infrastructure. AST gates enforce
+those completed boundaries. The turn coordinator and remaining concrete
+persistence/workspace/execution services still require migration; the presence
+of these directories alone does not establish complete architectural separation.

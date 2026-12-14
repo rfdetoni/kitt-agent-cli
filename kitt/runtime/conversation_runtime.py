@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from kitt.runtime.state import RuntimeStateStore
-from kitt.llm.http_security import secure_urlopen
+from kitt.adapters.providers.http_security import secure_urlopen
 from kitt.runtime.remote_endpoint import validate_remote_endpoint, validate_runtime_id
 from kitt.tools.process_runner import ProcessRunner
 from kitt_protocol import ConversationRuntimeBinding, RuntimeBackend

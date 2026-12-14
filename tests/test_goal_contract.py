@@ -41,7 +41,7 @@ from kitt.goals.service import GoalService
 from kitt.history.database import HistoryDatabase
 from kitt.history.migrations import CURRENT_SCHEMA_VERSION, MigrationRunner
 from kitt.security.capabilities import CAP_MCP_CALL
-from kitt.llm.agent_contract import parse_structured_result
+from kitt.adapters.providers.agent_contract import parse_structured_result
 from kitt.goals.completion import AutonomousCompletionEngine
 from kitt.goals.review import AdversarialCodeReviewer
 

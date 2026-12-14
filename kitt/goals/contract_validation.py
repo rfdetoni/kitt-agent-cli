@@ -9,7 +9,7 @@ from kitt.core.turn_events import (
     TurnCompleted,
     TurnFailed,
 )
-from kitt.llm.agent_contract import parse_structured_result, structured_result_instruction
+from kitt.adapters.providers.agent_contract import parse_structured_result, structured_result_instruction
 from kitt.security.capabilities import CAP_ARTIFACT_READ, CAP_REPO_READ, CAP_REPO_SEARCH
 from kitt.security.context import ExecutionSecurityContext
 from kitt.runtime.state import RuntimeStateStore

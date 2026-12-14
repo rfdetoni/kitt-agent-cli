@@ -15,16 +15,17 @@ from kitt.domain.providers import (
     ProviderTimeoutError,
     ProviderProtocolError,
 )
-from kitt.llm.http_security import secure_urlopen
-from kitt.llm.providers.base import LLMRequest, handle_http_error
-from kitt.llm.providers.openai_chat import OpenAIChatAdapter
+from kitt.adapters.providers.http_security import secure_urlopen
+from kitt.adapters.providers.backends.base import handle_http_error
+from kitt.domain.providers import LLMRequest
+from kitt.adapters.providers.backends.openai_chat import OpenAIChatAdapter
 
 
 class TestProviderRuntimeContract(unittest.TestCase):
 
     def test_freellmapi_uses_bounded_gateway_retries(self):
         from kitt.domain.entities import ModelProfile
-        from kitt.llm.client import LLMClient
+        from kitt.adapters.providers.client import LLMClient
         with LLMClient(ModelProfile(backend="freellmapi", model="auto")) as client:
             self.assertEqual(client.retry_policy.config.max_retries, 1)
             self.assertTrue(client.retry_policy.config.only_rate_limits)
@@ -32,7 +33,7 @@ class TestProviderRuntimeContract(unittest.TestCase):
 
     def test_freellmapi_waits_for_retry_after_once_and_succeeds(self):
         from kitt.domain.entities import ModelProfile
-        from kitt.llm.client import LLMClient
+        from kitt.adapters.providers.client import LLMClient
         registry = MagicMock()
         adapter = registry.get_adapter_for_protocol.return_value
 
@@ -43,10 +44,10 @@ class TestProviderRuntimeContract(unittest.TestCase):
 
         adapter.stream.side_effect = upstream
         profile = ModelProfile(backend="freellmapi", model="auto", protocol="openai-compatible")
-        with patch("kitt.llm.client.resolve_endpoint_credential", return_value="fixture-key"), patch(
-            "kitt.llm.client._FREE_LLM_API_COOLDOWNS"
+        with patch("kitt.adapters.providers.client.resolve_endpoint_credential", return_value="fixture-key"), patch(
+            "kitt.adapters.providers.client._FREE_LLM_API_COOLDOWNS"
         ) as cooldown, patch(
-            "kitt.llm.http_security.TransportCancellation.wait"
+            "kitt.adapters.providers.http_security.TransportCancellation.wait"
         ) as wait:
             with LLMClient(profile, registry=registry) as client:
                 self.assertEqual(
@@ -59,16 +60,16 @@ class TestProviderRuntimeContract(unittest.TestCase):
 
     def test_freellmapi_long_quota_429_returns_without_waiting(self):
         from kitt.domain.entities import ModelProfile
-        from kitt.llm.client import LLMClient
+        from kitt.adapters.providers.client import LLMClient
         registry = MagicMock()
         adapter = registry.get_adapter_for_protocol.return_value
         adapter.stream.side_effect = ProviderRateLimitError(
             "Daily quota exhausted", retry_after=3600
         )
         profile = ModelProfile(backend="freellmapi", model="auto", protocol="openai-compatible")
-        with patch("kitt.llm.client.resolve_endpoint_credential", return_value=None), patch(
-            "kitt.llm.client._FREE_LLM_API_COOLDOWNS"
-        ), patch("kitt.llm.http_security.TransportCancellation.wait") as wait:
+        with patch("kitt.adapters.providers.client.resolve_endpoint_credential", return_value=None), patch(
+            "kitt.adapters.providers.client._FREE_LLM_API_COOLDOWNS"
+        ), patch("kitt.adapters.providers.http_security.TransportCancellation.wait") as wait:
             with LLMClient(profile, registry=registry) as client:
                 with self.assertRaises(ProviderRateLimitError):
                     list(client.chat_stream([{"role": "user", "content": "Run"}]))
@@ -77,16 +78,16 @@ class TestProviderRuntimeContract(unittest.TestCase):
 
     def test_freellmapi_never_retries_mixed_gateway_502(self):
         from kitt.domain.entities import ModelProfile
-        from kitt.llm.client import LLMClient
+        from kitt.adapters.providers.client import LLMClient
         registry = MagicMock()
         adapter = registry.get_adapter_for_protocol.return_value
         adapter.stream.side_effect = ProviderConnectionError(
             "HTTP 502: upstream_failed (rate_limited and provider_bad_request)"
         )
         profile = ModelProfile(backend="freellmapi", model="auto", protocol="openai-compatible")
-        with patch("kitt.llm.client.resolve_endpoint_credential", return_value=None), patch(
-            "kitt.llm.client._FREE_LLM_API_COOLDOWNS"
-        ), patch("kitt.llm.http_security.TransportCancellation.wait") as wait:
+        with patch("kitt.adapters.providers.client.resolve_endpoint_credential", return_value=None), patch(
+            "kitt.adapters.providers.client._FREE_LLM_API_COOLDOWNS"
+        ), patch("kitt.adapters.providers.http_security.TransportCancellation.wait") as wait:
             with LLMClient(profile, registry=registry) as client:
                 with self.assertRaises(ProviderConnectionError):
                     list(client.chat_stream([{"role": "user", "content": "Run"}]))
@@ -136,7 +137,7 @@ class TestProviderRuntimeContract(unittest.TestCase):
             tool_definitions=[{"name": "read_file", "args": {"path": "string"}}],
             usage_callback=usage.append,
         )
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", side_effect=respond):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", side_effect=respond):
             bridge = "".join(OpenAIChatAdapter().stream(request))
             request.messages.extend([
                 {"role": "assistant", "content": bridge},
@@ -153,7 +154,7 @@ class TestProviderRuntimeContract(unittest.TestCase):
 
     def test_stream_errors_are_not_silently_discarded(self):
         raw = b'data: {"error":{"message":"No usable free model test-gateway-secret"}}\n\ndata: [DONE]\n\n'
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
             with self.assertRaisesRegex(ProviderProtocolError, "No usable free model") as caught:
                 list(OpenAIChatAdapter().stream(LLMRequest(model="auto", messages=[], api_key="test-gateway-secret")))
             self.assertNotIn("test-gateway-secret", str(caught.exception))
@@ -168,7 +169,7 @@ class TestProviderRuntimeContract(unittest.TestCase):
                 event = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": function}]}, "finish_reason": "tool_calls"}]}
                 raw = b"data: " + json.dumps(event).encode() + b"\n\ndata: [DONE]\n\n"
                 request = LLMRequest(model="auto", messages=[], tool_definitions=[{"name": "read_file", "args": {"path": "string"}}])
-                with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
+                with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
                     with self.assertRaises(ProviderProtocolError):
                         next(OpenAIChatAdapter().stream(request))
 
@@ -177,14 +178,14 @@ class TestProviderRuntimeContract(unittest.TestCase):
         parts = [{"index": index, "id": "call_" + str(index), "function": {"name": "read_file", "arguments": '{"path":"README.md"}'}} for index in (0, 1)]
         raw = b"data: " + json.dumps({"choices": [{"delta": {"tool_calls": parts}}]}).encode() + b"\n\ndata: [DONE]\n\n"
         request = LLMRequest(model="auto", messages=[], tool_definitions=[{"name": "read_file", "args": {"path": "string"}}])
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
             with self.assertRaises(ProviderRecoverableError) as caught:
                 next(OpenAIChatAdapter().stream(request))
         self.assertEqual(caught.exception.code, "native_tool_call_invalid")
 
     def test_client_only_requests_json_mode_when_profile_supports_it(self):
         from kitt.domain.entities import ModelProfile
-        from kitt.llm.client import LLMClient
+        from kitt.adapters.providers.client import LLMClient
 
         for supports_json in (False, True):
             with self.subTest(supports_json=supports_json):
@@ -195,7 +196,7 @@ class TestProviderRuntimeContract(unittest.TestCase):
                     backend="freellmapi", model="auto", protocol="openai-compatible",
                     supports_json=supports_json,
                 )
-                with patch("kitt.llm.client.resolve_endpoint_credential", return_value=None):
+                with patch("kitt.adapters.providers.client.resolve_endpoint_credential", return_value=None):
                     with LLMClient(profile, registry=registry) as client:
                         self.assertEqual("".join(client.chat_stream(
                             [{"role": "user", "content": "Return JSON"}],
@@ -235,7 +236,7 @@ class TestProviderRuntimeContract(unittest.TestCase):
             timeout_seconds=2,
         )
 
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", side_effect=socket.timeout("Timeout")):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", side_effect=socket.timeout("Timeout")):
             with self.assertRaises(ProviderTimeoutError):
                 list(adapter.stream(req))
 
@@ -244,18 +245,18 @@ class TestProviderRuntimeContract(unittest.TestCase):
 
         # Auth failure (401)
         err_401 = urllib.error.HTTPError("http://test/v1/models", 401, "Unauthorized", {}, io.BytesIO(b'{"error":"invalid"}'))
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", side_effect=err_401):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", side_effect=err_401):
             res = adapter.list_models(base_url="https://api.openai.com", api_key="bad-key")
             self.assertEqual(res.status, ProviderDiscoveryStatus.AUTH_INVALID)
             self.assertEqual(len(res.models), 0)
 
         err_429 = urllib.error.HTTPError("http://test/v1/models", 429, "Rate Limited", {}, io.BytesIO(b'{"error":"rate_limit"}'))
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", side_effect=err_429):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", side_effect=err_429):
             res = adapter.list_models(base_url="https://api.openai.com", api_key="quota-key")
             self.assertEqual(res.status, ProviderDiscoveryStatus.RATE_LIMITED)
 
     def test_json_structured_final_is_decoded(self):
-        from kitt.llm.agent_contract import parse_structured_result
+        from kitt.adapters.providers.agent_contract import parse_structured_result
 
         raw = '{"tasks":[{"id":"T01","status":"done"},{"id":"T02","status":"pending"}]}'
         result = parse_structured_result(raw)

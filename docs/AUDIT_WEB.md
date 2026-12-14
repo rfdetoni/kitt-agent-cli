@@ -6,7 +6,7 @@ Audited base: `13ca438c81895b017f15f452d42fc1dc79e8180b`.
 
 ### [High] Detached daemon command could not be parsed
 - **Confidence:** High
-- **Location:** `kitt/daemon/process.py`, `kitt/cli/main.py`
+- **Location:** `kitt/daemon/process.py`, `kitt/interface/cli/main.py`
 - **Problem:** detached startup generated `daemon run --workspace <root>`, but the parser accepted only `start|stop|status` and had no daemon `--workspace` option.
 - **Impact:** background daemon startup can fail before the web gateway is usable.
 - **Secure fix:** expose `daemon run` as the private foreground action and spawn `--root <root> daemon run` using the existing global root argument.
@@ -91,7 +91,7 @@ Audited base: `13ca438c81895b017f15f452d42fc1dc79e8180b`.
 
 ### [Low] `kitt attach` treated `DaemonEvent` as dict
 - **Confidence:** High
-- **Location:** `kitt/cli/commands.py`
+- **Location:** `kitt/interface/cli/commands.py`
 - **Problem:** `DaemonClient.attach()` converts replay entries to `DaemonEvent`, but CLI used `e.get(...)`.
 - **Fix:** use `e.event_type` / `e.payload`.
 

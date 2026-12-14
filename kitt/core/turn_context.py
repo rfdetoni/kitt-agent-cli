@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kitt.llm.call_contract import call_contract
+from kitt.adapters.providers.call_contract import call_contract
 
 import hashlib
 import json
@@ -33,7 +33,7 @@ from kitt.context.epoch import build_context_epoch, persist_context_epoch
 from kitt.context.recovery import recoverable_text_body
 from kitt.context.reconcile import reconcile_context_envelope
 from kitt_protocol import CacheRegion, ContextKind, ContextStability, ContextTrust, RecoveryMode
-from kitt.llm.client import LLMClient
+from kitt.adapters.providers.client import LLMClient
 from kitt.memory.shared_client import KittMemoryUnavailable
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.prompts import (

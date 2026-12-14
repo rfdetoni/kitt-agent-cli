@@ -38,13 +38,13 @@ def test_state_reads_do_not_write_or_delete_other_conversation_expirations(tmp_p
 
 def test_remote_response_rejects_oversized_valid_json_prefix():
     body = b'{}' + b' ' * (1024 * 1024)
-    with patch("kitt.llm.http_security._OPENER.open", return_value=BytesIO(body)):
+    with patch("kitt.adapters.providers.http_security._OPENER.open", return_value=BytesIO(body)):
         with pytest.raises(RuntimeError, match="exceeds"):
             RemoteRuntimeDriver().health("runtime", {"endpoint": "https://example.invalid"})
 
 
 def test_remote_response_rejects_invalid_utf8():
-    with patch("kitt.llm.http_security._OPENER.open", return_value=BytesIO(b'\xff')):
+    with patch("kitt.adapters.providers.http_security._OPENER.open", return_value=BytesIO(b'\xff')):
         with pytest.raises(RuntimeError, match="UnicodeDecodeError"):
             RemoteRuntimeDriver().health("runtime", {"endpoint": "https://example.invalid"})
 
@@ -71,7 +71,7 @@ def test_remote_runtime_rejects_nonliteral_ids(runtime_id):
 
 
 def test_remote_loopback_uses_nonproxy_transport():
-    with patch("kitt.llm.http_security._LOCAL_OPENER.open", return_value=BytesIO(b'{"ok":true}')) as local:
+    with patch("kitt.adapters.providers.http_security._LOCAL_OPENER.open", return_value=BytesIO(b'{"ok":true}')) as local:
         assert RemoteRuntimeDriver().health("runtime", {"endpoint": "http://localhost:1234"}) == {"ok": True}
         local.assert_called_once()
 

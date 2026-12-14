@@ -13,18 +13,18 @@ from prompt_toolkit.output import DummyOutput
 from kitt.composition.runtime import KittRuntime
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.turn_events import BudgetApplied, TextDelta, TurnCancelled, TurnCompleted, TurnStarted
-from kitt.ui.app import KittUIApp
-from kitt.ui.capabilities import create_backend
-from kitt.ui.event_bridge import TurnEventBridge
-from kitt.ui.fallback import PlainLineUI
-from kitt.ui.state import UIState
+from kitt.interface.tui.app import KittUIApp
+from kitt.interface.tui.capabilities import create_backend
+from kitt.interface.tui.event_bridge import TurnEventBridge
+from kitt.interface.tui.fallback import PlainLineUI
+from kitt.interface.tui.state import UIState
 
 
 class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
     async def test_provider_managed_context_renders_webchat_without_local_percentage(self):
-        from kitt.ui.components.sidebar import SidebarComponent
-        from kitt.ui.reducer import reduce_ui_event
-        from kitt.ui.snapshot import render_snapshot
+        from kitt.interface.tui.components.sidebar import SidebarComponent
+        from kitt.interface.tui.reducer import reduce_ui_event
+        from kitt.interface.tui.snapshot import render_snapshot
 
         state = UIState()
         reduce_ui_event(state, BudgetApplied(total_input_tokens=50_000, reserved_output_tokens=0, window_size=0))
@@ -411,8 +411,8 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ui.approval_menu_index, hit.value[0])
 
     async def test_workarea_mouse_and_scroll_are_independent_of_input_history(self):
-        from kitt.ui.interaction import InteractionMap
-        from kitt.ui.scroll import make_wheel_scroll_handler
+        from kitt.interface.tui.interaction import InteractionMap
+        from kitt.interface.tui.scroll import make_wheel_scroll_handler
         from prompt_toolkit.mouse_events import MouseEventType
 
         with create_pipe_input() as pipe:

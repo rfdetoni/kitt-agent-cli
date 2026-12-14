@@ -6,7 +6,7 @@ from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
-from typing import Any, FrozenSet, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 
 class ProviderDiscoveryStatus(Enum):
@@ -136,3 +136,24 @@ class ProviderModelNotFoundError(ProviderError):
 
 class ProviderCapabilityError(ProviderError):
     """Raised when model does not support a required capability (e.g. tools)."""
+
+
+@dataclass
+class LLMRequest:
+    model: str
+    messages: List[Dict[str, Any]]
+    system_prompt: Optional[str] = None
+    response_format: Optional[str] = None
+    tool_definitions: List[Dict[str, Any]] = field(default_factory=list)
+    context_envelope: Optional[Dict[str, Any]] = None
+    request_metadata: Optional[Dict[str, Any]] = None
+    usage_callback: Optional[Callable[[Dict[str, Any]], None]] = None
+    temperature: float = 0.0
+    context_window: int = DEFAULT_CONTEXT_WINDOW
+    max_output_tokens: int = 4096
+    keep_alive: Optional[str] = None
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    timeout_seconds: int = 300
+    extra_headers: Dict[str, str] = field(default_factory=dict)
+    prompt_cache_key: Optional[str] = None

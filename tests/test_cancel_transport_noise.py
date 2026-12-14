@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_events import TurnCancelled, TurnFailed
 from kitt.core.turn_processor import TurnProcessor
-from kitt.llm.http_security import TransportCancelled
+from kitt.adapters.providers.http_security import TransportCancelled
 
 
 def test_operator_transport_cancel_has_no_traceback(caplog):

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kitt.llm.failover import FailoverLLMClient, ProviderCircuitPool
+from kitt.adapters.providers.failover import FailoverLLMClient, ProviderCircuitPool
 from kitt.domain.providers import ProviderRecoverableError
 
 

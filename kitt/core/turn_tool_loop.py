@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kitt.llm.call_contract import call_contract
+from kitt.adapters.providers.call_contract import call_contract
 
 import json
 import logging
@@ -14,7 +14,7 @@ from kitt.domain.tokens import TokenCounter
 from kitt.application.evict_payloads import compact_executed_tool_calls
 from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.execution_request import ExecutionRequest
-from kitt.core.logging import summarize_trace_messages, summarize_trace_text, trace_event
+from kitt.adapters.observability.logging import summarize_trace_messages, summarize_trace_text, trace_event
 from kitt.core.turn_command import TurnCommand
 from kitt.runtime.output_retention import retain_tool_output
 from kitt.core.turn_events import (
@@ -35,9 +35,9 @@ from kitt.edit_format.strategy import (
     edit_result_was_executed,
     strategy_for_tool_call,
 )
-from kitt.llm.attachments import AttachmentError
-from kitt.llm.client import LLMClient
-from kitt.llm.http_security import TransportCancelled
+from kitt.adapters.providers.attachments import AttachmentError
+from kitt.adapters.providers.client import LLMClient
+from kitt.adapters.providers.http_security import TransportCancelled
 from kitt.domain.providers import ProviderContextOverflowError, ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
 from kitt.security.context import ExecutionSecurityContext
 from kitt.security.capabilities import CAP_REPO_WRITE

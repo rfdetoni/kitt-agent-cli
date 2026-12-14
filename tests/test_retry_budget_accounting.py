@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from kitt.domain.providers import ProviderConnectionError
-from kitt.llm.retry import RetryConfig, RetryPolicy
+from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
 
 
 def test_retry_policy_reports_every_real_provider_attempt():
@@ -33,8 +33,8 @@ def test_retry_policy_reports_every_real_provider_attempt():
 
 def test_shared_cooldown_applies_across_clients_and_honors_cancellation():
     from unittest.mock import patch
-    from kitt.llm.retry import ProviderCooldowns
-    from kitt.llm.http_security import TransportCancellation, TransportCancelled
+    from kitt.adapters.providers.retry import ProviderCooldowns
+    from kitt.adapters.providers.http_security import TransportCancellation, TransportCancelled
 
     cooldown = ProviderCooldowns()
     clock = [100.0]
@@ -46,7 +46,7 @@ def test_shared_cooldown_applies_across_clients_and_honors_cancellation():
         def wait(self, seconds):
             clock[0] += seconds
 
-    with patch("kitt.llm.retry.time.monotonic", side_effect=lambda: clock[0]):
+    with patch("kitt.adapters.providers.retry.time.monotonic", side_effect=lambda: clock[0]):
         cooldown.record("same-endpoint-and-credential", 80)
         cooldown.wait("same-endpoint-and-credential", Cancellation())
         assert clock[0] == 180.0

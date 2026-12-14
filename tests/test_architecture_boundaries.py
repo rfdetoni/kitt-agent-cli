@@ -55,6 +55,21 @@ def test_application_depends_only_on_domain_and_protocol_contracts():
                 ), (path, node.lineno, name)
 
 
+def test_adapters_do_not_import_interface_composition_or_core():
+    for path in (ROOT / "kitt/adapters").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                names = [item.name for item in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                assert not name.startswith((
+                    "kitt.interface", "kitt.composition", "kitt.core",
+                )), (path, node.lineno, name)
+
+
 def test_result_contract_imports_do_not_load_executors():
     script = """
 import sys
@@ -65,7 +80,7 @@ import kitt.runtime.operations
 import kitt.skills.models
 assert not {
     "kitt.tools.registry", "kitt.runtime.core_runtime", "kitt.runtime.safe_runtime",
-    "kitt.llm.client", "kitt.ui.app", "prompt_toolkit",
+    "kitt.adapters.providers.client", "kitt.interface.tui.app", "prompt_toolkit",
 }.intersection(sys.modules)
 """
     subprocess.run([sys.executable, "-I", "-c", script], check=True, timeout=5)

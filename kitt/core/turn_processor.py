@@ -7,7 +7,7 @@ import logging
 import re
 import threading
 import time
-from kitt.llm.privacy import profile_processing_is_local
+from kitt.adapters.providers.privacy import profile_processing_is_local
 
 from dataclasses import replace
 from pathlib import Path
@@ -43,9 +43,9 @@ from kitt.tools.build_detector import BuildDetector
 from kitt.tools.log_reducer import LogReducer
 from kitt.tools.registry import ToolRegistry
 from kitt.tools.surface_selector import ToolSurfaceSelector
-from kitt.llm.client import LLMClient
+from kitt.adapters.providers.client import LLMClient
 from kitt.domain.providers import ProviderRecoverableError
-from kitt.llm.http_security import TransportCancelled
+from kitt.adapters.providers.http_security import TransportCancelled
 from kitt.core.session_state import SessionState
 from kitt.core.turn_command import TurnCommand
 from kitt.core.execution_budget import ExecutionBudgetExceeded
@@ -67,7 +67,7 @@ from kitt.core.turn_events import (
 )
 from kitt.core.pending_action import PendingAction
 from kitt.core.runtime_config import RuntimeConfig
-from kitt.core.logging import debug_event, trace_event
+from kitt.adapters.observability.logging import debug_event, trace_event
 from kitt.core.turn_execution_guard import TurnExecutionGuard
 from kitt.core.turn_helpers import (
     _attachment_retrieval_prompt as _attachment_retrieval_prompt,

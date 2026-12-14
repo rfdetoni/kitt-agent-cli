@@ -8,7 +8,7 @@ from kitt.domain.providers import (
     ModelDiscoveryResult,
     ProviderDiscoveryStatus,
 )
-from kitt.llm.registry import ProviderRegistry
+from kitt.adapters.providers.registry import ProviderRegistry
 from kitt.router.router import TaskRouter
 
 ROLES = ["main_chat", "context", "commit", "edit", "code_generation"]

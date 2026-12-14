@@ -13,10 +13,10 @@ from typing import Any, Callable, Optional
 
 from kitt.domain.tokens import TokenCounter
 from kitt.application.project_budget import PromptBudget
-from kitt.core.logging import trace_event
+from kitt.adapters.observability.logging import trace_event
 from kitt.core.turn_command import TurnCommand
 from kitt.domain.entities import ModelProfile, SemanticTask
-from kitt.llm.client import LLMClient
+from kitt.adapters.providers.client import LLMClient
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.router.features import TaskFeatureExtractor
 from kitt.domain.routing import TaskFeatures
@@ -95,7 +95,7 @@ def parse_architect_handoff(raw: str, *, profile: str = "") -> Optional[Architec
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
-    from kitt.llm.agent_contract import parse_structured_result
+    from kitt.adapters.providers.agent_contract import parse_structured_result
     try:
         payload = parse_structured_result(text)
     except ValueError:

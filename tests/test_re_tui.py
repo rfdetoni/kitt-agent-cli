@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from kitt.ui.commands import CommandRegistry
-from kitt.ui import re_panel
+from kitt.interface.tui.commands import CommandRegistry
+from kitt.interface.tui import re_panel
 
 
 class _Interactions:

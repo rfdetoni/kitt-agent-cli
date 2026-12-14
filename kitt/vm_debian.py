@@ -168,7 +168,7 @@ def _bootstrap_script(agent_sha: str, ollama_model: str | None = None) -> str:
         config = (
             "from kitt.router.router import TaskRouter; "
             "from kitt.domain.entities import ModelProfile, RouterConfig; "
-            "from kitt.llm.endpoint_security import ProviderEndpointTrustStore; "
+            "from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore; "
             "root='/home/kitt/workspace'; url='http://10.0.2.100:3000'; "
             f"profile=ModelProfile(backend='ollama', model={ollama_model!r}, base_url=url, "
             "supports_tools=True, request_timeout_seconds=120); "

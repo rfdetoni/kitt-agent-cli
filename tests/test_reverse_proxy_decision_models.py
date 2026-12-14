@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from kitt.ui.reverse_proxy_panel import _parse_decision_flags
+from kitt.interface.tui.reverse_proxy_panel import _parse_decision_flags
 from kitt.reverse_proxy.contracts import ReverseProxyInstance
 
 
@@ -41,7 +41,7 @@ class DecisionModelUiTests(unittest.TestCase):
 
 class ModelDecisionCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_model_decision_selects_advisor_without_changing_llm_role(self):
-        from kitt.ui.model_commands import handle_model_command
+        from kitt.interface.tui.model_commands import handle_model_command
 
         class FakeClient:
             calls = []

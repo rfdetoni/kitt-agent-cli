@@ -10,7 +10,7 @@ from kitt import update_check
 
 def test_cli_help_imports_only_command_infrastructure():
     probe = """import sys
-from kitt.cli.main import main
+from kitt.interface.cli.main import main
 try:
     main(['--help'])
 except SystemExit as exc:
@@ -18,7 +18,7 @@ except SystemExit as exc:
 modules = [m for m in sys.modules if m == 'kitt' or m.startswith('kitt.')]
 assert len(modules) < 60, modules
 assert 'kitt.composition.runtime' not in modules
-assert not any(m.startswith('kitt.ui') for m in modules)
+assert not any(m.startswith('kitt.interface.tui') for m in modules)
 """
     subprocess.run([sys.executable, "-c", probe], capture_output=True,
                    check=True, timeout=10, cwd=Path(__file__).resolve().parents[1])

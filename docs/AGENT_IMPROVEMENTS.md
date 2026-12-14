@@ -135,7 +135,7 @@ or background mutation executor was introduced.
   `get_or_create_workspace_identity(root)` were removed. Use
   `resolve_workspace_identity(db, root)`; canonical path resolution belongs to
   the history adapter.
-- Git reads moved from `kitt.ui.git` to `kitt.integrations.git`.
+- Git reads moved from `kitt.interface.tui.git` to `kitt.integrations.git`.
   `DiffViewerModel` now takes a zero-argument loader callable. The application
   loader resolves the current runtime, so a workspace switch uses the new root.
 - Observer construction moved to `kitt.observability.factory`; the package-level

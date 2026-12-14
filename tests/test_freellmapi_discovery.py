@@ -7,14 +7,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from kitt.cli.commands import handle_models_command
-from kitt.llm.catalog import ProviderCatalogService
+from kitt.interface.cli.commands import handle_models_command
+from kitt.adapters.providers.catalog import ProviderCatalogService
 from kitt.domain.providers import ProviderDiscoveryStatus
-from kitt.llm.endpoint_security import ProviderEndpointTrustStore
-from kitt.llm.registry import ProviderRegistry
+from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
+from kitt.adapters.providers.registry import ProviderRegistry
 from kitt.router.model_selector import fetch_provider_models
-from kitt.ui.model_service import _provider_defaults
-from kitt.ui.provider_catalog_state import ProviderCatalogBehavior
+from kitt.interface.tui.model_service import _provider_defaults
+from kitt.interface.tui.provider_catalog_state import ProviderCatalogBehavior
 
 
 class FreeLLMAPIDiscoveryTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class FreeLLMAPIDiscoveryTests(unittest.TestCase):
 
     def test_cli_lists_authenticated_gateway_models(self):
         output = io.StringIO()
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=self.response()) as send:
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=self.response()) as send:
             with contextlib.redirect_stdout(output):
                 code = handle_models_command("freellmapi", registry=self.registry)
         self.assertEqual(code, 0)
@@ -50,7 +50,7 @@ class FreeLLMAPIDiscoveryTests(unittest.TestCase):
         self.auth.resolve.assert_called_once_with(None, provider_id="freellmapi")
 
     def test_discovery_retains_provider_identity(self):
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=self.response()):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=self.response()):
             result = self.registry.discover_runtime_models("freellmapi")
         self.assertEqual(result.status, ProviderDiscoveryStatus.SUCCESS)
         self.assertEqual({model.provider_id for model in result.models}, {"freellmapi"})
@@ -58,12 +58,12 @@ class FreeLLMAPIDiscoveryTests(unittest.TestCase):
     def test_ui_discovery_and_defaults(self):
         self.assertIn("freellmapi", ProviderCatalogBehavior.default_providers)
         self.assertEqual(_provider_defaults("freellmapi")[0], "http://127.0.0.1:3001")
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=self.response()):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=self.response()):
             models = fetch_provider_models("freellmapi", registry=self.registry)
         self.assertEqual(models, ["auto", "vendor/coder:free"])
 
     def test_custom_endpoint_requires_explicit_trust_even_on_loopback(self):
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen") as send:
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen") as send:
             result = self.registry.discover_runtime_models("freellmapi", "http://127.0.0.1:9999")
         self.assertEqual(result.status, ProviderDiscoveryStatus.AUTH_REQUIRED)
         self.auth.resolve.assert_not_called()
@@ -72,7 +72,7 @@ class FreeLLMAPIDiscoveryTests(unittest.TestCase):
     def test_trusted_custom_endpoint_with_v1_uses_saved_credentials(self):
         endpoint = "http://127.0.0.1:9999/v1"
         self.policy.trust("freellmapi", endpoint)
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=self.response()) as send:
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=self.response()) as send:
             result = self.registry.discover_runtime_models("freellmapi", endpoint)
         self.assertEqual(result.status, ProviderDiscoveryStatus.SUCCESS)
         self.assertEqual(send.call_args.args[0].full_url, endpoint + "/models")
@@ -90,7 +90,7 @@ class FreeLLMAPIDiscoveryTests(unittest.TestCase):
         )
         router.save_config(str(workspace))
         self.policy.trust("freellmapi", endpoint)
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=self.response()) as send:
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=self.response()) as send:
             with contextlib.redirect_stdout(io.StringIO()):
                 code = handle_models_command("freellmapi", registry=self.registry, root_dir=str(workspace))
         self.assertEqual(code, 0)

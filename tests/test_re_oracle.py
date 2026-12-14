@@ -116,7 +116,7 @@ def test_oracle_doctor_rejects_untrusted_docker_and_ssh(monkeypatch):
 
 
 def test_oracle_cli_args_are_explicit_and_opt_in():
-    from kitt.cli.main import build_parser
+    from kitt.interface.cli.main import build_parser
     parser = build_parser()
     oracle = parser.parse_args(["re", "oracle", "doctor", "--manifest-sha256", "a" * 64])
     assert oracle.re_action == "oracle"

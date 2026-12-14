@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from kitt.skills.requirements import requirements_met
 
-from kitt.cli.ui import prompt_dropdown
+from kitt.interface.cli.ui import prompt_dropdown
 from kitt.security.private_state import (
     secure_read_json,
     secure_write_json,

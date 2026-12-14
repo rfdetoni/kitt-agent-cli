@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kitt.llm.call_contract import call_contract
+from kitt.adapters.providers.call_contract import call_contract
 
 import base64
 import hashlib
@@ -23,14 +23,14 @@ from kitt.core.turn_events import (
     ToolCallProposed,
 )
 from kitt.domain.entities import SemanticTask
-from kitt.llm.attachments import attach_to_first_user_message
-from kitt.llm.client import LLMClient
+from kitt.adapters.providers.attachments import attach_to_first_user_message
+from kitt.adapters.providers.client import LLMClient
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.router.features import TaskFeatureExtractor
 from kitt.domain.routing import RoutingDecision
 from kitt.domain.tool_protocol import TOOL_CALL_OPEN
 from kitt.tools.safe_python import PYTHON_TOOL_CALL_OPEN
-from kitt.llm.http_security import TransportCancellation
+from kitt.adapters.providers.http_security import TransportCancellation
 from kitt_protocol import KittRequestMetadata
 
 
@@ -618,7 +618,7 @@ class TurnModelMixin:
         specialist = getattr(self, "_specialist_execution", None)
         if specialist is not None:
             name, selected = specialist
-            from kitt.llm.privacy import profile_processing_is_local
+            from kitt.adapters.providers.privacy import profile_processing_is_local
             privacy = str(getattr(self.config, "privacy_mode", "hybrid_redacted"))
             if privacy in {"offline", "local_only"} and not profile_processing_is_local(selected):
                 raise PermissionError("Remote specialist model forbidden by privacy policy")

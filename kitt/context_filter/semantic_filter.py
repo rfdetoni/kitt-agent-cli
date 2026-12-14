@@ -1,10 +1,10 @@
-from kitt.llm.call_contract import call_contract
+from kitt.adapters.providers.call_contract import call_contract
 import os
 import time
 from typing import Any, Optional, Literal
 from dataclasses import dataclass
 from kitt.domain.entities import SemanticTask, ContextPlan, ModelProfile
-from kitt.llm.client import LLMClient, LLMError
+from kitt.adapters.providers.client import LLMClient, LLMError
 from kitt.context_filter.deterministic_extractor import DeterministicExtractor
 from kitt.domain.context_schema import ContextFilterSchemaValidator
 from kitt.context_filter.fallback import DeterministicFallbackPlanner

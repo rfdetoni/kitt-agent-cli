@@ -11,15 +11,15 @@ import pytest
 
 from kitt.core.turn_events import ContractProgress
 from kitt.goals.contract import ContractPlanner
-from kitt.ui.daemon_bridge import map_daemon_event_to_turn_event
-from kitt.ui.reducer import reduce_ui_event
-from kitt.ui.state import UIState
+from kitt.interface.tui.daemon_bridge import map_daemon_event_to_turn_event
+from kitt.interface.tui.reducer import reduce_ui_event
+from kitt.interface.tui.state import UIState
 
 
 @pytest.mark.parametrize("daemon", [False, True])
 def test_headless_cli_prints_planning_progress_before_execution(daemon):
     from kitt.core.turn_events import TurnCompleted
-    from kitt.ui.fallback import HeadlessUI
+    from kitt.interface.tui.fallback import HeadlessUI
 
     events = [ContractProgress(phase="generating", attempt=1, max_attempts=2),
               ContractProgress(phase="checking", attempt=1, max_attempts=2),
@@ -39,7 +39,7 @@ def test_headless_cli_prints_planning_progress_before_execution(daemon):
         async def shutdown(self):
             pass
     output = StringIO()
-    with patch("kitt.ui.event_bridge.TurnEventBridge", Bridge), patch(
+    with patch("kitt.interface.tui.event_bridge.TurnEventBridge", Bridge), patch(
         "kitt.goals.auto_contract.iter_automatic_contract", return_value=iter(events),
     ):
         assert asyncio.run(HeadlessUI(runtime, "Create the project", output).run_async()) == 0
@@ -163,7 +163,7 @@ def test_simulated_daemon_event_reaches_tui_before_real_tools():
 
 
 def test_tui_render_contains_live_review_phase_in_hud_and_transcript():
-    from kitt.ui.render.core import _status_text, _transcript_text
+    from kitt.interface.tui.render.core import _status_text, _transcript_text
 
     state = UIState()
     state.init_turn_tasks("Build Observatory")
@@ -181,8 +181,8 @@ def test_tui_render_contains_live_review_phase_in_hud_and_transcript():
 
 
 def test_long_llm_wait_has_stage_and_real_elapsed_without_fake_progress(monkeypatch):
-    from kitt.ui.render.core import _transcript_text, _status_text
-    from kitt.ui.components.status_bar import StatusBarComponent
+    from kitt.interface.tui.render.core import _transcript_text, _status_text
+    from kitt.interface.tui.components.status_bar import StatusBarComponent
     import time
 
     state = UIState()

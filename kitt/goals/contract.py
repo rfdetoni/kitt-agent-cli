@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from kitt.core.cancellation import CancelledError
-from kitt.llm.agent_contract import parse_structured_result, structured_result_instruction
+from kitt.adapters.providers.agent_contract import parse_structured_result, structured_result_instruction
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_events import ContractProgress, TurnBlocked, TurnCancelled, TurnCompleted, TurnFailed
 from kitt.security.context import ExecutionSecurityContext

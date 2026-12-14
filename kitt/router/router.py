@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Dict, Tuple
 
 from kitt.domain.entities import ModelProfile, RouterConfig, TaskStep, TaskType
-from kitt.llm.auth import ProviderAuthService
+from kitt.adapters.providers.auth import ProviderAuthService
 from kitt.router.classifier import TaskClassifier
 from kitt.security.workspace_fs import WorkspaceFileSystem
 

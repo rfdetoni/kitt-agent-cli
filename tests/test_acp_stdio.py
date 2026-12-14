@@ -6,7 +6,7 @@ import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
-from kitt.acp.server import ACPServer
+from kitt.interface.headless.server import ACPServer
 from kitt.core.turn_events import TextDelta, TurnCompleted
 
 

@@ -21,7 +21,7 @@ from kitt.dreaming.repository import MemoryRepository
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository
 from kitt.history.session_tree import SessionTreeRepository
-from kitt.llm.client import LLMClient
+from kitt.adapters.providers.client import LLMClient
 from kitt.security.egress import EgressPolicy
 import threading
 

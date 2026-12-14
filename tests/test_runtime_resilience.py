@@ -9,8 +9,8 @@ from unittest.mock import MagicMock, patch
 from kitt.artifacts.store import ArtifactStore
 from kitt.children.manager import ChildAgentManager
 from kitt.children.repository import ChildRepository
-from kitt.cli.main import build_parser
-from kitt.cli.operations import build_session_report, collect_incidents
+from kitt.interface.cli.main import build_parser
+from kitt.interface.cli.operations import build_session_report, collect_incidents
 from kitt.composition.runtime import _build_compaction_summarizer
 from kitt.domain.entities import ModelProfile
 from kitt.history.database import HistoryDatabase
@@ -20,11 +20,11 @@ from kitt.domain.providers import (
     ProviderProtocolError,
     ProviderRateLimitError,
 )
-from kitt.llm.providers.anthropic import AnthropicAdapter
-from kitt.llm.providers.base import LLMRequest
-from kitt.llm.providers.openai_chat import OpenAIChatAdapter
-from kitt.llm.providers.openai_responses import OpenAIResponsesAdapter
-from kitt.llm.retry import RetryConfig, RetryPolicy
+from kitt.adapters.providers.backends.anthropic import AnthropicAdapter
+from kitt.domain.providers import LLMRequest
+from kitt.adapters.providers.backends.openai_chat import OpenAIChatAdapter
+from kitt.adapters.providers.backends.openai_responses import OpenAIResponsesAdapter
+from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
 
 
 class _Router:
@@ -129,7 +129,7 @@ class RuntimeResilienceTests(unittest.TestCase):
                 max_delay_ms=100,
             )
         )
-        with patch("kitt.llm.retry.time.sleep") as sleep:
+        with patch("kitt.adapters.providers.retry.time.sleep") as sleep:
             self.assertEqual(
                 list(policy.execute_with_retry(stream)),
                 ["ok"],
@@ -226,7 +226,7 @@ class RuntimeResilienceTests(unittest.TestCase):
         response.__exit__.return_value = None
 
         with patch(
-            "kitt.llm.providers.openai_chat.secure_urlopen",
+            "kitt.adapters.providers.backends.openai_chat.secure_urlopen",
             return_value=response,
         ):
             with self.assertRaises(ProviderProtocolError):
@@ -249,7 +249,7 @@ class RuntimeResilienceTests(unittest.TestCase):
         response.__exit__.return_value = None
 
         with patch(
-            "kitt.llm.providers.anthropic.secure_urlopen",
+            "kitt.adapters.providers.backends.anthropic.secure_urlopen",
             return_value=response,
         ):
             self.assertEqual(
@@ -274,7 +274,7 @@ class RuntimeResilienceTests(unittest.TestCase):
         response.__exit__.return_value = None
 
         with patch(
-            "kitt.llm.providers.openai_responses.secure_urlopen",
+            "kitt.adapters.providers.backends.openai_responses.secure_urlopen",
             return_value=response,
         ):
             self.assertEqual(
@@ -365,7 +365,7 @@ class RuntimeResilienceTests(unittest.TestCase):
                     now - timedelta(minutes=10)
                 ).isoformat().replace("+00:00", "Z"),
                 "level": "ERROR",
-                "module": "kitt.llm",
+                "module": "kitt.adapters.providers",
                 "msg": "provider timeout",
                 "extra_data": {
                     "event": "llm.response.error",
@@ -378,7 +378,7 @@ class RuntimeResilienceTests(unittest.TestCase):
                     now - timedelta(minutes=5)
                 ).isoformat().replace("+00:00", "Z"),
                 "level": "INFO",
-                "module": "kitt.ui",
+                "module": "kitt.interface.tui",
                 "msg": "render complete",
                 "extra_data": {
                     "event": "ui.render",

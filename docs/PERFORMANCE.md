@@ -409,3 +409,25 @@ approval binding. Batch search applies the bounds its parser validates.
 
 The remaining native-tool limitation is explicit: `kitt_runtime` still exposes a
 generic operation/arguments envelope; these detailed contracts arrive on demand.
+
+### Provider and interface ownership
+
+Provider transports now live in `kitt/adapters/providers`, with their shared HTTP
+helpers kept outside the domain. `LLMRequest` belongs to `kitt/domain/providers.py`
+and the `ModelProvider` port to `kitt/domain/ports.py`; the registry consumes that
+port. CLI, TUI and JSON-RPC entry points live in `kitt/interface`. Import sites,
+console entry points, subprocesses and patch targets use their new owners; the
+old module paths have no compatibility wrappers. Observability is an adapter.
+
+This is an ownership change, with no claimed token optimization. The unchanged
+benchmark records **23,554 input tokens**, a **279-token system contract**, and
+the same frozen prefix across calls and turns. Help: **100.79 ms**, **10 KITT
+modules**, measured in three fresh processes with uncontrolled filesystem caches
+(`benchmarks/token_provider_boundaries.json`). Full integration: **1,112 passed,
+8 skipped, 142 subtests**; cleanroom, compileall and critical Ruff passed. An
+additional AST gate rejects adapter imports of interface, composition or core.
+
+Security review: the move changes no transport policy, secret handling,
+authorization, approval binding, transaction ordering or resource ownership.
+The larger turn coordinator still constructs concrete services; its application
+boundary and the remaining persistence/workspace/execution placement remain open.

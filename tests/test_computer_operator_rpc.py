@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kitt.cli.operations import build_session_report
+from kitt.interface.cli.operations import build_session_report
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository
 from kitt.runtime.conversation_runtime import ConversationRuntimeRegistry

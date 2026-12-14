@@ -5,7 +5,7 @@ import subprocess
 from threading import Event
 
 from kitt.integrations.git import load_git_diff
-from kitt.ui.overlay_models import DiffViewerModel
+from kitt.interface.tui.overlay_models import DiffViewerModel
 
 
 def test_diff_loader_does_not_block_event_loop():

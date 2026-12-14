@@ -20,13 +20,13 @@ class TestSmoke(unittest.TestCase):
         import kitt.router.model_selector
         import kitt.memory.memory_manager
         import kitt.skills.skill_manager
-        import kitt.llm.client
+        import kitt.adapters.providers.client
         import kitt.tools.policy_engine
         import kitt.tools.agent_loop
         import kitt.tools.build_detector
-        import kitt.ui.app
+        import kitt.interface.tui.app
         import kitt.composition.runtime
-        import kitt.cli.main
+        import kitt.interface.cli.main
         self.assertTrue(True)
 
 if __name__ == '__main__':

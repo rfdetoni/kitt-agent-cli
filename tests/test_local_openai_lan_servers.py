@@ -12,24 +12,24 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from kitt.cli.commands import handle_models_command
+from kitt.interface.cli.commands import handle_models_command
 from kitt.domain.entities import ModelProfile
-from kitt.llm.catalog import ProviderCatalogService
-from kitt.llm.client import LLMClient
+from kitt.adapters.providers.catalog import ProviderCatalogService
+from kitt.adapters.providers.client import LLMClient
 from kitt.domain.providers import ProviderDiscoveryStatus
-from kitt.llm.endpoint_security import ProviderEndpointTrustStore
-from kitt.llm.health import ProviderHealthChecker
-from kitt.llm.providers.base import LLMRequest
-from kitt.llm.providers.openai_chat import (
+from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
+from kitt.adapters.providers.health import ProviderHealthChecker
+from kitt.domain.providers import LLMRequest
+from kitt.adapters.providers.backends.openai_chat import (
     OpenAIChatAdapter,
     openai_chat_completions_url,
     openai_models_url,
 )
-from kitt.llm.registry import ProviderRegistry
+from kitt.adapters.providers.registry import ProviderRegistry
 from kitt.router.router import TaskRouter
-from kitt.ui.model_service import _models_for_provider, _set_model_role
-from kitt.ui.overlay_models import ModelSetupModel
-from kitt.ui.provider_flow import (
+from kitt.interface.tui.model_service import _models_for_provider, _set_model_role
+from kitt.interface.tui.overlay_models import ModelSetupModel
+from kitt.interface.tui.provider_flow import (
     _apply_selected_model,
     _is_local_or_no_auth_provider,
     _persist_custom_providers,
@@ -90,7 +90,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             captured.append(req.full_url)
             return _FakeHTTPResponse(b'{"data":[]}', status=200)
 
-        with patch("kitt.llm.health.secure_urlopen", side_effect=fake_open):
+        with patch("kitt.adapters.providers.health.secure_urlopen", side_effect=fake_open):
             ok, _detail = ProviderHealthChecker.check_openai_compatible("http://192.168.1.50:8000/v1")
         self.assertTrue(ok)
         self.assertEqual(captured, ["http://192.168.1.50:8000/v1/models"])
@@ -106,7 +106,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             messages=[{"role": "user", "content": "oi"}],
             base_url="http://192.168.1.50:8080/v1",
         )
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
             text = "".join(OpenAIChatAdapter().stream(req))
         self.assertEqual(text, "Ola LAN")
 
@@ -122,7 +122,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             base_url="http://192.168.1.50:1234/v1",
             tool_definitions=[{"name": "list_files", "args": {"path": "string"}}],
         )
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
             out = "".join(OpenAIChatAdapter().stream(req))
         self.assertIn('"id": "call_lan_1"', out)
         self.assertIn('"name": "list_files"', out)
@@ -141,7 +141,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             base_url="http://192.168.1.50:8000/v1",
             usage_callback=usage.append,
         )
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=resp):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=resp):
             out = "".join(OpenAIChatAdapter().stream(req))
         self.assertEqual(out, "Resposta JSON")
         self.assertEqual(usage[0]["total_tokens"], 8)
@@ -170,7 +170,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             tool_definitions=[{"name": "read_file", "args": {"path": "string"}}],
             usage_callback=lambda _u: None,
         )
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", side_effect=fake_open):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", side_effect=fake_open):
             out = "".join(OpenAIChatAdapter().stream(req))
         self.assertEqual(out, "ok")
         self.assertEqual(len(sent_payloads), 2)
@@ -190,7 +190,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
         openai_adapter = MagicMock()
         openai_adapter.stream.return_value = iter(["ok"])
         registry.get_adapter_for_provider.return_value = openai_adapter
-        with patch("kitt.llm.client.resolve_endpoint_credential", return_value=None):
+        with patch("kitt.adapters.providers.client.resolve_endpoint_credential", return_value=None):
             with LLMClient(profile, registry=registry) as client:
                 self.assertEqual(list(client.chat_stream([{"role": "user", "content": "hi"}])), ["ok"])
         registry.get_adapter_for_provider.assert_called_once_with("lan-ollama-openai")
@@ -212,7 +212,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
         policy.trust("lan-vllm", endpoint)
 
         response = io.BytesIO(json.dumps({"data": [{"id": "qwen2.5-32b"}]}).encode())
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=response) as send:
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=response) as send:
             result = reg.discover_runtime_models("lan-vllm", base_url=endpoint)
         self.assertEqual(result.status, ProviderDiscoveryStatus.SUCCESS)
         self.assertEqual([m.id for m in result.models], ["qwen2.5-32b"])
@@ -240,7 +240,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
         )
         response = io.BytesIO(json.dumps({"data": [{"id": "llama-3.3-local"}]}).encode())
         out = io.StringIO()
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=response):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=response):
             with contextlib.redirect_stdout(out):
                 code = handle_models_command("lan-llama", registry=reg, root_dir=str(workspace))
         self.assertEqual(code, 0)
@@ -378,12 +378,12 @@ class LocalOpenAILanServerTests(unittest.TestCase):
         )
         response = io.BytesIO(json.dumps({"data": [{"id": "gemma-3-27b-local"}]}).encode())
         with patch("pathlib.Path.home", return_value=self.root):
-            with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=response):
+            with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=response):
                 models = asyncio.run(_models_for_provider(ui, "lan-studio", "http://192.168.1.50:1234/v1"))
             self.assertEqual(models, ["gemma-3-27b-local"])
 
             # When LAN server is unreachable, do NOT return cloud OpenAI models (e.g. gpt-4o)
-            with patch("kitt.llm.providers.openai_chat.secure_urlopen", side_effect=OSError("unreachable")):
+            with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", side_effect=OSError("unreachable")):
                 fallback_models = asyncio.run(_models_for_provider(ui, "lan-studio", "http://192.168.1.50:1234/v1"))
             self.assertEqual(fallback_models, ["lan-studio-default"])
             self.assertNotIn("gpt-4o", fallback_models)
@@ -403,7 +403,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             }],
         }
         resp = _FakeHTTPResponse(json.dumps(payload).encode())
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=resp):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=resp):
             result = OpenAIChatAdapter().list_models(base_url="http://127.0.0.1:8080/v1")
         self.assertEqual(result.status, ProviderDiscoveryStatus.SUCCESS)
         self.assertEqual(len(result.models), 1)
@@ -428,7 +428,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             messages=[{"role": "user", "content": "hi"}],
             base_url="http://127.0.0.1:8080/v1",
         )
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
             out = "".join(OpenAIChatAdapter().stream(req))
         self.assertEqual(out, "<think>step 1 step 2</think>Final answer")
 
@@ -444,7 +444,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             base_url="http://127.0.0.1:8080/v1",
             tool_definitions=[{"name": "write_file", "args": {"path": "string"}}],
         )
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=io.BytesIO(tool_raw)):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(tool_raw)):
             tool_out = "".join(OpenAIChatAdapter().stream(tool_req))
         self.assertTrue(tool_out.startswith("<think>need to write file</think><kitt-tool>"))
         self.assertTrue(tool_out.endswith("</kitt-tool>"))
@@ -461,7 +461,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             base_url="http://127.0.0.1:8080/v1",
             response_format="json",
         )
-        with patch("kitt.llm.providers.openai_chat.secure_urlopen", return_value=io.BytesIO(json_raw)):
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(json_raw)):
             json_out = "".join(OpenAIChatAdapter().stream(json_req))
         self.assertEqual(json_out, '{"ok":true}')
 
@@ -522,7 +522,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             }]
         }
         with patch(
-            "kitt.llm.providers.openai_chat.secure_urlopen",
+            "kitt.adapters.providers.backends.openai_chat.secure_urlopen",
             return_value=_FakeHTTPResponse(json.dumps(models_payload).encode()),
         ):
             asyncio.run(_set_model_role(ui, "principal", "qwen4", "strata", None))

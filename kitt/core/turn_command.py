@@ -2,7 +2,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Set, Optional, Any
 from kitt.tools.approval import ApprovalGrant
-from kitt.llm.attachments import is_binary_attachment_path
+from kitt.adapters.providers.attachments import is_binary_attachment_path
 
 
 @dataclass

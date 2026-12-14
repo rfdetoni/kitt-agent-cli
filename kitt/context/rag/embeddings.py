@@ -12,7 +12,7 @@ import urllib.request
 from typing import Protocol, Sequence
 from urllib.parse import urlsplit
 
-from kitt.llm.http_security import read_error_body, secure_urlopen
+from kitt.adapters.providers.http_security import read_error_body, secure_urlopen
 
 
 class EmbeddingError(RuntimeError):

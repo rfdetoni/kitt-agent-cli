@@ -6,8 +6,8 @@ from urllib.parse import urlparse
 from kitt.domain.tokens import TokenCounter
 from kitt.goals.review import AdversarialCodeReviewer, combine_adversarial_reviews
 from kitt.goals.risk import ReviewRisk, classify_review_risk
-from kitt.llm.client import LLMClient
-from kitt.llm.privacy import profile_processing_is_local
+from kitt.adapters.providers.client import LLMClient
+from kitt.adapters.providers.privacy import profile_processing_is_local
 from kitt.metrics.cost_estimator import estimate_cost, estimate_execution_cost
 
 

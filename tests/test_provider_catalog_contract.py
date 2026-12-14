@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from kitt.llm.catalog import BUILTIN_PROVIDERS, ProviderCatalogService
+from kitt.adapters.providers.catalog import BUILTIN_PROVIDERS, ProviderCatalogService
 from kitt.domain.providers import ModelDescriptor, ProviderDescriptor
 
 
@@ -61,7 +61,7 @@ class TestProviderCatalogContract(unittest.TestCase):
         mock_resp.__enter__.return_value = mock_resp
         mock_resp.__exit__.return_value = None
 
-        with patch("kitt.llm.catalog.secure_urlopen", return_value=mock_resp):
+        with patch("kitt.adapters.providers.catalog.secure_urlopen", return_value=mock_resp):
             success = catalog.refresh(force=True)
             self.assertTrue(success)
 
@@ -108,7 +108,7 @@ class TestProviderCatalogContract(unittest.TestCase):
         self.assertIsNotNone(catalog.provider("cached-prov"))
 
         # Simulate network failure on refresh
-        with patch("kitt.llm.catalog.secure_urlopen", side_effect=Exception("Network down")):
+        with patch("kitt.adapters.providers.catalog.secure_urlopen", side_effect=Exception("Network down")):
             success = catalog.refresh(force=True)
             self.assertFalse(success)
 

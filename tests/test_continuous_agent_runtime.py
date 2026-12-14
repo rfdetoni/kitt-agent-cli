@@ -15,8 +15,8 @@ from kitt.harness.repository import HarnessRepository
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository, resolve_workspace_identity
 from kitt.domain.providers import ProviderConnectionError
-from kitt.llm.endpoint_security import ProviderEndpointTrustStore
-from kitt.llm.failover import ProviderCircuitPool
+from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
+from kitt.adapters.providers.failover import ProviderCircuitPool
 from kitt.runtime.persistent_program import PersistentProgramSessions
 from kitt.runtime.program_runtime import BoundedProgramRuntime
 from kitt.runtime.state import RuntimeStateStore

@@ -7,15 +7,15 @@ import urllib.error
 
 import pytest
 
-from kitt.llm.client import _wait_for_local_kitt_proxy
-from kitt.llm.http_security import TransportCancellation
+from kitt.adapters.providers.client import _wait_for_local_kitt_proxy
+from kitt.adapters.providers.http_security import TransportCancellation
 
 from kitt.domain.tokens import TokenCounter
 from kitt.core.execution_budget import ExecutionBudgetLedger
 from kitt.core.turn_model import TurnModelMixin
 from kitt.domain.entities import ModelProfile
 from kitt.domain.providers import ProviderConnectionError
-from kitt.llm.retry import RetryConfig, RetryPolicy
+from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
 from kitt_protocol import ExecutionBudget
 
 
@@ -141,7 +141,7 @@ def test_local_proxy_waits_for_listener_without_replaying_chat():
     cancellation = TransportCancellation()
     refused = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
     with patch(
-        "kitt.llm.client.secure_urlopen",
+        "kitt.adapters.providers.client.secure_urlopen",
         side_effect=[refused, nullcontext(SimpleNamespace(status=200))],
     ) as probe, patch.object(cancellation, "wait") as sleep:
         assert _wait_for_local_kitt_proxy("http://127.0.0.1:3000/v1", cancellation)
@@ -153,7 +153,7 @@ def test_local_proxy_waits_for_listener_without_replaying_chat():
 def test_proxy_wait_aborts_with_actionable_error_if_listener_never_starts():
     cancellation = TransportCancellation()
     refused = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
-    with patch("kitt.llm.client.secure_urlopen", side_effect=refused):
+    with patch("kitt.adapters.providers.client.secure_urlopen", side_effect=refused):
         with pytest.raises(ProviderConnectionError, match="did not become ready"):
             _wait_for_local_kitt_proxy(
                 "http://127.0.0.1:3000", cancellation, timeout_seconds=0
@@ -161,7 +161,7 @@ def test_proxy_wait_aborts_with_actionable_error_if_listener_never_starts():
 
 
 def test_proxy_wait_does_not_probe_remote_endpoints():
-    with patch("kitt.llm.client.secure_urlopen") as probe:
+    with patch("kitt.adapters.providers.client.secure_urlopen") as probe:
         assert not _wait_for_local_kitt_proxy(
             "https://provider.example/v1", TransportCancellation()
         )

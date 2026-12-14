@@ -71,7 +71,7 @@ def test_reset_rejects_nested_symlink(tmp_path, monkeypatch):
 
 
 def test_reset_cli_requires_explicit_scope_and_token():
-    from kitt.cli.main import build_parser
+    from kitt.interface.cli.main import build_parser
     args = build_parser().parse_args([
         "re", "lab", "recreate", "--scope", "windows", "--destroy-data",
         "--confirm", "token", "--accept-license",

@@ -188,7 +188,7 @@ Role assignment remains owned by the existing task router. Binding an instance c
 
 ## TUI interaction boundary
 
-Agent CLI 0.72 introduces `kitt/ui/interaction.py` as the single owner of local-cell hit testing. The design borrows the interaction concepts that are useful from OpenTUI—rendered-cell hit targets, focus ownership and keyboard/mouse parity—without adopting its renderer or runtime. Render functions register semantic regions; `kitt/ui/mouse.py` translates pointer events to those semantic actions; existing controllers perform the mutations. This preserves SOLID ownership and keeps input mechanics independent from reverse-proxy, router and approval business rules.
+Agent CLI 0.72 introduces `kitt/interface/tui/interaction.py` as the single owner of local-cell hit testing. The design borrows the interaction concepts that are useful from OpenTUI—rendered-cell hit targets, focus ownership and keyboard/mouse parity—without adopting its renderer or runtime. Render functions register semantic regions; `kitt/interface/tui/mouse.py` translates pointer events to those semantic actions; existing controllers perform the mutations. This preserves SOLID ownership and keeps input mechanics independent from reverse-proxy, router and approval business rules.
 
 
 ## Semantic presentation and backend intent plane

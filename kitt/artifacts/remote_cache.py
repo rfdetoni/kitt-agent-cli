@@ -9,7 +9,7 @@ import tempfile
 import urllib.error
 import urllib.request
 
-from kitt.llm.http_security import secure_urlopen
+from kitt.adapters.providers.http_security import secure_urlopen
 from kitt.runtime.remote_endpoint import validate_remote_endpoint, validate_runtime_id
 
 MAX_BLOB = 64 * 1024 * 1024

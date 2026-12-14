@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from kitt.cli.main import build_parser
+from kitt.interface.cli.main import build_parser
 from kitt.vm_container import (
     IMAGES, _read_profile, _run_args, build_image, doctor, prepare_vm, pull_image,
     resolve_runtime,

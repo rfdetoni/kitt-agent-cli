@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kitt.llm.endpoint_security import ProviderEndpointTrustStore
+from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
 from kitt.reverse_proxy.contracts import ReverseProxyInstance
 
 _ROLE_ALIASES = {
