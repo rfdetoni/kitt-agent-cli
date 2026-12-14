@@ -9,6 +9,11 @@ from kitt.reverse_proxy.bindings import bind_instance_to_role
 from kitt.reverse_proxy.contracts import ReverseProxyInstance
 
 
+@pytest.fixture(autouse=True)
+def isolated_operator_state(monkeypatch, tmp_path):
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / ".kitt"))
+
+
 def instance(host='127.0.0.1', port=3001):
     return ReverseProxyInstance('chatgpt-code','chatgpt','chatgpt-web','https://chatgpt.com/','coding',host,port,123,'running','')
 
