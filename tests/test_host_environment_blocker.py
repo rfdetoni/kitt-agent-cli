@@ -65,7 +65,7 @@ class HostEnvironmentBlockerTests(unittest.TestCase):
         from kitt.core.turn_tool_helpers import _tool_feedback_suffix
         for operation in ("repo.read", "repo.search", "repo.batch_read", "repo.list"):
             instruction = _tool_feedback_suffix(0, 1, operation)
-            self.assertIn("If this fulfills the request, answer and stop", instruction)
+            self.assertIn("A requested write still requires confirmed host mutation", instruction)
             self.assertIn("requires confirmed host mutation", instruction)
 
     def test_other_failures_can_be_replanned_or_retried(self):

@@ -17,9 +17,9 @@ Convert the user's request into a minimal, execution-oriented canonical semantic
 Emit ONLY a valid JSON object matching this schema:
 {
   "intent": "IMPLEMENT|ASK|PLAN|DEBUG|TEST|REVIEW|DOCUMENT|REFACTOR|UNKNOWN",
-  "goal": "Concise summary in English (<= 300 chars)",
+  "goal": "Concise summary in the user's language (<= 300 chars)",
   "secondary_intents": [],
-  "actions": ["atomic action in English"],
+  "actions": ["atomic action in the user's language"],
   "symbols": ["ExactSymbolName"],
   "paths": ["exact/path/to/file.ext"],
   "technologies": ["python"],
@@ -40,7 +40,7 @@ Emit ONLY a valid JSON object matching this schema:
 RULES:
 1. DO NOT solve the task or write implementation code.
 2. DO NOT invent files, symbols, requirements, or dependencies not in the prompt.
-3. Normalize natural language fields ('goal', 'actions', 'validation_hints') to concise, imperative English.
+3. Keep natural language fields ('goal', 'actions', 'validation_hints') concise and imperative in the user's own language; never translate them, and preserve negations and qualifiers exactly.
 4. Preserve VERBATIM: file paths, identifiers, symbols, class/method names, commands, diagnostics, quoted literals, and constraint 'text'.
 5. Every constraint 'text' MUST be an exact literal substring of the prompt.
 6. Output JSON ONLY. No markdown, no conversation.

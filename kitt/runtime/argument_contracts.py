@@ -184,15 +184,56 @@ LEAN_ARGUMENT_CONTRACTS: dict[str, dict[str, Any]] = {
 LEAN_ARGUMENT_CONTRACTS["process.run"]["additionalProperties"] = False
 
 
+_TYPE_SHORT = {
+    "string": "str", "integer": "int", "number": "num",
+    "boolean": "bool", "array": "arr", "object": "obj",
+}
+
+# One minimal valid example per frequent operation; field lists above stay
+# generated from the contracts so examples cannot drift from the schemas.
+_GUIDANCE_EXAMPLES = (
+    'Examples: repo.read {"path":"src/app.py"}; '
+    'repo.search {"query":"TODO"}; '
+    'patch.apply {"patch":"path\\n<<<<<<< SEARCH\\nold\\n=======\\nnew\\n>>>>>>> REPLACE"}; '
+    'process.run {"argv":["pytest","-q"]}.'
+)
+
+
+def _required_fields(schema: dict[str, Any]) -> set[str]:
+    required = set(schema.get("required") or ())
+    for alternative in schema.get("anyOf") or ():
+        if isinstance(alternative, dict):
+            required.update(alternative.get("required") or ())
+    return required
+
+
+def _field_list(schema: dict[str, Any]) -> str:
+    required = _required_fields(schema)
+    fields = []
+    for name, spec in (schema.get("properties") or {}).items():
+        kind = _TYPE_SHORT.get(str((spec or {}).get("type") or ""), "any")
+        mark = "*" if name in required else ""
+        fields.append(f"{name}{mark}:{kind}")
+    return ",".join(fields)
+
+
 def lean_argument_guidance() -> str:
-    """Render the inline loadout from the same seven contracts as discovery."""
-    rows = []
+    """Render the inline loadout from the same seven contracts as discovery.
+
+    ``*`` marks required fields (including anyOf alternatives); types are
+    short schema types. Generated from LEAN_ARGUMENT_CONTRACTS, never a
+    hand-maintained copy.
+    """
+    rows = ["Arguments (* = required):"]
     for operation, contract in LEAN_ARGUMENT_CONTRACTS.items():
         schema = contract.get("oneOf", [contract])[0]
-        fields = ",".join(schema["properties"])
-        rows.append(f"{operation}: {fields}.")
+        rows.append(f"{operation}: {_field_list(schema)}.")
         if operation == "repo.batch_read":
             calls = schema["properties"]["calls"]
-            entry_fields = ",".join(calls["items"]["oneOf"][0]["properties"])
-            rows.append(f"Batch entries use {entry_fields}; maximum {calls['maxItems']} read-only calls.")
+            entry_schema = calls["items"]["oneOf"][0]
+            rows.append(
+                f"Batch entries: {_field_list(entry_schema)}; "
+                f"maximum {calls['maxItems']} read-only calls."
+            )
+    rows.append(_GUIDANCE_EXAMPLES)
     return " ".join(rows)

@@ -20,6 +20,7 @@ from kitt.context_filter.fallback import is_workspace_creation_request
 from kitt.core.turn_events import ToolCompleted, ToolStarted, TurnFailed
 from kitt.core.turn_tool_helpers import _goal_contract_uses_outer_verification
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
+from kitt.prompts import host_message
 
 
 _MUTATION_TOOLS = frozenset({
@@ -872,7 +873,7 @@ def run_completion_guard(
             retry_messages.append(
                 {
                     "role": "user",
-                    "content": _forward_progress_retry_message(restart_for_stall),
+                    "content": host_message(_forward_progress_retry_message(restart_for_stall)),
                 }
             )
             current_request = replace(
@@ -902,7 +903,7 @@ def run_completion_guard(
                         {"role": "assistant", "content": response},
                         {
                             "role": "user",
-                            "content": _forward_progress_retry_message(stall),
+                            "content": host_message(_forward_progress_retry_message(stall)),
                         },
                     ]
                 )
@@ -1011,7 +1012,7 @@ def run_completion_guard(
         retry_messages.extend(
             [
                 {"role": "assistant", "content": response},
-                {"role": "user", "content": "\n\n".join(recovery_parts)},
+                {"role": "user", "content": host_message("\n\n".join(recovery_parts))},
             ]
         )
         current_request = replace(current_request, messages=retry_messages)

@@ -29,8 +29,8 @@ class ExecutionSlice:
         milestones = " -> ".join(self.milestones)
         return (
             "[KITT EXECUTION SLICE: DISCOVERY]\n"
-            "The complete user objective remains authoritative, but the current model action is bounded.\n"
-            f"Objective: {self.objective}\n"
+            "The objective is the user's own message in this request; it is not "
+            "repeated here. The current model action is bounded.\n"
             f"Host milestones: {milestones}\n"
             f"Evidence targets: {targets}\n"
             f"Preferred read-only operations: {operations}\n"
@@ -59,8 +59,10 @@ def _objective(task: SemanticTask, prompt: str) -> str:
     return compact[:720].rstrip() + " … " + compact[-276:].lstrip()
 
 
-def _milestones(intent: str) -> tuple[str, ...]:
-    if intent == "IMPLEMENT":
+def _milestones(intent: str, *, broad: bool = False) -> tuple[str, ...]:
+    # Layered architecture milestones only fit genuinely broad builds; a
+    # bugfix or small change must not be forced through them.
+    if intent == "IMPLEMENT" and broad:
         return ("DISCOVERY", "FOUNDATION", "DOMAIN", "APPLICATION", "VERIFY")
     if intent == "DEBUG":
         return ("DISCOVERY", "REPRODUCE", "FIX", "VERIFY")
@@ -104,7 +106,10 @@ def build_execution_slice(cmd: TurnCommand, task: SemanticTask, plan: ContextPla
     return ExecutionSlice(
         phase="DISCOVERY",
         objective=_objective(task, cmd.prompt),
-        milestones=_milestones(intent),
+        milestones=_milestones(
+            intent,
+            broad=bool(features.cross_module or features.estimated_files >= 6),
+        ),
         preferred_operations=preferred,
         target_hints=targets,
         reason=(

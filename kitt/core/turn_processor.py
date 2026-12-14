@@ -699,11 +699,9 @@ class TurnProcessor(
             "Use kitt_runtime with operation and arguments. "
             + lean_argument_guidance() + " "
             "Inspect existing files before replacing; patch supports SEARCH/REPLACE or unified diff. "
-            "Commands use argv without shell or file mutation. "
+            "process.run takes an argv array executed without a shell; do not use it to mutate files. "
             "runtime.capabilities: discover other operations and their argument schemas. "
-            "Host policy controls permissions, sandbox and approvals. "
-            "Paths are workspace-relative; use Git commands to inspect protected .git. "
-            "Wait for host results before claiming actions; stop when the request is fulfilled."
+            "Paths are workspace-relative; use Git commands to inspect protected .git."
         )
         if agent_envelope:
             return guidance + (

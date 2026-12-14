@@ -525,12 +525,13 @@ class FormattingContractManager:
         paths: Iterable[str] | None = None,
         max_overrides: int = 8,
     ) -> str:
-        """Emit only project deltas; global language defaults stay out of model tokens."""
+        """Emit only project deltas; global language defaults stay out of model tokens.
+
+        Returns "" when nothing project-specific applies to the touched
+        paths, so an irrelevant formatting block never costs prompt tokens.
+        """
         contract = self.ensure()
-        lines = [
-            f"baseline={GLOBAL_BASELINES_DISPLAY_PATH}; local={CONTRACT_RELATIVE_PATH}; "
-            "policy=global-first/delta-only; KITT formats and validates mutations before LLM repair."
-        ]
+        lines: list[str] = []
 
         project_defaults = (
             contract.get("project_defaults")
@@ -551,21 +552,24 @@ class FormattingContractManager:
             )
 
         overrides = contract.get("languages")
-        if not isinstance(overrides, dict) or not overrides:
-            return "\n".join(lines)
+        if not isinstance(overrides, dict):
+            overrides = {}
 
         requested_languages = {
             language
             for path in (paths or ())
             if (language := language_for_path(str(path)))
         }
-        candidates = (
-            [name for name in overrides if name in requested_languages]
-            if requested_languages
-            else list(overrides)
-        )
+        # Overrides for languages this turn does not touch are noise.
+        candidates = [name for name in overrides if name in requested_languages]
         for language in sorted(candidates)[: max(1, int(max_overrides))]:
             value = overrides.get(language)
             if isinstance(value, dict):
                 lines.append("override " + self._override_row(language, value))
+        if not lines:
+            return ""
+        lines.append(
+            "policy=global-first/delta-only; KITT formats and validates "
+            "mutations before LLM repair."
+        )
         return "\n".join(lines)

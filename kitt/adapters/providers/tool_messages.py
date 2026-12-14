@@ -135,6 +135,9 @@ def _is_tool_feedback_message(content: Any) -> bool:
     text = str(content).strip().lower()
     if "result from the host" in text[:512]:
         return True
+    # Host synthetic messages carry a "[HOST — not the user]" first line.
+    if text.startswith("[host"):
+        text = text.split("\n", 1)[-1].lstrip()
     return any(text.startswith(prefix) for prefix in _TOOL_FEEDBACK_PREFIXES)
 
 

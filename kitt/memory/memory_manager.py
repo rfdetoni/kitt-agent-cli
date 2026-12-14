@@ -290,7 +290,12 @@ class MemoryManager:
         selected: list[MemoryItem] = []
         used = 0
         for item in items:
-            line = f"- [{item.scope}] {item.text}"
+            provenance = [item.scope]
+            if item.created_at:
+                provenance.append(f"created={str(item.created_at)[:10]}")
+            if item.priority:
+                provenance.append(f"priority={item.priority}")
+            line = f"- [{' '.join(provenance)}] {item.text}"
             cost = TokenCounter.count_tokens(line)
             if used + cost <= max_tokens:
                 lines.append(line)

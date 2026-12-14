@@ -4,6 +4,20 @@ from typing import Any, Dict, Optional, Tuple
 
 from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES, decode_json_object
 
+# Synthetic host messages travel in the ``user`` role on providers without a
+# developer/tool channel for them. The marker keeps host text unmistakably
+# distinct from the human's own words on every route.
+HOST_MESSAGE_MARKER = "[HOST — not the user]"
+
+
+def host_message(content: str) -> str:
+    """Label host-generated message text exactly once."""
+    text = str(content or "")
+    if text.startswith(HOST_MESSAGE_MARKER):
+        return text
+    return f"{HOST_MESSAGE_MARKER}\n{text}"
+
+
 TOOL_CALL_OPEN = "<kitt-tool>"
 TOOL_CALL_CLOSE = "</kitt-tool>"
 

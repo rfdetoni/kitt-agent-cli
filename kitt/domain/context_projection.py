@@ -33,7 +33,7 @@ def project_messages(
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         content = str(message.get("content") or "")
-        if (message.get("role") == "user" and not content.startswith("[KITT ")
+        if (message.get("role") == "user" and not content.startswith(("[KITT ", "[HOST "))
             and "result from the host" not in content[:512].lower()):
             protected.add(index)
             break
