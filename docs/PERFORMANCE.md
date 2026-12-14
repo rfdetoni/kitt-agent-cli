@@ -763,3 +763,17 @@ No second budget implementation, retry allowance, new dependency or global state
 was added. Existing durable journal, cancellation, capability and cleanup paths
 remain shared with ordinary runtime execution. Prepared-request records remain
 host estimates; actual call counts come from the execution wallet, not record count.
+
+### Execution-journal error boundary
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| Medium | High | `evidence/ledger.py:flush`, `core/turn_tool_loop.py` | The turn loop knew SQLite exceptions and flush swallowed all failures | An action could proceed after a failed journal checkpoint; storage diagnostics could expose internal exception text | The persistence owner translates OS/SQLite errors to `ExecutionJournalUnavailable`; the actual reservation/completion port is in domain; flush failures propagate | Actual missing-table SQLite failure and injected read/write/flush failures are translated; a failed reservation prevents mutation; failed completion stops after one mutation and before another model request |
+
+37 focused ledger/turn/architecture tests and two subtests pass. Reservation and
+completion retain existing parameterized SQL, transaction ordering, stable IDs,
+replay checks and bounded payloads. Error messages expose neither query nor path;
+the original exception remains chained for controlled diagnostics. A completion
+failure keeps the durable reservation unresolved and explicitly requires inspection
+before retrying. No extra IO, lock, database or retry was introduced. This closes
+one real dependency boundary; the remaining turn/application migration is open.

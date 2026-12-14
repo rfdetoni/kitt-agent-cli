@@ -5,10 +5,10 @@ from kitt.adapters.providers.call_contract import call_contract
 import json
 import logging
 import re
-import sqlite3
 import time
 from typing import Iterator, Optional
 
+from kitt.domain.ports import ExecutionJournalUnavailable, ToolExecutionJournal
 from kitt.domain.context_projection import compaction_reserve
 from kitt.domain.tokens import TokenCounter
 from kitt.application.evict_payloads import compact_executed_tool_calls
@@ -692,7 +692,7 @@ class TurnToolLoopMixin:
             )
             side_effecting = _side_effecting_tool_call(tool_name, tool_args)
             execution_state = None
-            ledger = getattr(self, "event_ledger", None)
+            ledger: ToolExecutionJournal | None = getattr(self, "event_ledger", None)
             if ledger is not None:
                 try:
                     execution_state = ledger.reserve_tool_execution(
@@ -704,17 +704,17 @@ class TurnToolLoopMixin:
                         arguments_digest=arguments_digest,
                         side_effecting=side_effecting,
                     )
-                except (OSError, sqlite3.OperationalError) as exc:
+                except ExecutionJournalUnavailable as exc:
                     # Do not execute an unjournaled mutation or restart the
                     # same action without an authoritative execution receipt.
-                    logger.exception(
-                        "tool execution journal unavailable turn=%s tool=%s",
-                        cmd.turn_id, tool_name,
+                    logger.warning(
+                        "tool execution journal unavailable turn=%s tool=%s (%s)",
+                        cmd.turn_id, tool_name, type(exc).__name__,
                     )
                     yield TurnBlocked(
                         reason=(
                             "Host execution journal is unavailable "
-                            f"({type(exc).__name__}: {exc}). No tool action ran. "
+                            "No tool action ran. "
                             "Check ownership, free space and SQLite locks under "
                             "the workspace .kitt state before retrying."
                         )
@@ -782,19 +782,27 @@ class TurnToolLoopMixin:
                 and not replayed_execution
                 and not tool_result.requires_approval
             ):
-                receipt = ledger.complete_tool_execution(
-                    cmd.conversation_id,
-                    cmd.turn_id,
-                    execution_id=execution_id,
-                    attempt_id=attempt_id,
-                    tool_call_id=call_id,
-                    tool_name=tool_name,
-                    arguments_digest=arguments_digest,
-                    success=bool(tool_result.success),
-                    output=str(tool_result.output or ""),
-                    error=tool_result.error,
-                    metadata=dict(tool_result.metadata or {}),
-                )
+                try:
+                    receipt = ledger.complete_tool_execution(
+                        cmd.conversation_id,
+                        cmd.turn_id,
+                        execution_id=execution_id,
+                        attempt_id=attempt_id,
+                        tool_call_id=call_id,
+                        tool_name=tool_name,
+                        arguments_digest=arguments_digest,
+                        success=bool(tool_result.success),
+                        output=str(tool_result.output or ""),
+                        error=tool_result.error,
+                        metadata=dict(tool_result.metadata or {}),
+                    )
+                except ExecutionJournalUnavailable:
+                    logger.warning("tool execution receipt unavailable turn=%s tool=%s", cmd.turn_id, tool_name)
+                    yield TurnBlocked(reason=(
+                        "Host action finished, but its execution receipt could not be persisted. "
+                        "Inspect the reserved execution before retrying; the action was not replayed."
+                    )), None, None
+                    return
                 tool_result.metadata = {
                     **dict(tool_result.metadata or {}),
                     "execution_id": execution_id,

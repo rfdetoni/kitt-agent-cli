@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import sys
+import sqlite3
+from unittest.mock import patch
 
+import pytest
+
+from kitt.domain.ports import ExecutionJournalUnavailable
 from kitt.core.autonomy_policy import AutonomyPolicy
 from kitt.evidence.ledger import EventLedger
 from kitt.history.database import HistoryDatabase
@@ -15,6 +20,47 @@ def _ledger(tmp_path):
     ws = repo.get_or_create_workspace(str(tmp_path))
     conv = repo.create_conversation(ws["id"], "ledger")
     return db, EventLedger(db), conv["id"]
+
+
+def test_execution_journal_translates_actual_sqlite_failure(tmp_path):
+    db, ledger, conversation_id = _ledger(tmp_path)
+    try:
+        with db.get_connection() as conn:
+            conn.execute("DROP TABLE session_events")
+        with pytest.raises(ExecutionJournalUnavailable) as error:
+            ledger.reserve_tool_execution(conversation_id, "turn", execution_id="exec",
+                tool_call_id="call", tool_name="write_file", arguments_digest="digest", side_effecting=True)
+        assert isinstance(error.value.__cause__, sqlite3.OperationalError)
+        assert str(error.value) == "OperationalError"
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("stage", ["tool_execution", "append_event", "flush"])
+def test_execution_reservation_stops_on_storage_or_flush_failure(tmp_path, stage):
+    db, ledger, conversation_id = _ledger(tmp_path)
+    try:
+        with patch.object(ledger, stage, side_effect=PermissionError("PRIVATE_STORAGE_PATH")):
+            with pytest.raises(ExecutionJournalUnavailable) as error:
+                ledger.reserve_tool_execution(conversation_id, "turn", execution_id="exec",
+                    tool_call_id="call", tool_name="write_file", arguments_digest="digest", side_effecting=True)
+        assert str(error.value) == "PermissionError"
+        assert "PRIVATE_STORAGE_PATH" not in str(error.value)
+    finally:
+        db.close()
+
+
+def test_execution_completion_translates_storage_failure(tmp_path):
+    db, ledger, conversation_id = _ledger(tmp_path)
+    try:
+        with patch.object(ledger, "append_event", side_effect=sqlite3.OperationalError("PRIVATE_QUERY")):
+            with pytest.raises(ExecutionJournalUnavailable) as error:
+                ledger.complete_tool_execution(conversation_id, "turn", execution_id="exec",
+                    attempt_id="attempt", tool_call_id="call", tool_name="write_file",
+                    arguments_digest="digest", success=True, output="done", error=None)
+        assert str(error.value) == "OperationalError"
+    finally:
+        db.close()
 
 
 def test_event_is_persisted_before_publisher_observes_it(tmp_path):

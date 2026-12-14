@@ -3,10 +3,12 @@ from __future__ import annotations
 from contextlib import nullcontext
 import hashlib
 import json
+import sqlite3
 import time
 import uuid
 from typing import Any
 
+from kitt.domain.ports import ExecutionJournalUnavailable
 from kitt.domain.redaction import redact_value
 
 from .models import SessionEventRecord
@@ -341,73 +343,76 @@ class SessionLedger:
         arguments_digest: str,
         side_effecting: bool,
     ) -> dict[str, Any]:
-        existing = self.tool_execution(execution_id)
-        if existing is not None:
-            if existing["state"] == "RESERVED" and not side_effecting:
-                parent_id = self._execution_event_id("reserved", execution_id)
-                attempt_number = max(1, int(existing.get("attempt_number") or 1)) + 1
-                attempt_id = self._attempt_id(execution_id, attempt_number)
-                self.append_event(
-                    conversation_id,
-                    "ToolExecutionRetry",
-                    {
-                        "execution_id": execution_id,
-                        "operation_id": execution_id,
+        try:
+            existing = self.tool_execution(execution_id)
+            if existing is not None:
+                if existing["state"] == "RESERVED" and not side_effecting:
+                    parent_id = self._execution_event_id("reserved", execution_id)
+                    attempt_number = max(1, int(existing.get("attempt_number") or 1)) + 1
+                    attempt_id = self._attempt_id(execution_id, attempt_number)
+                    self.append_event(
+                        conversation_id,
+                        "ToolExecutionRetry",
+                        {
+                            "execution_id": execution_id,
+                            "operation_id": execution_id,
+                            "attempt_id": attempt_id,
+                            "attempt_number": attempt_number,
+                            "tool_call_id": tool_call_id,
+                            "tool_name": tool_name,
+                            "arguments_digest": arguments_digest,
+                        },
+                        turn_id=turn_id,
+                        source="tool-execution",
+                        durability="SYNC",
+                        replayable=True,
+                        parent_event_id=parent_id,
+                        event_id=self._execution_event_id(
+                            f"retry-{attempt_number}", execution_id
+                        ),
+                    )
+                    self.flush()
+                    return {
+                        **existing,
+                        "outcome": "PENDING",
                         "attempt_id": attempt_id,
                         "attempt_number": attempt_number,
-                        "tool_call_id": tool_call_id,
-                        "tool_name": tool_name,
-                        "arguments_digest": arguments_digest,
-                    },
-                    turn_id=turn_id,
-                    source="tool-execution",
-                    durability="SYNC",
-                    replayable=True,
-                    parent_event_id=parent_id,
-                    event_id=self._execution_event_id(
-                        f"retry-{attempt_number}", execution_id
-                    ),
-                )
-                self.flush()
-                return {
-                    **existing,
-                    "outcome": "PENDING",
-                    "attempt_id": attempt_id,
-                    "attempt_number": attempt_number,
-                }
-            return existing
+                    }
+                return existing
 
-        attempt_number = 1
-        attempt_id = self._attempt_id(execution_id, attempt_number)
-        record = self.append_event(
-            conversation_id,
-            "ToolExecutionReserved",
-            {
-                "execution_id": execution_id,
+            attempt_number = 1
+            attempt_id = self._attempt_id(execution_id, attempt_number)
+            record = self.append_event(
+                conversation_id,
+                "ToolExecutionReserved",
+                {
+                    "execution_id": execution_id,
+                    "operation_id": execution_id,
+                    "attempt_id": attempt_id,
+                    "attempt_number": 1,
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                    "arguments_digest": arguments_digest,
+                    "side_effecting": bool(side_effecting),
+                },
+                turn_id=turn_id,
+                source="tool-execution",
+                durability="SYNC",
+                replayable=True,
+                event_id=self._execution_event_id("reserved", execution_id),
+            )
+            self.flush()
+            return {
+                "state": "RESERVED",
+                "outcome": "PENDING",
+                "event": record,
+                "fresh": True,
                 "operation_id": execution_id,
                 "attempt_id": attempt_id,
-                "attempt_number": 1,
-                "tool_call_id": tool_call_id,
-                "tool_name": tool_name,
-                "arguments_digest": arguments_digest,
-                "side_effecting": bool(side_effecting),
-            },
-            turn_id=turn_id,
-            source="tool-execution",
-            durability="SYNC",
-            replayable=True,
-            event_id=self._execution_event_id("reserved", execution_id),
-        )
-        self.flush()
-        return {
-            "state": "RESERVED",
-            "outcome": "PENDING",
-            "event": record,
-            "fresh": True,
-            "operation_id": execution_id,
-            "attempt_id": attempt_id,
-            "attempt_number": attempt_number,
-        }
+                "attempt_number": attempt_number,
+            }
+        except (OSError, sqlite3.Error) as exc:
+            raise ExecutionJournalUnavailable(type(exc).__name__) from exc
 
     def complete_tool_execution(
         self,
@@ -424,44 +429,44 @@ class SessionLedger:
         error: str | None,
         metadata: dict[str, Any] | None = None,
     ) -> SessionEventRecord:
-        current = self.tool_execution(execution_id)
-        attempt_number = max(1, int((current or {}).get("attempt_number") or 1))
-        current_attempt_id = str((current or {}).get("attempt_id") or attempt_id)
-        if current is not None and current_attempt_id != attempt_id:
-            raise ValueError(
-                f"stale attempt_id for {execution_id}: {attempt_id}"
+        try:
+            current = self.tool_execution(execution_id)
+            attempt_number = max(1, int((current or {}).get("attempt_number") or 1))
+            current_attempt_id = str((current or {}).get("attempt_id") or attempt_id)
+            if current is not None and current_attempt_id != attempt_id:
+                raise ValueError(
+                    f"stale attempt_id for {execution_id}: {attempt_id}"
+                )
+            return self.append_event(
+                conversation_id,
+                "ToolExecutionCompleted",
+                {
+                    "execution_id": execution_id,
+                    "operation_id": execution_id,
+                    "attempt_id": attempt_id,
+                    "attempt_number": attempt_number,
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                    "arguments_digest": arguments_digest,
+                    "success": bool(success),
+                    "output": str(output or "")[:262144],
+                    "error": None if error is None else str(error)[:16384],
+                    "metadata": _jsonable(dict(metadata or {})),
+                },
+                turn_id=turn_id,
+                source="tool-execution",
+                durability="DURABLE",
+                replayable=True,
+                parent_event_id=self._execution_event_id("reserved", execution_id),
+                event_id=self._execution_event_id("done", execution_id),
             )
-        return self.append_event(
-            conversation_id,
-            "ToolExecutionCompleted",
-            {
-                "execution_id": execution_id,
-                "operation_id": execution_id,
-                "attempt_id": attempt_id,
-                "attempt_number": attempt_number,
-                "tool_call_id": tool_call_id,
-                "tool_name": tool_name,
-                "arguments_digest": arguments_digest,
-                "success": bool(success),
-                "output": str(output or "")[:262144],
-                "error": None if error is None else str(error)[:16384],
-                "metadata": _jsonable(dict(metadata or {})),
-            },
-            turn_id=turn_id,
-            source="tool-execution",
-            durability="DURABLE",
-            replayable=True,
-            parent_event_id=self._execution_event_id("reserved", execution_id),
-            event_id=self._execution_event_id("done", execution_id),
-        )
+        except (OSError, sqlite3.Error) as exc:
+            raise ExecutionJournalUnavailable(type(exc).__name__) from exc
 
     def flush(self) -> None:
-        try:
-            with self.db.get_connection() as conn:
-                conn.commit()
-                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        except Exception:
-            return
+        with self.db.get_connection() as conn:
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
 
     def durability_fence(
         self,

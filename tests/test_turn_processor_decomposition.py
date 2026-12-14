@@ -17,6 +17,7 @@ from kitt.core.turn_model import TurnModelMixin
 from kitt.tools.registry import ToolRegistry
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_events import TurnBlocked, TurnCompleted, TurnFailed, ToolCompleted
+from kitt.domain.ports import ExecutionJournalUnavailable
 from kitt.domain.entities import ModelProfile
 
 
@@ -34,7 +35,7 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
                 return None
 
             def reserve_tool_execution(self, *args, **kwargs):
-                raise PermissionError("permission denied: .kitt/history.db")
+                raise ExecutionJournalUnavailable("PRIVATE_DATABASE_LOCATION")
 
         with tempfile.TemporaryDirectory() as root:
             processor = build_turn_processor(
@@ -48,10 +49,47 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
                 )))
                 self.assertTrue(any(isinstance(e, TurnBlocked) and
                                     "journal is unavailable" in e.reason for e in events))
+                self.assertNotIn("PRIVATE_DATABASE_LOCATION", str(events))
                 self.assertFalse((Path(root) / "mbs-wine").exists())
             finally:
                 processor.close()
                 processor.registry.close()
+
+    def test_missing_completion_receipt_blocks_without_repeating_mutation(self):
+        class Client:
+            profile = ModelProfile(backend="freellmapi", protocol="openai-compatible",
+                                   model="auto", context_window=32768)
+            calls = 0
+
+            def chat_stream(self, messages, **kwargs):
+                self.calls += 1
+                yield '<kitt-tool>{"name":"kitt_runtime","arguments":{"operation":"repo.write_file","arguments":{"path":"result.txt","content":"once"}}}</kitt-tool>'
+
+        class FailedReceiptLedger:
+            def latest_event(self, *args, **kwargs):
+                return None
+
+            def reserve_tool_execution(self, *args, **kwargs):
+                return {"state": "RESERVED", "fresh": True, "attempt_id": "attempt"}
+
+            def complete_tool_execution(self, *args, **kwargs):
+                raise ExecutionJournalUnavailable("PRIVATE_STORAGE_PATH")
+
+        with tempfile.TemporaryDirectory() as root:
+            client = Client()
+            processor = build_turn_processor(root_dir=root, execution_client=client,
+                config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"))
+            from kitt.core.autonomy_policy import AutonomyPolicy
+            processor.registry.policy.autonomy = AutonomyPolicy.preset("autonomous")
+            processor.event_ledger = FailedReceiptLedger()
+            try:
+                events = list(processor.run_turn(TurnCommand("conv", "Write result.txt containing once.", no_history=True)))
+                self.assertEqual((Path(root) / "result.txt").read_text(), "once")
+                self.assertEqual(client.calls, 1)
+                self.assertTrue(any(isinstance(e, TurnBlocked) and "receipt could not be persisted" in e.reason for e in events))
+                self.assertNotIn("PRIVATE_STORAGE_PATH", str(events))
+            finally:
+                processor.close()
 
     def test_model_wallet_exhaustion_yields_checkpoint_not_failed_turn(self):
         class ProxyClient:
