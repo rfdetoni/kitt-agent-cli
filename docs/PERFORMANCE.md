@@ -32,8 +32,26 @@ built a dreaming provider client without registering it for runtime shutdown
 now closes it on failure and shutdown; lifecycle tests validate both paths.
 Approval, path, sandbox, capability, and egress boundaries are unchanged.
 
-Application/domain separation remains incomplete. Extensions are still built by
-the composition root during a full runtime build.
+Extensions are now constructed at `runtime.start()`, where their existing
+transactional start/stop lifecycle is explicitly requested. A shared lifecycle
+lock prevents duplicate extension and specialist registries. Building or closing
+an unused runtime does not construct them. The Ghidra completion receipt validator
+is host verification, shared by goals and explicit RE commands; its implementation
+now lives in `kitt/validation`, so importing a goal checker loads no plugin.
+
+Five fresh processes per revision, with imports pinned to this worktree, measured
+build medians of **43.59 → 30.25 ms** and KITT module counts of **337 → 311**.
+Extension modules after build fell **23 → 0**. Runtime import medians were
+355.17 → 349.88 ms; filesystem caches were uncontrolled. Raw samples are in
+`benchmarks/runtime_lazy_extensions.json`. Forty focused tests passed, including
+concurrent initialization, Ghidra receipt validation and module smoke checks.
+
+The old `kitt.core.runtime` import is an intentional contract break. External
+namespace packages, including an installed assistant runtime, must import
+`kitt.composition.runtime`; no compatibility module was added. Agent CLI smoke
+tests exercise the modules owned by this distribution.
+
+Application/domain separation remains incomplete.
 
 ## Lean P5: executable regression gates
 

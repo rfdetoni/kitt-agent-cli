@@ -33,7 +33,10 @@ with tempfile.TemporaryDirectory() as root:
     try:
         assert runtime.dream_service is None
         assert runtime.dream_scheduler is None
+        assert runtime.extensions is None
+        assert runtime.agent_registry is None
         assert not any(name.startswith('kitt.dreaming') for name in sys.modules)
+        assert not any(name.startswith('kitt.extensions') for name in sys.modules)
     finally:
         runtime.close()
 """
@@ -81,3 +84,22 @@ def test_disabled_dreaming_and_help_do_not_initialize(runtime, monkeypatch):
     runtime.config = replace(runtime.config, dream_enabled=False)
     assert execute_dream_command(runtime, "/dream --status") == "Dreaming Mode is disabled."
     factory.assert_not_called()
+
+
+def test_extensions_are_shared_and_initialized_once(runtime, monkeypatch):
+    from kitt.extensions import manager
+    from kitt.agents import registry
+
+    extensions, agents = object(), object()
+    extension_factory = Mock(return_value=extensions)
+    agent_factory = Mock(return_value=agents)
+    monkeypatch.setattr(manager, "ExtensionManager", extension_factory)
+    monkeypatch.setattr(registry, "AgentRegistry", agent_factory)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: runtime.initialize_extensions(), range(8)))
+    extension_factory.assert_called_once()
+    agent_factory.assert_called_once_with(extensions)
+    assert runtime.agent_registry is runtime.children.agent_registry is runtime.registry.agent_registry
+    runtime.close()
+    with pytest.raises(RuntimeError, match="closed KittRuntime"):
+        runtime.initialize_extensions()

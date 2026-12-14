@@ -596,7 +596,7 @@ def analyze_workspace(*, workspace: Path | None = None, path: str,
     else:
         status = "PARTIAL"
 
-    from kitt.extensions.builtin_plugins.reverse_engineering.pseudocode_manifest import (
+    from kitt.validation.pseudocode_manifest import (
         validate_pseudocode_manifest,
     )
     pseudocode_manifest, pseudocode_issue = validate_pseudocode_manifest(

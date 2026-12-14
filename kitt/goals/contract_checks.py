@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from kitt.extensions.builtin_plugins.reverse_engineering.pseudocode_manifest import (
+from kitt.validation.pseudocode_manifest import (
     pseudocode_completion_issue,
 )
 from kitt.goals.completion import CompletionCheck

@@ -25,8 +25,7 @@ class TestSmoke(unittest.TestCase):
         import kitt.tools.agent_loop
         import kitt.tools.build_detector
         import kitt.ui.app
-        import kitt.daemon.server
-        import kitt.remote.server
+        import kitt.composition.runtime
         import kitt.cli.main
         self.assertTrue(True)
 

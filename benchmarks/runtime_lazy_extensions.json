@@ -1,0 +1,114 @@
+{
+  "before": {
+    "samples": [
+      {
+        "import_ms": 361.66558099967006,
+        "build_ms": 42.70025200003147,
+        "kitt_modules": 337,
+        "extension_modules": 23,
+        "extensions_created": true,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 349.45150599969566,
+        "build_ms": 43.5851150000417,
+        "kitt_modules": 337,
+        "extension_modules": 23,
+        "extensions_created": true,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 370.18147700018744,
+        "build_ms": 44.86029500003497,
+        "kitt_modules": 337,
+        "extension_modules": 23,
+        "extensions_created": true,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 355.1749339999333,
+        "build_ms": 43.615373999728035,
+        "kitt_modules": 337,
+        "extension_modules": 23,
+        "extensions_created": true,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 347.6791250000133,
+        "build_ms": 42.844571999921754,
+        "kitt_modules": 337,
+        "extension_modules": 23,
+        "extensions_created": true,
+        "dream_modules": 0,
+        "dream_client_created": false
+      }
+    ],
+    "median": {
+      "import_ms": 355.1749339999333,
+      "build_ms": 43.5851150000417,
+      "kitt_modules": 337,
+      "extension_modules": 23,
+      "extensions_created": true
+    }
+  },
+  "after": {
+    "samples": [
+      {
+        "import_ms": 349.87736099992617,
+        "build_ms": 30.252749999817752,
+        "kitt_modules": 311,
+        "extension_modules": 0,
+        "extensions_created": false,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 347.0931919996474,
+        "build_ms": 30.541206999714632,
+        "kitt_modules": 311,
+        "extension_modules": 0,
+        "extensions_created": false,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 351.6916449998462,
+        "build_ms": 30.238682000344852,
+        "kitt_modules": 311,
+        "extension_modules": 0,
+        "extensions_created": false,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 351.03615499974694,
+        "build_ms": 30.205888000182313,
+        "kitt_modules": 311,
+        "extension_modules": 0,
+        "extensions_created": false,
+        "dream_modules": 0,
+        "dream_client_created": false
+      },
+      {
+        "import_ms": 349.2440909999459,
+        "build_ms": 31.136176000018168,
+        "kitt_modules": 311,
+        "extension_modules": 0,
+        "extensions_created": false,
+        "dream_modules": 0,
+        "dream_client_created": false
+      }
+    ],
+    "median": {
+      "import_ms": 349.87736099992617,
+      "build_ms": 30.252749999817752,
+      "kitt_modules": 311,
+      "extension_modules": 0,
+      "extensions_created": false
+    }
+  }
+}

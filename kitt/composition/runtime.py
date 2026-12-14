@@ -184,6 +184,7 @@ class KittRuntime:
         self._close_lock = threading.RLock()
         self._lifecycle_loop: Optional[asyncio.AbstractEventLoop] = None
         self._dream_client: Optional[LLMClient] = None
+        self.agent_registry = None
 
     @classmethod
     def build(
@@ -470,17 +471,6 @@ class KittRuntime:
                 ],
             )
 
-        from kitt.extensions.manager import ExtensionManager
-
-        extensions = ExtensionManager(
-            workspace_root=canonical_root,
-            event_bus=events,
-            tool_registry=registry,
-        )
-
-        from kitt.agents.registry import AgentRegistry
-        agent_registry = AgentRegistry(extensions)
-
         runtime = cls(
             config,
             database,
@@ -509,7 +499,6 @@ class KittRuntime:
             path_policy,
             network_policy,
             goal_scheduler=goal_scheduler,
-            extensions=extensions,
             native=native,
             surface_service=surface_service,
             backend_service=backend_service,
@@ -523,9 +512,6 @@ class KittRuntime:
         from kitt.runtime.conversation_runtime import ConversationRuntimeRegistry
 
         runtime_holder["runtime"] = runtime
-        runtime.agent_registry = agent_registry
-        children.agent_registry = agent_registry
-        registry.agent_registry = agent_registry
         registry.runtime_config = config
         runtime.prime_metrics = prime_metrics
         runtime.conversation_runtimes = ConversationRuntimeRegistry(
@@ -540,6 +526,27 @@ class KittRuntime:
         from kitt.runtime.rpc import RuntimeRPC
         runtime.rpc = RuntimeRPC(runtime)
         return runtime
+
+    def initialize_extensions(self) -> None:
+        """Construct extensions at the explicit async lifecycle boundary."""
+        with self._close_lock:
+            if self._closed or self._closing:
+                raise RuntimeError("Cannot initialize extensions on a closed KittRuntime")
+            if self.extensions is not None:
+                return
+            from kitt.extensions.manager import ExtensionManager
+            from kitt.agents.registry import AgentRegistry
+
+            extensions = ExtensionManager(
+                workspace_root=str(self.registry.root_path),
+                event_bus=self.events,
+                tool_registry=self.registry,
+            )
+            agents = AgentRegistry(extensions)
+            self.extensions = extensions
+            self.agent_registry = agents
+            self.children.agent_registry = agents
+            self.registry.agent_registry = agents
 
     def initialize_dreaming(self) -> None:
         """Compose the optional maintenance subsystem only on explicit use."""
@@ -612,6 +619,7 @@ class KittRuntime:
         started_goal_scheduler = False
         started_wake_scheduler = False
         try:
+            self.initialize_extensions()
             if self.extensions is not None:
                 await self.extensions.start()
             try:
