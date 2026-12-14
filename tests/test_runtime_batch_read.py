@@ -94,6 +94,21 @@ class ReadBatchTests(unittest.TestCase):
                         caps={CAP_REPO_READ, CAP_REPO_SEARCH})
         self.assertFalse(bad.success)
 
+    def test_batch_search_applies_validated_tight_defaults_before_dispatch(self):
+        seen = []
+
+        def capture(args, *_):
+            seen.append(args)
+            return SafeRuntimeResult(True, 'repo.search', data={'hits': []})
+
+        calls = [{'id': 'find', 'operation': 'repo.search',
+                  'arguments': {'query': 'needle'}}]
+        with patch.object(self.runtime, '_op_repo_search', side_effect=capture):
+            result = self._run(calls, caps={CAP_REPO_READ, CAP_REPO_SEARCH})
+        self.assertTrue(result.success, result.error)
+        self.assertEqual(seen[0]['max_tokens'], 1200)
+        self.assertEqual(seen[0]['max_results'], 20)
+
     def test_invalid_batch_fails_before_first_execution(self):
         bad = [
             [self._read('a', 'a'), self._read('a', 'b')],

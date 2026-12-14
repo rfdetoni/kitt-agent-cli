@@ -13,6 +13,19 @@ from kitt.context_engine.context_map import ContextMapBuilder
 from kitt.domain.entities import FileSnapshot
 from kitt.integrations.lsp import LanguageServerClient
 from kitt.runtime.handles import ContextHandleResolver
+from kitt.runtime.argument_contracts import (
+    READ_DEFAULT_MAX_TOKENS,
+    READ_DEFAULT_WINDOW_LINES,
+    SEARCH_DEFAULT_CONTEXT_LINES,
+    SEARCH_DEFAULT_MAX_PER_FILE,
+    SEARCH_DEFAULT_MAX_RESULTS,
+    SEARCH_DEFAULT_MAX_TOKENS,
+    SEARCH_MAX_CONTEXT_LINES,
+    SEARCH_MAX_PER_FILE,
+    SEARCH_MAX_RESULTS,
+    MIN_OUTPUT_TOKENS,
+    MAX_OUTPUT_TOKENS,
+)
 from kitt.runtime.operations import BASE_OPERATION_REGISTRY as OPERATION_REGISTRY
 
 from kitt.runtime.programmatic_flow import ProgrammaticToolFlow
@@ -45,12 +58,12 @@ def _runtime_int(value: Any, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(parsed, maximum))
 
 
-def _runtime_token_budget(args: dict, default: int = 1200) -> int:
+def _runtime_token_budget(args: dict, default: int = SEARCH_DEFAULT_MAX_TOKENS) -> int:
     return _runtime_int(
         args.get("max_tokens", args.get("token_budget", default)),
         default,
-        64,
-        32_000,
+        MIN_OUTPUT_TOKENS,
+        MAX_OUTPUT_TOKENS,
     )
 
 
@@ -1508,8 +1521,8 @@ class SafeRuntime:
         except (TypeError, ValueError):
             start_line = 1
         if delegated.get("end_line") is None and not delegated.get("around_symbol"):
-            delegated["end_line"] = start_line + 99
-        delegated.setdefault("max_tokens", 800)
+            delegated["end_line"] = start_line + READ_DEFAULT_WINDOW_LINES - 1
+        delegated.setdefault("max_tokens", READ_DEFAULT_MAX_TOKENS)
 
         result = self._op_registry_tool(
             "repo.read", "read_file", delegated, turn_id, origin, security_context
@@ -1531,9 +1544,9 @@ class SafeRuntime:
         if not query:
             return SafeRuntimeResult(False, "repo.search", error="query or pattern required")
 
-        max_tokens = _runtime_token_budget(args, 1200)
-        max_results = _runtime_int(args.get("max_results", args.get("limit", 50)), 50, 1, 500)
-        max_per_file = _runtime_int(args.get("max_per_file", 8), 8, 1, 100)
+        max_tokens = _runtime_token_budget(args, SEARCH_DEFAULT_MAX_TOKENS)
+        max_results = _runtime_int(args.get("max_results", args.get("limit", SEARCH_DEFAULT_MAX_RESULTS)), SEARCH_DEFAULT_MAX_RESULTS, 1, SEARCH_MAX_RESULTS)
+        max_per_file = _runtime_int(args.get("max_per_file", SEARCH_DEFAULT_MAX_PER_FILE), SEARCH_DEFAULT_MAX_PER_FILE, 1, SEARCH_MAX_PER_FILE)
         regex_mode = bool(args.get("regex", False))
         case_sensitive = bool(args.get("case_sensitive", False))
 
@@ -1573,7 +1586,7 @@ class SafeRuntime:
                 case_sensitive=case_sensitive,
                 max_results=max_results,
                 max_per_file=max_per_file,
-                context_lines=_runtime_int(args.get("context_lines", 1), 1, 0, 8),
+                context_lines=_runtime_int(args.get("context_lines", SEARCH_DEFAULT_CONTEXT_LINES), SEARCH_DEFAULT_CONTEXT_LINES, 0, SEARCH_MAX_CONTEXT_LINES),
                 token_budget=max_tokens,
             )
             return SafeRuntimeResult(
@@ -1679,7 +1692,7 @@ class SafeRuntime:
         if not symbol:
             return SafeRuntimeResult(False, "repo.inspect_symbol", error="Symbol argument required")
 
-        max_tokens = _runtime_token_budget(args, 1200)
+        max_tokens = _runtime_token_budget(args, SEARCH_DEFAULT_MAX_TOKENS)
         total_budget_bytes = max_tokens * 4
         engine = getattr(self.registry, "native_engine", None) if self.registry else None
         if engine is not None:
@@ -1810,7 +1823,7 @@ class SafeRuntime:
         if not found:
             return SafeRuntimeResult(False, "repo.read_symbol", error=f"symbol not found: {value}")
         self._assert_native_path_allowed(security_context, found["symbol"]["path"])
-        max_tokens = _runtime_token_budget(args, 1200)
+        max_tokens = _runtime_token_budget(args, SEARCH_DEFAULT_MAX_TOKENS)
         bounded = _bounded_symbol_payload(found, max_tokens)
         return SafeRuntimeResult(
             True,

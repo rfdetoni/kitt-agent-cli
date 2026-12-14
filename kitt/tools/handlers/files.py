@@ -6,6 +6,7 @@ from typing import Any, Dict
 
 from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
 from kitt.tools.handlers import ToolContext
+from kitt.runtime.argument_contracts import MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS
 from kitt.validation.generated_content import (
     GeneratedContentError,
     prepare_generated_content,
@@ -27,7 +28,7 @@ def _token_budget(args: Dict[str, Any], default: int) -> int:
         value = int(args.get("max_tokens", default) or default)
     except (TypeError, ValueError):
         value = default
-    return max(64, min(value, 32_000))
+    return max(MIN_OUTPUT_TOKENS, min(value, MAX_OUTPUT_TOKENS))
 
 
 class ListFilesHandler:

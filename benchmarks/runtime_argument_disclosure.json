@@ -1,0 +1,17 @@
+{
+  "metric": "serialized runtime.capabilities response bytes; json separators comma/colon",
+  "operations": [
+    "repo.read",
+    "repo.list",
+    "repo.search",
+    "patch.apply",
+    "repo.write_file",
+    "process.run",
+    "repo.batch_read"
+  ],
+  "before_bytes": 5425,
+  "after_bytes": 10123,
+  "change_percent": 86.6,
+  "scope": "On-demand disclosure, not a repeated native request schema.",
+  "validation": "24 passed, 5 subtests; full combined suite 1112 passed, 8 skipped, 142 subtests."
+}

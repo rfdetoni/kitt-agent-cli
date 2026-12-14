@@ -6,6 +6,13 @@ from typing import Any, Dict
 from kitt.security.execution_sandbox import SandboxUnavailable
 from kitt.security.risk_budget import is_automatic_origin
 from kitt.tools.handlers import ToolContext
+from kitt.runtime.argument_contracts import (
+    MAX_OUTPUT_TOKENS,
+    MIN_OUTPUT_TOKENS,
+    PROCESS_DEFAULT_TIMEOUT_SECONDS,
+    PROCESS_MAX_TIMEOUT_SECONDS,
+    PROCESS_MIN_TIMEOUT_SECONDS,
+)
 
 
 PATCH_INTEGRITY_KEY = "__kitt_patch_integrity__"
@@ -22,7 +29,7 @@ def _scoped_relative_path(ctx: ToolContext, relative_path: str) -> str:
 
 
 def _token_budget(args: Dict[str, Any], default: int) -> int:
-    return max(64, min(int(args.get("max_tokens", default) or default), 32_000))
+    return max(MIN_OUTPUT_TOKENS, min(int(args.get("max_tokens", default) or default), MAX_OUTPUT_TOKENS))
 
 
 def _optimized_process_output(ctx: ToolContext, argv: list[str], result, token_budget: int):
@@ -222,10 +229,10 @@ class RunCommandHandler:
             return ToolResult(False, "", "process.run network must be a boolean when provided.")
 
         try:
-            timeout_seconds = int(args.get("timeout_seconds", 120) or 120)
+            timeout_seconds = int(args.get("timeout_seconds", PROCESS_DEFAULT_TIMEOUT_SECONDS) or PROCESS_DEFAULT_TIMEOUT_SECONDS)
         except (TypeError, ValueError):
             return ToolResult(False, "", "process.run timeout_seconds must be an integer.")
-        timeout_seconds = max(1, min(timeout_seconds, 3600))
+        timeout_seconds = max(PROCESS_MIN_TIMEOUT_SECONDS, min(timeout_seconds, PROCESS_MAX_TIMEOUT_SECONDS))
 
         try:
             automatic = (

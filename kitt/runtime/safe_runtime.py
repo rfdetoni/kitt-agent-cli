@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from copy import deepcopy
 
 from kitt_protocol import AGENT_CONTRACT_VERSION, AGENT_WIRE_FORMAT
 
@@ -8,6 +9,16 @@ from kitt.integrations.semantic import SemanticCodeIntelligence
 from kitt.runtime import core_runtime as _core
 from kitt.runtime.search_fallback import full_scan_search
 from kitt.runtime.read_batch import execute_read_batch, POSITIONAL_DIGEST
+from kitt.runtime.argument_contracts import (
+    LEAN_ARGUMENT_CONTRACTS,
+    LIST_DEFAULT_LIMIT,
+    LIST_MAX_DEPTH,
+    LIST_MAX_ENTRIES,
+    SEARCH_DEFAULT_MAX_PER_FILE,
+    SEARCH_DEFAULT_MAX_RESULTS,
+    SEARCH_MAX_PER_FILE,
+    SEARCH_MAX_RESULTS,
+)
 from kitt.runtime.revision_refs import execute_revision_ref
 from kitt.security.workspace_fs import WorkspaceFileSystem
 from kitt.security.workspace_mutations import delete_path, list_entries, move_path
@@ -114,7 +125,19 @@ class SafeRuntime(_core.SafeRuntime):
             if security_context is not None
             else None
         )
-        data = full_scan_search(self.root, args, path_allowed=allowed)
+        scan_args = dict(args)
+        scan_args.update({
+            "query": scan_args.get("query", scan_args.get("pattern", "")),
+            "max_results": _core._runtime_int(
+                scan_args.get("max_results", scan_args.get("limit", SEARCH_DEFAULT_MAX_RESULTS)),
+                SEARCH_DEFAULT_MAX_RESULTS, 1, SEARCH_MAX_RESULTS,
+            ),
+            "max_per_file": _core._runtime_int(
+                scan_args.get("max_per_file", SEARCH_DEFAULT_MAX_PER_FILE),
+                SEARCH_DEFAULT_MAX_PER_FILE, 1, SEARCH_MAX_PER_FILE,
+            ),
+        })
+        data = full_scan_search(self.root, scan_args, path_allowed=allowed)
         return SafeRuntimeResult(
             True,
             "repo.search",
@@ -141,13 +164,13 @@ class SafeRuntime(_core.SafeRuntime):
 
     def _op_repo_list(self, args: dict[str, Any], security_context):
         rel = str(args.get("path") or ".")
-        limit = max(1, min(int(args.get("limit", 100) or 100), 500))
+        limit = max(1, min(int(args.get("limit", LIST_DEFAULT_LIMIT) or LIST_DEFAULT_LIMIT), LIST_MAX_ENTRIES))
         recursive = bool(args.get("recursive", False))
         raw_depth = args.get("depth", args.get("max_depth"))
         if raw_depth is None:
-            depth = 32 if recursive else 1
+            depth = LIST_MAX_DEPTH if recursive else 1
         else:
-            depth = max(1, min(int(raw_depth or 1), 32))
+            depth = max(1, min(int(raw_depth or 1), LIST_MAX_DEPTH))
             if args.get("recursive") is False:
                 depth = 1
         fs = WorkspaceFileSystem(self.root)
@@ -309,11 +332,16 @@ class SafeRuntime(_core.SafeRuntime):
                     if self.registry is not None and tool and name in _SCHEMA_DELEGATES
                     else []
                 )
-                arguments = definitions[0].get("args") if definitions else None
+                if name in LEAN_ARGUMENT_CONTRACTS:
+                    arguments = deepcopy(LEAN_ARGUMENT_CONTRACTS[name])
+                    schema_source = "runtime"
+                else:
+                    arguments = definitions[0].get("args") if definitions else None
+                    schema_source = tool if arguments is not None else None
                 disclosed.append({"operation": name, "required_capability": spec.required_capability,
                     "arguments": arguments,
-                    "schema_source": tool if arguments is not None else None,
-                    "schema_status": "delegate" if arguments is not None else "unavailable",
+                    "schema_source": schema_source,
+                    "schema_status": "runtime" if name in LEAN_ARGUMENT_CONTRACTS else "delegate" if arguments is not None else "unavailable",
                     "capability_permitted": spec.required_capability is None or spec.required_capability in capabilities})
             sandbox = getattr(getattr(self.registry, "process_runner", None), "sandbox", None)
             strong_sandbox = bool(

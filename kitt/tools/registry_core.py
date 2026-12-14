@@ -15,6 +15,16 @@ from kitt.edit_format.applier import DiffApplier
 from kitt.edit_format.parser import PatchParser
 from kitt.formatting.engine import DynamicFormattingEngine
 from kitt.index.repository import RepositoryIndex
+from kitt.runtime.argument_contracts import (
+    LIST_DEFAULT_LIMIT,
+    LIST_MAX_ENTRIES,
+    PROCESS_DEFAULT_TIMEOUT_SECONDS,
+    SEARCH_DEFAULT_MAX_PER_FILE,
+    SEARCH_DEFAULT_MAX_TOKENS,
+    TOOL_LIST_DEFAULT_MAX_TOKENS,
+    TOOL_PROCESS_DEFAULT_MAX_TOKENS,
+    TOOL_READ_DEFAULT_MAX_TOKENS,
+)
 from kitt.tools.approval import ApprovalGrant, ApprovalManager
 from kitt.tools.artifact_tools import ArtifactTools
 from kitt.tools.child_tools import ChildTools
@@ -434,16 +444,16 @@ class ToolRegistry:
             },
             "list_files": {
                 "path": "relative dir, default .",
-                "limit": "int <=500, default 100",
-                "max_tokens": "output token budget, default 600",
+                "limit": f"int <= {LIST_MAX_ENTRIES}, default {LIST_DEFAULT_LIMIT}",
+                "max_tokens": f"output token budget, default {TOOL_LIST_DEFAULT_MAX_TOKENS}",
             },
             "search": {
                 "pattern": "literal text or regex",
                 "regex": "bool, default false",
                 "case_sensitive": "bool, default false",
                 "limit": "int <=500, default 80",
-                "max_per_file": "int <=100, default 8",
-                "max_tokens": "output token budget, default 1200",
+                "max_per_file": f"int <=100, default {SEARCH_DEFAULT_MAX_PER_FILE}",
+                "max_tokens": f"output token budget, default {SEARCH_DEFAULT_MAX_TOKENS}",
             },
             "read_file": {
                 "path": "relative file, optional with around_symbol",
@@ -454,7 +464,7 @@ class ToolRegistry:
                 "expected_file_hash": "full_file_hash from prior page; rejects changed files",
                 "end_line": "int, max 5000 lines",
                 "max_bytes": "int, optional output cap",
-                "max_tokens": "output token budget, default 1200",
+                "max_tokens": f"output token budget, default {TOOL_READ_DEFAULT_MAX_TOKENS}",
             },
             "repository_map": {
                 "mode": "workspace|module|symbol|impact, default workspace",
@@ -478,9 +488,9 @@ class ToolRegistry:
             "run_command": {
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                 "cwd": "optional workspace-relative directory",
-                "timeout_seconds": "optional int, default 120",
+                "timeout_seconds": f"optional int, default {PROCESS_DEFAULT_TIMEOUT_SECONDS}",
                 "network": "optional bool, default false; true requires network authority",
-                "max_tokens": "output token budget, default 1200",
+                "max_tokens": f"output token budget, default {TOOL_PROCESS_DEFAULT_MAX_TOKENS}",
             },
             "git_status": {"max_tokens": "output token budget, default 600"},
             "git_diff": {"max_tokens": "output token budget, default 1200"},

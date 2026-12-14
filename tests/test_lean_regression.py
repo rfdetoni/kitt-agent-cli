@@ -84,7 +84,7 @@ def test_disclosure_is_bounded_and_does_not_grant_capabilities(tmp_path):
         assert result.success
         assert "repo.read" in result.data["operations"]
         assert result.data["disclosed"][0]["capability_permitted"] is False
-        assert "path" in result.data["disclosed"][0]["arguments"]
+        assert "path" in result.data["disclosed"][0]["arguments"]["properties"]
         assert not runtime.execute("runtime.capabilities", {"operations": ["repo.read"] * 9}).success
         assert not runtime.execute("runtime.capabilities", {"operations": ["invalid"]}).success
     finally:

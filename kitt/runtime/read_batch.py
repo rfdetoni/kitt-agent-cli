@@ -5,21 +5,29 @@ validation precedes any child execution. Results preserve request ordering.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from kitt.runtime.models import SafeRuntimeResult
-
-_ALLOWED = frozenset({'repo.read', 'repo.list', 'repo.search'})
-_ID = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,63}\Z')
-_MAX_CALLS = 8
+from kitt.runtime.argument_contracts import (
+    BATCH_ALLOWED_OPERATIONS as _ALLOWED,
+    BATCH_ID_PATTERN,
+    BATCH_MAX_CALLS as _MAX_CALLS,
+    BATCH_READ_DEFAULT_MAX_TOKENS,
+    BATCH_READ_MAX_TOKENS,
+    BATCH_READ_MAX_WINDOW_LINES,
+    BATCH_SEARCH_DEFAULT_MAX_RESULTS,
+    BATCH_SEARCH_DEFAULT_MAX_TOKENS,
+    BATCH_SEARCH_MAX_QUERY_CHARS,
+    BATCH_SEARCH_MAX_RESULTS,
+    BATCH_SEARCH_MAX_TOKENS,
+    READ_DEFAULT_WINDOW_LINES,
+    POSITIONAL_DIGEST,
+)
+_ID = re.compile(BATCH_ID_PATTERN + r'\Z')
 _MAX_RESULT_BYTES = 64 * 1024
-# Canonical host-owned positional schema, not an order supplied by the model.
-POSITIONAL_SCHEMA = 'repo.batch_read/v1|id,operation,path'
-POSITIONAL_DIGEST = hashlib.sha256(POSITIONAL_SCHEMA.encode('utf-8')).hexdigest()
 
 
 def execute_read_batch(
@@ -62,24 +70,27 @@ def execute_read_batch(
             if not isinstance(child_args.get('path'), str) or not child_args['path']:
                 return SafeRuntimeResult(False, 'repo.batch_read', error='repo.read requires path')
             try:
-                max_tokens = int(child_args.get('max_tokens', 800))
+                max_tokens = int(child_args.get('max_tokens', BATCH_READ_DEFAULT_MAX_TOKENS))
                 start_line = int(child_args.get('start_line', 1))
-                end_line = int(child_args.get('end_line', start_line + 99))
+                end_line = int(child_args.get('end_line', start_line + READ_DEFAULT_WINDOW_LINES - 1))
             except (ValueError, TypeError):
                 return SafeRuntimeResult(False, 'repo.batch_read', error='invalid read bounds')
-            if not 1 <= max_tokens <= 1200 or start_line < 1 or end_line < start_line or end_line - start_line > 199:
+            if not 1 <= max_tokens <= BATCH_READ_MAX_TOKENS or start_line < 1 or end_line < start_line or end_line - start_line >= BATCH_READ_MAX_WINDOW_LINES:
                 return SafeRuntimeResult(False, 'repo.batch_read', error='read limits exceeded')
         if operation == 'repo.search':
             query = child_args.get('query', child_args.get('pattern'))
-            if not isinstance(query, str) or not 1 <= len(query.strip()) <= 256:
+            if not isinstance(query, str) or not query.strip() or not 1 <= len(query) <= BATCH_SEARCH_MAX_QUERY_CHARS:
                 return SafeRuntimeResult(False, 'repo.batch_read', error='repo.search requires a 1..256-character query')
             try:
-                max_tokens = int(child_args.get('max_tokens', 600))
-                max_results = int(child_args.get('max_results', child_args.get('limit', 20)))
+                max_tokens = int(child_args.get('max_tokens', child_args.get('token_budget', BATCH_SEARCH_DEFAULT_MAX_TOKENS)))
+                max_results = int(child_args.get('max_results', child_args.get('limit', BATCH_SEARCH_DEFAULT_MAX_RESULTS)))
             except (ValueError, TypeError):
                 return SafeRuntimeResult(False, 'repo.batch_read', error='invalid repo.search bounds')
-            if not (1 <= max_tokens <= 1200 and 1 <= max_results <= 20):
+            if not (1 <= max_tokens <= BATCH_SEARCH_MAX_TOKENS and 1 <= max_results <= BATCH_SEARCH_MAX_RESULTS):
                 return SafeRuntimeResult(False, 'repo.batch_read', error='repo.search limits exceeded')
+            child_args = dict(child_args)
+            child_args['max_tokens'] = max_tokens
+            child_args['max_results'] = max_results
         ids.add(identifier)
         prepared.append((identifier, operation, dict(child_args)))
 

@@ -381,3 +381,31 @@ retains original evidence on storage failure, redacts before offload, and uses t
 same bounded previews. Shared token estimates and parsing behavior are unchanged.
 The broader turn orchestration and concrete infrastructure still need separation;
 this is not a claim that the entire architecture migration is complete.
+
+### Execution-owned lean argument contracts
+
+The seven basic operations now disclose structured JSON contracts through
+`runtime.capabilities`. Their defaults and bounds are shared with execution,
+including the workspace byte cap and the tighter batch limits. The process
+schema allows exactly the arguments accepted by its handler. Native tools stay
+stable; discovery adds detail in the live transcript.
+
+This correctness fix costs bytes when requested: the same seven-operation
+capability query grew from **5,425 to 10,123 JSON bytes (+86.6%)**. Missing and
+incorrect schemas are no longer treated as a token optimization. The measurement
+is in `benchmarks/runtime_argument_disclosure.json`. It does not change the
+23,554-token standard workload, which does not request discovery.
+
+Focused validation: **24 passed, 5 subtests**. The integrated full suite with the
+context boundary change passed **1,112 tests, 8 skips, 142 subtests**. Contracts
+are descriptive: existing policy, approvals, workspace containment, sandbox and
+output ceilings still enforce execution. No argument defaults are injected after
+approval binding. Batch search applies the bounds its parser validates.
+
+| Severity | Confidence | Location | Problem / impact | Secure fix | Validation |
+|---|---|---|---|---|---|
+| Medium | High | `kitt/runtime/read_batch.py` | Validated default search bounds were not forwarded, permitting a larger child result than disclosed. | Apply parser-owned read-only search defaults before child dispatch. | Batch dispatch regression plus full suite. |
+| Low | High | `kitt/runtime/argument_contracts.py` | Duplicated file limits and query length rules could drift from execution. | Share the domain byte limit and enforce the same raw query length. | Contract/disclosure tests and existing bounded execution tests. |
+
+The remaining native-tool limitation is explicit: `kitt_runtime` still exposes a
+generic operation/arguments envelope; these detailed contracts arrive on demand.
