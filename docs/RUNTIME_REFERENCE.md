@@ -155,3 +155,25 @@ Existing explicit path arguments still take precedence. Use a dedicated director
 the root, home itself and symlink components are rejected. The directory is owned
 by the current user and hardened to 0700. This is an operator environment setting,
 not a workspace instruction or a sandbox substitute.
+
+Automatic history compaction now folds consumed increments after the existing
+compaction prefix. Earlier summary entries remain verbatim until at least two
+summaries dominate the eligible raw increment; only then may they form a higher
+tier. The first two entries and the recent tail remain protected. If the tail
+starts within a turn, that whole turn remains verbatim. A fold still needs at
+least 10% token reduction; a lossless mandatory-fact check and the transaction's
+active-head check can refuse it.
+
+Each new checkpoint stores structured JSON with exact source entry IDs, types,
+turns, payloads and hashes in a private, conversation-scoped artifact. Historical
+context exposes its `artifact:<id>` recovery locator for the existing bounded
+`artifacts.read` operation. `CompactionService.recover(conversation_id, entry_id)`
+returns one source tier without editing the active context view; recursive tiers
+retain the lower-tier IDs. Older checkpoints remain readable in their original
+text format. Sources are never deleted by a fold.
+
+This independently implemented policy takes conceptual inspiration from
+[billion-context](https://github.com/ranxianglei/billion-context). No upstream
+code, proxy, dependency or extra persistence layer is included. Its published
+cache percentages are not KITT measurements. Tier selection currently uses local
+token mass, not a model of provider cache pricing or cache lifetime.

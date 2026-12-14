@@ -1,3 +1,4 @@
+import json
 from threading import Event
 
 import pytest
@@ -99,6 +100,76 @@ def test_small_compaction_must_make_ten_percent_progress(tmp_path):
         assert compaction_reserve(8192) == 2048
         assert compaction_reserve(32768) == 8192
         assert compaction_reserve(65536) == 16384
+    finally:
+        service.close()
+        db.close()
+
+
+def test_incremental_folds_preserve_prefix_and_recover_exact_tiers(tmp_path):
+    db, ledger, conv, tree = _history(tmp_path)
+    service = CompactionService(db, tree, event_ledger=ledger)
+    try:
+        first = service.compact(conv, keep_recent=2)
+        prefix = tree.get_active_path(conv)[:3]
+        for index in range(20):
+            tree.append_entry(conv, "TOOL_RESULT", {"content": f"batch {index} " + "noise " * 300})
+        second = service.compact(conv, keep_recent=2)
+        assert first and second
+        assert tree.get_active_path(conv)[:3] == prefix
+        assert first.entry_id not in tree.get_entry(second.entry_id).payload["compacted_entry_ids"]
+        assert all(e.entry_type == "TOOL_RESULT" or e.entry_type == "MESSAGE" for e in service.recover(conv, second.entry_id))
+        assert tree.get_entry(first.entry_id).payload["tier"] == 1
+        # With no fresh growth, only summaries can justify a hierarchy fold.
+        folded = service.compact(conv, keep_recent=2)
+        assert folded
+        assert tree.get_entry(folded.entry_id).payload["tier"] == 2
+        assert [e.id for e in service.recover(conv, folded.entry_id)] == [first.entry_id, second.entry_id]
+        assert service.recover(conv, first.entry_id)[0].payload["content"].startswith("Read src/file2.py")
+        assert service.compact(conv, keep_recent=2) is None
+        other = "another-conversation"
+        with pytest.raises(ValueError, match="does not belong"):
+            service.recover(other, first.entry_id)
+    finally:
+        service.close()
+        db.close()
+
+
+def test_compaction_does_not_split_live_turn(tmp_path):
+    db, ledger, conv, tree = _history(tmp_path)
+    service = CompactionService(db, tree)
+    try:
+        for index in range(8):
+            tree.append_entry(conv, "TOOL_RESULT", {"content": f"live {index}"}, turn_id="active-turn")
+        live = tree.get_active_path(conv)[-8:]
+        assert service.compact(conv, keep_recent=2)
+        assert [e.payload for e in tree.get_active_path(conv)[-8:]] == [e.payload for e in live]
+    finally:
+        service.close()
+        db.close()
+
+
+def test_checkpoint_is_structured_exact_and_source_handle_reaches_context(tmp_path):
+    from kitt.artifacts.store import ArtifactStore
+    from kitt.history.context_builder import HistoryContextBuilder
+
+    db, ledger, conv, tree = _history(tmp_path)
+    with db.get_connection() as conn:
+        workspace = conn.execute("SELECT workspace_id FROM conversations WHERE id=?", (conv,)).fetchone()[0]
+    artifacts = ArtifactStore(str(tmp_path), db)
+    service = CompactionService(db, tree, artifact_store=artifacts, workspace_id=workspace)
+    before = tree.get_active_path(conv)
+    try:
+        result = service.compact(conv, keep_recent=2)
+        assert result
+        source = artifacts.get(result.recovery_refs[0]["artifact_id"])
+        assert source.workspace_id == workspace and source.conversation_id == conv
+        assert source.sensitivity == "PRIVATE"
+        saved = json.loads(artifacts.read_text(source.id))
+        assert [row["id"] for row in saved] == [entry.id for entry in before[2:-2]]
+        assert saved[0]["payload"] == before[2].payload
+        assert saved[0]["content_hash"] == before[2].content_hash
+        assert source.id in HistoryContextBuilder(tree).build(conv, max_tokens=10000)
+        assert [e.id for e in service.recover(conv, result.entry_id)] == [e.id for e in before[2:-2]]
     finally:
         service.close()
         db.close()

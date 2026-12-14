@@ -13,6 +13,11 @@ class HistoryContextBuilder:
             payload=entry.payload
             content=payload.get("content") or payload.get("summary") or payload.get("text")
             if not content: continue
+            if entry.entry_type == "COMPACTION":
+                refs = payload.get("recovery_refs") or ()
+                handles = [f"artifact:{ref['artifact_id']}" for ref in refs if isinstance(ref, dict) and ref.get("artifact_id")]
+                if handles:
+                    content = f"{content}\nOriginal source: {', '.join(handles[:4])}"
             role=payload.get("role",entry.entry_type.lower())
             candidate=f"{role}: {redact(str(content))}"
             if TokenCounter.count_tokens("\n".join(reversed(lines+[candidate]))) > max_tokens:

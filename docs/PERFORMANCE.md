@@ -610,3 +610,32 @@ probes, so these numbers are not a cold-start or comparative throughput claim.
 An intermediate live call exposed a callback request-id scope error introduced
 in this slice. The corrected scope is covered by a real turn regression and the
 successful live read above. Failed attempts are not counted as successful proof.
+
+### Incremental reversible automatic compaction
+
+A second consumed increment preserves the previous summary's entry ID, bytes and
+place in the active prefix. Two old summaries can later form tier 2 when their
+combined token mass dominates the eligible fresh portion. New checkpoint artifacts
+retain structured source entries, not just concatenated text, and context includes
+existing artifact recovery handles. Higher tiers carry forward the prior explicit
+constraints, pending work, errors and validation state. A complete live turn stays
+verbatim if the recent-tail boundary would cut it.
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+|---|---|---|---|---|---|---|
+| Medium | High | `compaction/service.py` | Every fold rewrote all older summaries, and source artifacts lost role/payload structure | Unnecessary prefix churn; weaker exact recovery | Fold only fresh consumed increments, use mass-based higher tiers, persist structured source JSON | Incremental ID/payload stability, tier-by-tier recovery, cross-conversation rejection and live-turn protection tests |
+| Medium | High | `history/context_builder.py` | Compaction recovery refs were persisted but absent from model context | Model could not name the existing artifact to retrieve it | Include scoped artifact locators in the historical summary | Checkpoint ownership/hash/payload test and context locator assertion |
+
+Existing stale-head and ledger-failure tests still cover atomic rollback. Sources
+remain immutable; recovery does not mutate the active head. No new worker/store was
+added, and the existing bounded queue, duplicate suppression and shutdown remain.
+Artifact creation still precedes the CAS transaction, as before; an abandoned
+checkpoint can remain after a stale fold. This is a storage-retention limitation,
+not permission to delete the original history. The policy does not claim perfect
+semantic summaries or a measured provider-cache cost optimum.
+
+Validation after this slice: 1,153 passed, 142 subtests passed, eight unchanged
+environment-dependent skips (Docker/autopilot/container, QEMU cloud-localds,
+explicit Ollama preparation). Compileall, production-source cleanroom and critical
+Ruff passed. Both deterministic benchmark gates passed separately from the real
+read evidence; neither mock benchmark proves model quality or live KV savings.

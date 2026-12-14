@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 import threading
 import logging
 import hashlib
@@ -96,7 +96,7 @@ class CompactionService:
                     sha256=hashlib.sha256(encoded).hexdigest(),
                     original_bytes=len(encoded),
                     token_estimate=TokenCounter.count_tokens(raw),
-                    media_type="text/plain; charset=utf-8",
+                    media_type="application/json; charset=utf-8",
                     recovery=RecoveryMode.EXACT,
                 )
             )
@@ -113,6 +113,39 @@ class CompactionService:
             recovery_refs=tuple(refs),
         )
 
+    @staticmethod
+    def _compaction_range(path, keep_recent):
+        """Preserve existing folds until their own mass justifies another tier."""
+        end = len(path) - keep_recent
+        if end <= 2:
+            return 2, 2
+        # A live turn and its tool/result pairs must stay verbatim together.
+        tail_turn = path[end].turn_id
+        while tail_turn and end > 2 and path[end - 1].turn_id == tail_turn:
+            end -= 1
+        start = 2
+        while start < end and path[start].entry_type == "COMPACTION":
+            start += 1
+        summaries = path[2:start]
+        fresh = path[start:end]
+        size = lambda entries: sum(TokenCounter.count_tokens(str(e.payload.get("summary") or e.payload.get("content") or "")) for e in entries)
+        if len(summaries) >= 2 and size(summaries) >= size(fresh):
+            return 2, start
+        return start, end
+
+    def recover(self, conversation_id: str, entry_id: str):
+        """Read one exact source tier without modifying the active context view."""
+        entry = self.tree.get_entry(entry_id)
+        if entry is None or entry.conversation_id != conversation_id or entry.entry_type != "COMPACTION":
+            raise ValueError("Compaction does not belong to conversation")
+        ids = entry.payload.get("compacted_entry_ids", ())
+        if not isinstance(ids, list) or len(ids) > 10_000:
+            raise ValueError("Invalid compaction source references")
+        sources = [self.tree.get_entry(source_id) for source_id in ids]
+        if any(source is None or source.conversation_id != conversation_id for source in sources):
+            raise ValueError("Compaction source does not belong to conversation")
+        return sources
+
     def compact(
         self,
         conversation_id: str,
@@ -123,8 +156,11 @@ class CompactionService:
         keep_recent = max(1, int(keep_recent))
         if len(path) <= keep_recent + 2:
             return None
-        old = path[2:-keep_recent]
-        kept = path[-keep_recent:]
+        start, end = self._compaction_range(path, keep_recent)
+        if start >= end:
+            return None
+        old = path[start:end]
+        kept = path[end:]
         raw = "\n".join(
             str(e.payload.get("content") or e.payload.get("summary") or e.payload)
             for e in old
@@ -139,18 +175,27 @@ class CompactionService:
             if isinstance(state, dict):
                 artifacts.extend(str(value) for value in state.get("affected_artifacts", ()) if isinstance(value, str))
         working_state = replace(working_state, affected_artifacts=tuple(dict.fromkeys(artifacts)))
+        # A higher tier may deduplicate facts, never silently drop open work.
+        for field in ("constraints_and_decisions", "pending_work", "errors_and_corrections", "validation_state"):
+            previous = [value for entry in old if entry.entry_type == "COMPACTION"
+                        for value in (entry.payload.get("working_state") or {}).get(field, ())
+                        if isinstance(value, str)]
+            working_state = replace(working_state, **{field: tuple(dict.fromkeys((*getattr(working_state, field), *previous)))})
         summary = working_state.render() or narrative
         if TokenCounter.count_tokens(summary) > before * 0.9 and self.summarizer:
             narrative = self.summarizer(raw)
             revised = self._working_state(raw, narrative, mandatory_facts or [])
-            working_state = replace(revised, affected_artifacts=working_state.affected_artifacts)
+            working_state = replace(working_state, current_state=revised.current_state)
             summary = working_state.render() or narrative
         after = TokenCounter.count_tokens(summary)
         if before <= 0 or after > before * 0.9:
             return None
+        valid, details = self.validator.validate(summary, mandatory_facts or [])
+        if not valid:
+            raise ValueError(f"Unsafe compaction: {details}")
         checkpoint = self._checkpoint(
             conversation_id=conversation_id,
-            raw=raw,
+            raw=json.dumps([asdict(entry) for entry in old], ensure_ascii=False),
             working_state=working_state,
         )
         recovery_refs = tuple(
@@ -176,9 +221,6 @@ class CompactionService:
             "validation_state": list(checkpoint.validation_state),
             "recovery_refs": list(recovery_refs),
         }
-        valid, details = self.validator.validate(summary, mandatory_facts or [])
-        if not valid:
-            raise ValueError(f"Unsafe compaction: {details}")
         cid = f"cmp_{uuid.uuid4().hex}"
         event = None
         with self.db.get_connection() as conn:
@@ -188,6 +230,7 @@ class CompactionService:
                 return None  # A concurrent turn advanced the cursor: discard stale work.
             entry = self.tree.append_entry(conversation_id, "COMPACTION", {
                 "summary": summary, "working_state": working_state.to_dict(),
+                "tier": 1 + max((int(e.payload.get("tier", 0)) for e in old if e.entry_type == "COMPACTION"), default=0),
                 "checkpoint": checkpoint_payload, "compacted_entry_ids": [e.id for e in old],
                 "recovery_refs": list(recovery_refs),
             }, parent_entry_id=old[0].parent_entry_id, use_active_parent=False, connection=conn)
@@ -245,8 +288,8 @@ class CompactionService:
         seen: set[str] = set()
         result: list[str] = []
         for raw in lines:
-            value = " ".join(str(raw).split()).strip()
-            key = value.casefold()
+            value = str(raw).strip()
+            key = value
             if not value or key in seen:
                 continue
             seen.add(key)
