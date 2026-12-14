@@ -28,6 +28,12 @@ The root `rfdetoni/kitt` repository is the composition boundary: main-first inst
 
 ## Agent layers
 
+`kitt.composition.runtime.KittRuntime` is the manual composition root. CLI and
+worker entry points import it directly; `kitt.core.runtime` has been removed.
+This makes wiring ownership explicit without a compatibility facade. The turn
+processor still depends on concrete infrastructure; moving the composition root
+does not establish the complete application/domain boundary by itself.
+
 KITT already has domain concepts under `kitt/domain` such as `WorkspaceIdentity`, `SemanticTask`, constraints, context plans and edit results. New domain behavior should keep those concepts free from prompt-toolkit, provider SDK, SQLite and filesystem details.
 
 A practical dependency direction is:

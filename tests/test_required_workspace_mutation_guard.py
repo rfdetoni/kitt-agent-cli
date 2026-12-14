@@ -10,7 +10,7 @@ from kitt.core.completion_guard import (
     run_completion_guard,
 )
 from kitt.core.execution_request import ExecutionRequest
-from kitt.core.runtime import KittRuntime
+from kitt.composition.runtime import KittRuntime
 from kitt.core.turn_events import ToolCompleted, ToolStarted, TurnFailed
 
 

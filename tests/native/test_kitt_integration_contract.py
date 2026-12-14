@@ -13,9 +13,9 @@ def _has_module(name: str) -> bool:
         return False
 
 
-@pytest.mark.skipif(not _has_module("kitt.core.runtime"), reason="run after overlay is applied to full KITT checkout")
+@pytest.mark.skipif(not _has_module("kitt.composition.runtime"), reason="run after overlay is applied to full KITT checkout")
 def test_runtime_has_state_root_contract():
-    from kitt.core.runtime import KittRuntime
+    from kitt.composition.runtime import KittRuntime
     signature = inspect.signature(KittRuntime.build)
     assert "state_root_dir" in signature.parameters
 

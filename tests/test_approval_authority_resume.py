@@ -8,7 +8,7 @@ import pytest
 
 from kitt.core.autonomy_policy import AutonomyPolicy
 from kitt.core.pending_action import PendingAction
-from kitt.core.runtime import KittRuntime
+from kitt.composition.runtime import KittRuntime
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.turn_events import TurnCompleted, TurnFailed
 from kitt.security.authority_snapshot import capture_authority_snapshot, validate_authority_snapshot

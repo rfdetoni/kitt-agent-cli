@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from kitt.core.runtime import KittRuntime
+from kitt.composition.runtime import KittRuntime
 from kitt.context_filter.prompt_budget import TokenCounter
 from kitt.tools.surface_selector import ToolSurfaceSelector
 

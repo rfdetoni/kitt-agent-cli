@@ -126,7 +126,7 @@ def test_internal_runtime_import_graph_has_no_cycles():
 
 
 def test_composition_shares_one_context_engine_and_repository_index(tmp_path):
-    from kitt.core.runtime import KittRuntime
+    from kitt.composition.runtime import KittRuntime
     from kitt.core.runtime_config import RuntimeConfig
 
     runtime = KittRuntime.build(

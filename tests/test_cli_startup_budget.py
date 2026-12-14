@@ -17,7 +17,7 @@ except SystemExit as exc:
     assert exc.code in (None, 0)
 modules = [m for m in sys.modules if m == 'kitt' or m.startswith('kitt.')]
 assert len(modules) < 60, modules
-assert 'kitt.core.runtime' not in modules
+assert 'kitt.composition.runtime' not in modules
 assert not any(m.startswith('kitt.ui') for m in modules)
 """
     subprocess.run([sys.executable, "-c", probe], capture_output=True,

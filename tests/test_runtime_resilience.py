@@ -11,7 +11,7 @@ from kitt.children.manager import ChildAgentManager
 from kitt.children.repository import ChildRepository
 from kitt.cli.main import build_parser
 from kitt.cli.operations import build_session_report, collect_incidents
-from kitt.core.runtime import _build_compaction_summarizer
+from kitt.composition.runtime import _build_compaction_summarizer
 from kitt.domain.entities import ModelProfile
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository
@@ -78,7 +78,7 @@ class RuntimeResilienceTests(unittest.TestCase):
             }
         )
         _SummaryClient.calls = []
-        with patch("kitt.core.runtime.LLMClient", _SummaryClient):
+        with patch("kitt.composition.runtime.LLMClient", _SummaryClient):
             summary = _build_compaction_summarizer(router)(
                 "user: changed src/app.py"
             )
@@ -101,7 +101,7 @@ class RuntimeResilienceTests(unittest.TestCase):
             }
         )
         with patch(
-            "kitt.core.runtime.LLMClient",
+            "kitt.composition.runtime.LLMClient",
             side_effect=AssertionError("must not run"),
         ):
             summary = _build_compaction_summarizer(router)(

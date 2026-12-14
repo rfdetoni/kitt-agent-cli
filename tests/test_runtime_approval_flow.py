@@ -10,7 +10,7 @@ import pytest
 
 from kitt.core.autonomy_policy import AutonomyPolicy
 from kitt.core.execution_request import ExecutionRequest
-from kitt.core.runtime import KittRuntime
+from kitt.composition.runtime import KittRuntime
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_events import ApprovalRequired, TurnCompleted, TurnFailed

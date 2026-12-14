@@ -6,7 +6,7 @@ import sys
 from dataclasses import replace
 from typing import Any
 
-from kitt.core.runtime import KittRuntime
+from kitt.composition.runtime import KittRuntime
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_events import (
     ApprovalRequired,

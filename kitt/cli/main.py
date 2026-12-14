@@ -947,7 +947,7 @@ async def _run_contract_mode(runtime, args) -> int:
 
 async def async_main(args) -> int:
     from dataclasses import replace
-    from kitt.core.runtime import KittRuntime
+    from kitt.composition.runtime import KittRuntime
     from kitt.core.runtime_config import RuntimeConfig
     from kitt.ui.capabilities import create_backend
     from kitt.ui.fallback import HeadlessUI
@@ -1025,7 +1025,7 @@ async def _run_acp_mode(args) -> int:
     """ACP is a local stdio protocol, never the terminal UI or the daemon frontend."""
     from kitt.acp.server import ACPServer
     from dataclasses import replace
-    from kitt.core.runtime import KittRuntime
+    from kitt.composition.runtime import KittRuntime
     from kitt.core.runtime_config import RuntimeConfig
 
     config = replace(
@@ -1049,7 +1049,7 @@ async def _run_acp_mode(args) -> int:
 async def _run_rpc_mode(args) -> int:
     import asyncio
     from dataclasses import replace
-    from kitt.core.runtime import KittRuntime
+    from kitt.composition.runtime import KittRuntime
     from kitt.core.runtime_config import RuntimeConfig
 
     config = RuntimeConfig.from_env()
