@@ -40,6 +40,11 @@ from kitt.prompts import (
     CONTEXT_SUMMARY_SYSTEM as CONTEXT_SUMMARY_PROMPT,
     CONTEXT_SUMMARY_USER_TEMPLATE,
     EXECUTION_CONTRACT,
+    WEAK_MODEL_GUIDANCE,
+)
+from kitt.domain.local_model import (
+    auxiliaries_allowed, effective_context_window, effective_max_output_tokens,
+    is_small_local, native_tools_supported, tier_for_window,
 )
 
 
@@ -326,7 +331,9 @@ class TurnContextMixin:
         )
         filter_res = semantic_filter.filter_and_plan(
             cmd.prompt,
-            deterministic_only=deterministic_contract_step,
+            deterministic_only=deterministic_contract_step or not auxiliaries_allowed(
+                execution_profile, self.config
+            ),
             session_key=self._provider_session_key(
                 ctx_profile,
                 cmd.conversation_id,
@@ -483,9 +490,11 @@ class TurnContextMixin:
                 pass
         retrieval_ratio = max(0.05, min(float(retrieval_ratio), 0.75))
         max_retrieval_cap = getattr(self.config, "max_context_retrieval_tokens", 8192)
+        _tier = tier_for_window(effective_context_window(exe_profile))
         retrieval_budget = min(
             max_retrieval_cap,
-            max(1024, int(exe_profile.context_window * retrieval_ratio))
+            _tier.repo_map_tokens,
+            max(512, int(effective_context_window(exe_profile) * retrieval_ratio)),
         )
         context_blocks = (
             self.context_engine.get_relevant_context(
@@ -511,7 +520,7 @@ class TurnContextMixin:
             ) if part)
             # A deterministic bypass leaves sf_client unset; keep the summarizer
             # LLM-free so it cannot reopen the reverse-proxy chat we deliberately skipped.
-            if sf_client is not None:
+            if sf_client is not None and auxiliaries_allowed(exe_profile, self.config):
                 context_map_str = self._summarize_project_context(
                     sf_client,
                     cmd.prompt,
@@ -546,6 +555,11 @@ class TurnContextMixin:
         else:
             agents_items = self.context_resolver.resolve_agents_instructions() if plan.enabled_tools else []
         agents_str = "\n\n".join(item.content for item in agents_items)
+        _guideline_cap = tier_for_window(
+            effective_context_window(exe_profile)
+        ).guidelines_chars
+        if len(agents_str) > _guideline_cap:
+            agents_str = agents_str[:_guideline_cap] + "\n[guidelines truncated for context window]"
         if agents_str and not plan.enabled_tools:
             context_map_str = f"Project Guidelines:\n{agents_str}\n\n{context_map_str}".strip()
 
@@ -558,8 +572,11 @@ class TurnContextMixin:
             cmd.prompt,
             max_skills=self.config.max_skills_per_prompt,
         )
+        _skill_desc_cap = tier_for_window(
+            effective_context_window(exe_profile)
+        ).skill_description_chars
         skills_str = "\n\n".join(
-            f"{s.name}: {s.description[:200]} (read with skill.call name={s.name}, mode=read)"
+            f"{s.name}: {s.description[:_skill_desc_cap]} (read with skill.call name={s.name}, mode=read)"
             for s in selected_skills
         ) if selected_skills else ""
 
@@ -604,6 +621,7 @@ class TurnContextMixin:
                 exclude_prompt=cmd.prompt,
             )
         )
+        _tier = tier_for_window(effective_context_window(exe_profile))
         allocated = budget.allocate_context(
             system_prompt=base_sys,
             task_prompt=principal_task_prompt,
@@ -612,6 +630,10 @@ class TurnContextMixin:
             files_context=explicit_str,
             history_context=history_context,
             recent_results="",
+            component_caps={
+                "repo_map": _tier.repo_map_tokens,
+                "history_context": _tier.history_tokens,
+            },
         )
 
         loop_action_budget = max(
@@ -641,7 +663,7 @@ class TurnContextMixin:
                 try:
                     memory_context = self.memory.get_memory_context(
                         memory_query,
-                        max_tokens=300,
+                        max_tokens=_tier.memory_tokens,
                         turn_id=cmd.turn_id,
                     )
                 except TypeError:
@@ -649,7 +671,7 @@ class TurnContextMixin:
                     # that implement the historical two-argument contract.
                     memory_context = self.memory.get_memory_context(
                         memory_query,
-                        max_tokens=300,
+                        max_tokens=_tier.memory_tokens,
                     )
                 if not str(memory_context or "").strip():
                     memory_status = "empty"
@@ -669,7 +691,7 @@ class TurnContextMixin:
             self.harness_service.prompt(
                 workspace_id,
                 cmd.conversation_id,
-                max_chars=self.config.max_harness_chars,
+                max_chars=min(self.config.max_harness_chars, _tier.harness_chars),
             )
             if plan.enabled_tools and not cmd.no_history and self.harness_service and self.history_service
             else ""
@@ -686,6 +708,7 @@ class TurnContextMixin:
                 planned_tools=plan.enabled_tools,
                 agent_envelope=llm_first_proxy,
                 capability_snapshot="",
+                native_tools=native_tools_supported(exe_profile),
             )
             if plan.enabled_tools
             else ""
@@ -980,11 +1003,18 @@ class TurnContextMixin:
         sys_prompt = base_sys if llm_first_proxy else lower_context_envelope(
             context_envelope, cache_regions=frozenset({CacheRegion.FROZEN_PREFIX}),
         )
+        _small_local = is_small_local(exe_profile) and not llm_first_proxy
         live_context = "" if llm_first_proxy else lower_context_envelope(
             context_envelope, cache_regions=frozenset({
                 CacheRegion.SESSION_PREFIX, CacheRegion.LIVE_ZONE, CacheRegion.UNCACHED,
-            }), label_host=True,
+            }), label_host=True, compact=_small_local,
         )
+        if _small_local and live_context:
+            live_context = (
+                live_context
+                + "\n\n" + WEAK_MODEL_GUIDANCE
+                + "\nObjective (repeat): " + principal_task_prompt.strip()[:500]
+            )
         request_messages = []
         if live_context:
             request_messages.append({"role": "user", "content": live_context})
@@ -1003,7 +1033,7 @@ class TurnContextMixin:
             messages=request_messages,
             enabled_tools=tools_for_contract,
             tool_definitions=tool_definitions,
-            max_output_tokens=0 if llm_first_proxy else exe_profile.max_output_tokens,
+            max_output_tokens=0 if llm_first_proxy else effective_max_output_tokens(exe_profile, getattr(task, 'intent', '')),
             estimated_input_tokens=allocated["total_input_tokens"],
             agent_role=str(
                 getattr(

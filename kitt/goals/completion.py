@@ -51,6 +51,28 @@ class CompletionVerification:
         }
 
 
+GOAL_RESULT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "status": {"type": "string", "enum": ["SUCCEEDED", "INCOMPLETE", "FAILED"]},
+        "criteria": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "criterion": {"type": "string"},
+                    "satisfied": {"type": "boolean"},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["criterion", "satisfied", "evidence"],
+            },
+        },
+        "summary": {"type": "string"},
+    },
+    "required": ["status", "criteria", "summary"],
+}
+
+
 class AutonomousCompletionEngine:
     """Verify goal completion and produce bounded corrective feedback.
 

@@ -28,7 +28,7 @@ _ROLE_HINTS = {
     "VERIFY": ("validation", "verify", "context", "execute"),
 }
 _ALLOWED_FIELDS = frozenset({
-    "mode", "primary", "fallbacks", "temperature", "max_output_tokens",
+    "mode", "primary", "fallbacks", "temperature", "max_output_tokens", "top_p", "repeat_penalty", "seed", "think", "discovered_context_window",
     "require_tools", "remote_egress", "reasoning",
 })
 

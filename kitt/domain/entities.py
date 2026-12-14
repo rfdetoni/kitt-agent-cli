@@ -233,6 +233,12 @@ class ModelProfile:
     keep_alive: Optional[str] = None
     request_timeout_seconds: int = 300
     enforce_local_limits: bool = True
+    # Local-model controls; None means "use the family/tier default".
+    top_p: Optional[float] = None
+    repeat_penalty: Optional[float] = None
+    seed: Optional[int] = None
+    think: Optional[bool] = None
+    discovered_context_window: Optional[int] = None
 
 
 @dataclass

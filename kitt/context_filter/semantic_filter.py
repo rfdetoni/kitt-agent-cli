@@ -46,6 +46,24 @@ RULES:
 6. Output JSON ONLY. No markdown, no conversation.
 """
 
+SEMANTIC_TASK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "intent": {"type": "string", "enum": ["IMPLEMENT", "ASK", "PLAN", "DEBUG", "TEST", "REVIEW", "DOCUMENT", "REFACTOR", "UNKNOWN"]},
+        "goal": {"type": "string"},
+        "secondary_intents": {"type": "array", "items": {"type": "string"}},
+        "actions": {"type": "array", "items": {"type": "string"}},
+        "symbols": {"type": "array", "items": {"type": "string"}},
+        "paths": {"type": "array", "items": {"type": "string"}},
+        "technologies": {"type": "array", "items": {"type": "string"}},
+        "constraints": {"type": "array", "items": {"type": "object"}},
+        "validation_hints": {"type": "array", "items": {"type": "string"}},
+        "risk": {"type": "string", "enum": ["LOW", "MEDIUM", "HIGH"]},
+        "confidence": {"type": "number"},
+    },
+    "required": ["intent", "goal", "actions", "risk", "confidence"],
+}
+
 FilterSource = Literal['LLM', 'LLM_FIRST', 'DETERMINISTIC_BYPASS', 'FALLBACK', 'LOCAL', 'ABSTAIN']
 
 LLM_FIRST_CAPABILITY_TOOLS = (
@@ -196,6 +214,7 @@ class SemanticFilter:
             kwargs: dict[str, Any] = {
                 "system_prompt": SYSTEM_CONTEXT_FILTER_PROMPT,
                 "response_format": "json",
+                "response_schema": SEMANTIC_TASK_SCHEMA,
                 "session_key": session_key,
             }
             if attempt_callback is not None:

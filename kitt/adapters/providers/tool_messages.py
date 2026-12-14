@@ -192,9 +192,62 @@ def normalize_native_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[
                 continue
             pending_call_id = None
             pending_name = None
+        if role == "assistant" and isinstance(content, str):
+            from kitt.domain.local_model import strip_thinking
+            content = strip_thinking(content)
         clean: Dict[str, Any] = {"role": role, "content": content}
         for key in ("name", "tool_call_id", "tool_calls"):
             if key in message:
                 clean[key] = message[key]
         normalized.append(clean)
+    return normalized
+
+
+def normalize_ollama_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Restore Ollama native tool_calls / role=tool from KITT's text loop.
+
+    Ollama differs from OpenAI: function.arguments is an object (not a JSON
+    string) and tool results carry ``tool_name`` instead of ``tool_call_id``.
+    Assistant history is stripped of <think> blocks so reasoning never
+    re-enters the next turn's context.
+    """
+    from kitt.domain.local_model import strip_thinking
+
+    normalized: List[Dict[str, Any]] = []
+    pending_name: Optional[str] = None
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get("role") or "user")
+        content = message.get("content")
+        if role == "assistant":
+            bridged = _decode_bridge_call(content)
+            if bridged:
+                _call_id, name, arguments, reasoning_summary = bridged
+                normalized.append({
+                    "role": "assistant",
+                    "content": reasoning_summary or "",
+                    "tool_calls": [{
+                        "function": {"name": name, "arguments": arguments},
+                    }],
+                })
+                pending_name = name
+                continue
+            normalized.append({
+                "role": "assistant",
+                "content": strip_thinking(content) if isinstance(content, str) else content,
+            })
+            continue
+        if role == "user" and pending_name:
+            result_text = "" if content is None else str(content)
+            if _is_tool_feedback_message(result_text):
+                normalized.append({
+                    "role": "tool",
+                    "tool_name": pending_name,
+                    "content": result_text,
+                })
+                pending_name = None
+                continue
+            pending_name = None
+        normalized.append({"role": role, "content": content})
     return normalized

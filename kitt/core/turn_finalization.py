@@ -201,7 +201,8 @@ class TurnFinalizationMixin:
             output_tokens=output_tokens, saved_tokens=saved,
             estimated_usd=cost.estimated_usd,
         )
-        if (_reverse_proxy_identity(exe_profile) is None and self.compaction_service
+        from kitt.domain.local_model import auxiliaries_allowed as _aux_allowed
+        if (_reverse_proxy_identity(exe_profile) is None and _aux_allowed(exe_profile, self.config) and self.compaction_service
                 and self.history_service and hasattr(self.history_service, "tree")):
             try:
                 path = [

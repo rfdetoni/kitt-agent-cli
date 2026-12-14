@@ -1,18 +1,31 @@
-"""Ollama protocol runtime adapter."""
+"""Ollama protocol runtime adapter.
+
+Native tool calling, structured output (JSON Schema via ``format``),
+family sampling, thinking control and real model discovery via
+``/api/show``. Text-envelope fallback stays available for models without
+tool support: the loop only sees the internal ``<kitt-tool>`` bridge.
+"""
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import socket
 import time
 import urllib.error
 import urllib.request
-from typing import Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
+
+from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES
 
 from kitt.domain.providers import (
     ModelDescriptor,
     ModelDiscoveryResult,
     ProviderDiscoveryStatus,
     ProviderHealth,
+    ProviderOutputLimitError,
+    ProviderProtocolError,
+    ProviderRecoverableError,
     ProviderTimeoutError,
     ProviderConnectionError,
 )
@@ -30,27 +43,144 @@ LFM_CHAT_TEMPLATE = """{{ if .System }}<|startoftext|><|im_start|>system
 """
 
 
+def _base(base_url: Optional[str]) -> str:
+    base = (base_url or DEFAULT_OLLAMA_URL).strip().rstrip("/")
+    if base and not base.startswith(("http://", "https://")):
+        base = f"http://{base}"
+    return base
+
+
+def parse_ollama_show(name: str, show: Any, tag: Optional[Dict[str, Any]] = None) -> ModelDescriptor:
+    """Build a descriptor from /api/show (+ /api/tags entry when present).
+
+    Pure and defensive: any missing/garbled field falls back to defaults
+    instead of failing discovery.
+    """
+    show = show if isinstance(show, dict) else {}
+    tag = tag if isinstance(tag, dict) else {}
+    details = show.get("details") if isinstance(show.get("details"), dict) else {}
+    if not details and isinstance(tag.get("details"), dict):
+        details = tag["details"]
+    model_info = show.get("model_info") if isinstance(show.get("model_info"), dict) else {}
+    capabilities = show.get("capabilities")
+    caps = tuple(
+        str(c).strip().lower() for c in capabilities if isinstance(c, str) and c.strip()
+    ) if isinstance(capabilities, list) else ()
+
+    context_window: Optional[int] = None
+    for key, value in model_info.items():
+        if str(key).endswith(".context_length") and isinstance(value, int) and value > 0:
+            context_window = value
+            break
+    if context_window is None:
+        parameters = str(show.get("parameters") or "")
+        match = re.search(r"(?m)^num_ctx\s+(\d+)\s*$", parameters)
+        if match:
+            context_window = int(match.group(1))
+
+    return ModelDescriptor(
+        provider_id="ollama",
+        id=name,
+        name=name,
+        context_window=context_window,
+        supports_tools="tools" in caps,
+        supports_reasoning="thinking" in caps,
+        supports_thinking="thinking" in caps,
+        supports_json=True,  # /api/chat format=json|schema is protocol-level
+        family=(details.get("family") or None),
+        quantization=(details.get("quantization_level") or None),
+        capabilities=caps,
+        raw_metadata={"tag": tag, "details": details, "capabilities": list(caps)},
+    )
+
+
+def _bridge_from_tool_calls(tool_calls: Any, allowed_names: set) -> str:
+    """Validate Ollama message.tool_calls and render the internal bridge."""
+    if not isinstance(tool_calls, list) or not tool_calls:
+        raise ProviderProtocolError("Ollama returned an invalid tool call")
+    if len(tool_calls) > 1:
+        raise ProviderRecoverableError(
+            "Multiple native tool calls were rejected; no host action was executed. "
+            "Return exactly one tool call.",
+            code="native_tool_call_invalid",
+        )
+    part = tool_calls[0]
+    function = part.get("function") if isinstance(part, dict) else None
+    if not isinstance(function, dict):
+        raise ProviderProtocolError("Ollama returned an invalid tool function")
+    name = function.get("name", "")
+    if not isinstance(name, str) or name not in allowed_names:
+        raise ProviderProtocolError("Ollama returned a tool outside the request allowlist")
+    raw_args = function.get("arguments", {})
+    if isinstance(raw_args, str):
+        if len(raw_args.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
+            raise ProviderProtocolError("Ollama tool call exceeds protocol limits")
+        try:
+            arguments = json.loads(raw_args) if raw_args.strip() else {}
+        except (ValueError, RecursionError) as exc:
+            raise ProviderProtocolError("Ollama returned invalid tool arguments") from exc
+    elif isinstance(raw_args, dict):
+        arguments = raw_args
+    else:
+        raise ProviderProtocolError("Ollama returned invalid tool arguments")
+    if not isinstance(arguments, dict):
+        raise ProviderProtocolError("Ollama returned non-object tool arguments")
+    if len(json.dumps(arguments, ensure_ascii=False).encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
+        raise ProviderProtocolError("Ollama tool call exceeds protocol limits")
+    digest = hashlib.sha256(
+        json.dumps({"name": name, "arguments": arguments}, sort_keys=True).encode()
+    ).hexdigest()[:12]
+    bridge = {"id": f"call_ollama_{digest}", "name": name, "arguments": arguments}
+    return (
+        "<kitt-tool>"
+        + json.dumps(bridge, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+        + "</kitt-tool>"
+    )
+
+
 class OllamaAdapter:
-    """Adapter for Ollama local daemon (/api/chat, /api/tags, /api/generate)."""
+    """Adapter for Ollama local daemon (/api/chat, /api/tags, /api/show)."""
 
     def stream(self, request: LLMRequest) -> Iterator[str]:
-        base_url = (request.base_url or DEFAULT_OLLAMA_URL).strip().rstrip("/")
-        if base_url and not base_url.startswith(("http://", "https://")):
-            base_url = f"http://{base_url}"
-        url = f"{base_url}/api/chat"
+        from kitt.adapters.providers.tool_messages import (
+            normalize_ollama_tool_messages, openai_tools_from_definitions,
+        )
 
-        payload = {
-            "model": request.model,
-            "messages": request.messages,
-            "stream": True,
-            "options": {
-                "temperature": request.temperature,
-                "num_ctx": request.context_window,
-                "num_predict": request.max_output_tokens,
-            },
+        url = f"{_base(request.base_url)}/api/chat"
+        tools = (
+            openai_tools_from_definitions(request.tool_definitions)
+            if request.native_tools else []
+        )
+        messages: List[Dict[str, Any]] = []
+        if request.system_prompt:
+            messages.append({"role": "system", "content": request.system_prompt})
+        messages.extend(
+            normalize_ollama_tool_messages(request.messages) if tools
+            else request.messages
+        )
+
+        options: Dict[str, Any] = {
+            "temperature": request.temperature,
+            "num_ctx": request.context_window,
+            "num_predict": request.max_output_tokens,
         }
-        if request.response_format == "json":
+        for key in ("top_p", "repeat_penalty", "seed", "stop"):
+            if key in (request.sampling or {}):
+                options[key] = request.sampling[key]
+        payload: Dict[str, Any] = {
+            "model": request.model,
+            "messages": messages,
+            "stream": True,
+            "options": options,
+        }
+        if tools:
+            payload["tools"] = tools
+        if isinstance(request.response_schema, dict) and request.response_schema:
+            payload["format"] = request.response_schema
+        elif request.response_format == "json":
             payload["format"] = "json"
+        if request.think is not None:
+            payload["think"] = bool(request.think)
         if "lfm" in request.model.lower():
             payload["template"] = LFM_CHAT_TEMPLATE
         if request.keep_alive:
@@ -62,7 +192,9 @@ class OllamaAdapter:
             headers={"Content-Type": "application/json"},
         )
 
+        allowed_names = {tool["function"]["name"] for tool in tools}
         in_thinking = False
+        pending_tool_calls: Any = None
         try:
             with secure_urlopen(req, timeout=request.timeout_seconds) as resp:
                 for line in resp:
@@ -70,6 +202,8 @@ class OllamaAdapter:
                         continue
                     data = json.loads(line.decode("utf-8"))
                     msg = data.get("message", {}) if isinstance(data.get("message"), dict) else {}
+                    if msg.get("tool_calls"):
+                        pending_tool_calls = msg["tool_calls"]
                     content = msg.get("content", "") or data.get("response", "")
                     thinking = msg.get("thinking", "")
                     if thinking:
@@ -83,8 +217,21 @@ class OllamaAdapter:
                             yield "</think>\n"
                         if content:
                             yield content
+                    if data.get("done"):
+                        if request.usage_callback is not None:
+                            request.usage_callback({
+                                "prompt_tokens": data.get("prompt_eval_count"),
+                                "completion_tokens": data.get("eval_count"),
+                            })
+                        if str(data.get("done_reason") or "").lower() == "length":
+                            raise ProviderOutputLimitError(
+                                "Ollama output stopped because the configured "
+                                "token limit was reached"
+                            )
                 if in_thinking:
                     yield "</think>\n"
+                if pending_tool_calls:
+                    yield _bridge_from_tool_calls(pending_tool_calls, allowed_names)
         except socket.timeout as exc:
             raise ProviderTimeoutError(f"Ollama request timed out after {request.timeout_seconds}s") from exc
         except urllib.error.HTTPError as e:
@@ -94,12 +241,23 @@ class OllamaAdapter:
                 raise ProviderTimeoutError(f"Ollama request timed out after {request.timeout_seconds}s") from e
             raise ProviderConnectionError(f"Could not connect to Ollama at {url}: {e}") from e
 
+    def _show(self, base: str, name: str, timeout: float) -> Optional[Dict[str, Any]]:
+        req = urllib.request.Request(
+            f"{base}/api/show",
+            data=json.dumps({"model": name}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "Kitt-Agent-CLI"},
+        )
+        try:
+            with secure_urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None  # discovery degrades to tag defaults, never fails
+
     def list_models(
         self, base_url: Optional[str] = None, api_key: Optional[str] = None, timeout: float = 5.0
     ) -> ModelDiscoveryResult:
-        base = (base_url or DEFAULT_OLLAMA_URL).strip().rstrip("/")
-        if base and not base.startswith(("http://", "https://")):
-            base = f"http://{base}"
+        base = _base(base_url)
         url = f"{base}/api/tags"
         req = urllib.request.Request(url, headers={"User-Agent": "Kitt-Agent-CLI"})
 
@@ -108,17 +266,11 @@ class OllamaAdapter:
                 data = json.loads(resp.read().decode("utf-8"))
                 models_raw = data.get("models", [])
                 models: List[ModelDescriptor] = []
-                for m in models_raw:
+                for m in models_raw[:64]:
                     if isinstance(m, dict) and m.get("name"):
                         m_name = m["name"]
-                        models.append(
-                            ModelDescriptor(
-                                provider_id="ollama",
-                                id=m_name,
-                                name=m_name,
-                                raw_metadata=m,
-                            )
-                        )
+                        show = self._show(base, m_name, timeout)
+                        models.append(parse_ollama_show(m_name, show, m))
                 if not models:
                     return ModelDiscoveryResult(status=ProviderDiscoveryStatus.NO_MODELS, models=[])
                 return ModelDiscoveryResult(status=ProviderDiscoveryStatus.SUCCESS, models=models)
