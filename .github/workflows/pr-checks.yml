@@ -60,15 +60,19 @@ jobs:
       - name: Clean-room provenance guard
         run: python packaging/verify_cleanroom.py
       - name: Lean transcript, prefix and startup contracts
-        run: python -m pytest -q tests/test_lean_regression.py tests/test_event_ledger_replay.py tests/test_cli_startup_budget.py
+        run: python -m pytest -q tests/test_lean_regression.py tests/test_event_ledger_replay.py tests/test_cli_startup_budget.py tests/test_tool_result_receipts.py
       - name: Lean token and startup budgets
         run: python benchmarks/token_regression.py --check --output benchmarks/token_ci.json
+      - name: Repeated evidence context budget
+        run: python benchmarks/context_receipts.py --check --output benchmarks/context_receipts_ci.json
       - name: Preserve lean measurements
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: lean-measurements
-          path: benchmarks/token_ci.json
+          path: |
+            benchmarks/token_ci.json
+            benchmarks/context_receipts_ci.json
           if-no-files-found: ignore
       - name: Static critical checks
         run: ruff check kitt --select F401,F841,F821,E9,B904,B905,S314 --exclude "**/__init__.py"

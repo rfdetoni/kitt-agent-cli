@@ -1,0 +1,23 @@
+{
+  "method": "host-estimate/calibrated-v1; tool-result message bodies only",
+  "workload": {
+    "read_results": 10,
+    "output_sha256": "809d95a0c857a8f7a47236d1316cc222e0f221a1093373bbda83ab33927e7e24"
+  },
+  "input_tokens": 17395,
+  "tokens_per_round": [
+    1141,
+    1274,
+    1407,
+    1540,
+    1673,
+    1806,
+    1939,
+    2072,
+    2205,
+    2338
+  ],
+  "final_context_tokens": 1330,
+  "recoverable_results": 10,
+  "source_commit": "f1dd29f"
+}

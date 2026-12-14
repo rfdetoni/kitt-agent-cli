@@ -28,7 +28,6 @@ from kitt.domain.tokens import TokenCounter
 from kitt.application.project_budget import PromptBudget
 from kitt.application.evict_payloads import (
     compact_consumed_tool_results as compact_tool_results,
-    externalize_large_tool_results,
     compact_executed_tool_calls,
 )
 from kitt.application.token_ledger import TokenLedger
@@ -339,6 +338,8 @@ class TurnProcessor(
         profile,
         conversation_id: Optional[str] = None,
         turn_id: Optional[str] = None,
+        *,
+        host_results: list[Dict[str, str]],
     ) -> int:
         """Replace already-consumed host payloads with compact receipts.
 
@@ -351,22 +352,18 @@ class TurnProcessor(
             return 0
         artifact_store = getattr(self, "artifact_store", None)
         calls_compacted = compact_executed_tool_calls(
-            messages, store=artifact_store, workspace_id=self.workspace_id,
+            messages, host_results=host_results, store=artifact_store, workspace_id=self.workspace_id,
             conversation_id=conversation_id or "", turn_id=turn_id,
             min_tokens=self.config.tool_receipt_min_tokens,
             max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
         )
-        if artifact_store is not None and conversation_id:
-            externalize_large_tool_results(
-                messages,
-                store=artifact_store,
-                workspace_id=self.workspace_id,
-                conversation_id=conversation_id,
-                turn_id=turn_id,
-                min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
-            )
         return calls_compacted + compact_tool_results(
             messages,
+            host_results=host_results,
+            store=artifact_store,
+            workspace_id=self.workspace_id,
+            conversation_id=conversation_id or "",
+            turn_id=turn_id,
             min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
             max_excerpt_chars=max(80, int(self.config.tool_receipt_excerpt_chars)),
         )

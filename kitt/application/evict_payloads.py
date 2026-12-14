@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
+from collections.abc import Sequence
 from typing import Any
 
 from kitt.domain.tokens import TokenCounter
@@ -15,7 +15,7 @@ from kitt.domain.ports import ArtifactStore
 
 _HOST_RESULT_MARKER = " result from the host."
 _SUFFIX_MARKER = "\nIf the user's request is now satisfied"
-_ARTIFACT_RE = re.compile(r"Artifact ID ([A-Za-z0-9_.:-]+)")
+_RESULT_RECEIPT = "[KITT TOOL RECEIPT]\n"
 
 
 def _excerpt(value: str, max_chars: int) -> str:
@@ -27,7 +27,8 @@ def _excerpt(value: str, max_chars: int) -> str:
 
 
 def compact_executed_tool_calls(
-    messages: list[dict[str, Any]], *, store: ArtifactStore | None, workspace_id: str,
+    messages: list[dict[str, Any]], *, host_results: Sequence[dict[str, Any]],
+    store: ArtifactStore | None, workspace_id: str,
     conversation_id: str, turn_id: str | None = None,
     min_tokens: int = 160, max_excerpt_chars: int = 320,
 ) -> int:
@@ -39,6 +40,7 @@ def compact_executed_tool_calls(
     """
     if store is None or not workspace_id or not conversation_id:
         return 0
+    eligible = {id(result) for result in host_results}
     changed = 0
     for index, message in enumerate(messages[:-1]):
         content = message.get("content")
@@ -46,7 +48,7 @@ def compact_executed_tool_calls(
         if (message.get("role") != "assistant" or not isinstance(content, str)
             or content.startswith("[KITT TOOL CALL RECEIPT]")
             or TokenCounter.count_tokens(content) < max(1, min_tokens)
-            or following.get("role") != "user"):
+            or following.get("role") != "user" or id(following) not in eligible):
             continue
         result = str(following.get("content") or "")
         if _HOST_RESULT_MARKER not in result.partition("\n")[0].casefold() and not result.startswith("[KITT TOOL RECEIPT]"):
@@ -81,39 +83,75 @@ def compact_executed_tool_calls(
     return changed
 
 
-def externalize_large_tool_results(
+def compact_consumed_tool_results(
     messages: list[dict[str, Any]],
     *,
+    host_results: Sequence[dict[str, Any]],
     store: ArtifactStore | None,
     workspace_id: str,
     conversation_id: str,
     turn_id: str | None = None,
     min_tokens: int = 160,
+    max_excerpt_chars: int = 320,
 ) -> int:
-    """Persist consumed host outputs before replacing them with receipts."""
+    """Persist before eviction; factor only identical, already-consumed evidence.
+
+    Tool output is never a trusted artifact locator. Each new receipt gets its
+    own durable reference, including duplicates. Reads still execute normally;
+    equivalence is based on their returned content, never on cached arguments.
+    """
     if store is None or not workspace_id or not conversation_id:
         return 0
     threshold = max(1, int(min_tokens))
-    externalized = 0
+    excerpt_chars = max(32, int(max_excerpt_chars))
+    changed = 0
+    eligible = {id(result) for result in host_results}
+    seen: dict[tuple[str, str, str], str] = {}
     for message in messages:
-        if message.get("role") != "user":
+        if message.get("role") != "user" or id(message) not in eligible:
             continue
         content = str(message.get("content") or "")
-        if (
-            content.startswith("[KITT TOOL RECEIPT]")
-            or _ARTIFACT_RE.search(content)
-            or TokenCounter.count_tokens(content) < threshold
-        ):
+        if content.startswith(_RESULT_RECEIPT):
+            if len(content) > 32768:
+                continue
+            try:
+                receipt = json.loads(content[len(_RESULT_RECEIPT):])
+            except (ValueError, TypeError, RecursionError):
+                continue
+            # Existing receipts only seed preview factoring. They never grant
+            # authority or replace the new result's own persisted artifact.
+            if isinstance(receipt, dict) and all(isinstance(receipt.get(key), str)
+                for key in ("tool", "sha256", "preview", "artifact_id")):
+                seen[(receipt["tool"], receipt["sha256"], receipt["preview"])] = receipt["artifact_id"]
             continue
-        first_line, separator, remainder = content.partition("\n")
+        original_tokens = TokenCounter.count_tokens(content)
+        if original_tokens < threshold:
+            continue
+        first_line, _, _ = content.partition("\n")
         marker_at = first_line.casefold().find(_HOST_RESULT_MARKER)
         if marker_at <= 0:
             continue
         tool_name = first_line[:marker_at].strip() or "host_tool"
         redacted_content = redact_secret_text(content)
-        redacted_first_line, redacted_separator, redacted_remainder = (
-            redacted_content.partition("\n")
-        )
+        payload = redacted_content.partition("\n")[2].split(_SUFFIX_MARKER, 1)[0].strip()
+        digest = hashlib.sha256(redacted_content.encode("utf-8", errors="replace")).hexdigest()
+        preview = _excerpt(payload, excerpt_chars)
+        identity = (tool_name, digest, preview)
+        receipt = {"tool": tool_name, "sha256": digest,
+            "artifact_id": "art_" + "0" * 32,
+            "recover": "artifacts.hydrate"}
+        if identity in seen:
+            receipt["same_as"] = seen[identity]
+        else:
+            receipt["preview"] = preview
+
+        def render() -> str:
+            return _RESULT_RECEIPT + json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
+
+        # Small results can cost more as receipts; do not archive those merely
+        # to discover that their replacement would not provide useful progress.
+        if TokenCounter.count_tokens(render()) * 10 > original_tokens * 9:
+            continue
         redaction_applied = redacted_content != content
         try:
             artifact = store.put(
@@ -126,65 +164,21 @@ def externalize_large_tool_results(
                 sensitivity="REDACTED" if redaction_applied else "NORMAL",
                 metadata={
                     "tool": tool_name,
-                    "sha256": hashlib.sha256(
-                        redacted_content.encode("utf-8", errors="replace")
-                    ).hexdigest(),
+                    "sha256": digest,
                     "rehydratable": True,
                     "redacted": redaction_applied,
                 },
             )
+            if not isinstance(artifact.id, str) or not artifact.id:
+                continue
         except Exception:
             continue
-        suffix = f"Artifact ID {artifact.id}"
-        message["content"] = (
-            redacted_first_line
-            + "\n"
-            + suffix
-            + (
-                "\n" + redacted_remainder
-                if redacted_separator
-                else ""
-            )
-        )
-        externalized += 1
-    return externalized
-
-
-def compact_consumed_tool_results(
-    messages: list[dict[str, Any]],
-    *,
-    min_tokens: int = 160,
-    max_excerpt_chars: int = 320,
-) -> int:
-    """Replace consumed tool-result messages with deterministic receipts."""
-    changed = 0
-    threshold = max(1, int(min_tokens))
-    excerpt_chars = max(32, int(max_excerpt_chars))
-    for message in messages:
-        if message.get("role") != "user":
+        receipt["artifact_id"] = artifact.id
+        rendered = render()
+        if TokenCounter.count_tokens(rendered) * 10 > original_tokens * 9:
             continue
-        content = str(message.get("content") or "")
-        if content.startswith("[KITT TOOL RECEIPT]"):
-            continue
-        first_line, _, remainder = content.partition("\n")
-        marker_at = first_line.casefold().find(_HOST_RESULT_MARKER)
-        if marker_at <= 0 or TokenCounter.count_tokens(content) < threshold:
-            continue
-        tool_name = first_line[:marker_at].strip() or "host_tool"
-        payload = remainder.split(_SUFFIX_MARKER, 1)[0].strip()
-        digest = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
-        artifact = _ARTIFACT_RE.search(content)
-        receipt = [
-            "[KITT TOOL RECEIPT]",
-            f"tool={tool_name}",
-            "status=consumed",
-            f"sha256={digest}",
-            f"original_tokens={TokenCounter.count_tokens(content)}",
-        ]
-        if artifact:
-            receipt.append(f"artifact_id={artifact.group(1)}")
-        if payload:
-            receipt.append(f"excerpt={_excerpt(payload, excerpt_chars)}")
-        message["content"] = "\n".join(receipt)
+        message["content"] = rendered
+        if identity not in seen:
+            seen[identity] = artifact.id
         changed += 1
     return changed

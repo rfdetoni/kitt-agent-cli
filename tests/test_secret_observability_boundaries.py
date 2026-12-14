@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 
-from kitt.application.evict_payloads import externalize_large_tool_results
+from kitt.application.evict_payloads import compact_consumed_tool_results
 from kitt.adapters.observability.logging import StructuredFormatter, summarize_trace_messages
 from kitt.evidence.ledger import EventLedger
 from kitt.history.database import HistoryDatabase
@@ -106,8 +106,9 @@ def test_secret_sentinel_is_removed_from_observability_boundaries(tmp_path):
             ),
         }
     ]
-    assert externalize_large_tool_results(
+    assert compact_consumed_tool_results(
         messages,
+        host_results=messages,
         store=store,
         workspace_id=workspace["id"],
         conversation_id=conversation["id"],

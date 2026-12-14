@@ -431,3 +431,29 @@ Security review: the move changes no transport policy, secret handling,
 authorization, approval binding, transaction ordering or resource ownership.
 The larger turn coordinator still constructs concrete services; its application
 boundary and the remaining persistence/workspace/execution placement remain open.
+
+### Token Optimizer evaluation: consumed evidence
+
+An independent adaptation of repeated-fetch reduction factors identical consumed
+output while executing every read. The existing artifact store keeps each full
+redacted result. The application now requires explicit host origin and successful
+persistence, and rejects receipts saving less than 10%. The old separate
+externalize/compact passes are consolidated into one persist-before-evict path.
+
+The ten-read fixture (`benchmarks/context_receipts.py --check`) changes cumulative
+tool-result input **17,395 → 14,902 (−14.3%)** and final context **1,330 → 703
+(−47.1%)**, with **10/10** full results recoverable. These are host estimates from
+an exact repeated-output fixture. The before measurement uses commit `f1dd29f`;
+the workload hash and both measurements are committed. The CI gate requires at
+least 10% cumulative reduction without workload drift.
+
+The independent ten-call multi-file workload changes **23,554 → 23,356 input
+tokens (−0.8%)**, or **−79.6%** against the immutable 114,250-token P0 baseline.
+Its fixed system remains 279 estimated tokens and its prefix stays stable across
+rounds and turns (`benchmarks/token_result_receipts.json`). Focused validation:
+**28 passed, 2 subtests**, including the real turn loop and storage-failure paths.
+
+See [the evaluation](TOKEN_OPTIMIZER_EVALUATION.md) for scope, existing mechanisms
+reused, security findings and rejected additions. In particular, a model-facing
+receipt cannot be supplied merely by copying its text into a user message, and
+untrusted output cannot nominate its own recovery artifact.

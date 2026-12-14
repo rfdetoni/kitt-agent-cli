@@ -131,6 +131,9 @@ class TurnToolLoopMixin:
                 "File attachments currently require a kitt-reverse-proxy execution profile"
             )
         execution_messages = list(request.messages)
+        # Text cannot register itself as host evidence. Strong references keep
+        # object identities valid through projection and this bounded tool loop.
+        host_results = []
         snapshots = getattr(self, "_execution_message_snapshots", None)
         if snapshots is None:
             snapshots = {}
@@ -273,7 +276,8 @@ class TurnToolLoopMixin:
                     return
                 context_overflow_retried = True
                 self._compact_consumed_tool_results(execution_messages, exe_profile,
-                    conversation_id=cmd.conversation_id, turn_id=cmd.turn_id)
+                    conversation_id=cmd.conversation_id, turn_id=cmd.turn_id,
+                    host_results=host_results)
                 previous = self._token_ledger_instance().total_input_tokens(request.system_prompt, execution_messages)
                 try:
                     self._rebudget_execution_messages(execution_messages, request.system_prompt,
@@ -576,6 +580,7 @@ class TurnToolLoopMixin:
                 exe_profile,
                 conversation_id=cmd.conversation_id,
                 turn_id=cmd.turn_id,
+                host_results=host_results,
             )
             if compacted_receipts:
                 trace_event(
@@ -1092,10 +1097,13 @@ class TurnToolLoopMixin:
                 wrapper_suffix=tool_suffix,
             )
 
-            execution_messages.append({"role": "user", "content": tool_prefix + output_str + tool_suffix})
+            host_message = {"role": "user", "content": tool_prefix + output_str + tool_suffix}
+            execution_messages.append(host_message)
+            host_results.append(host_message)
             if _reverse_proxy_identity(exe_profile) is None:
                 compact_executed_tool_calls(
-                    execution_messages, store=getattr(self, "artifact_store", None),
+                    execution_messages, host_results=host_results,
+                    store=getattr(self, "artifact_store", None),
                     workspace_id=workspace_id, conversation_id=cmd.conversation_id,
                     turn_id=cmd.turn_id, min_tokens=self.config.tool_receipt_min_tokens,
                     max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
