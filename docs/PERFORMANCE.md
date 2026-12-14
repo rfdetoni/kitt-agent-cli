@@ -738,3 +738,13 @@ execution contracts together. Independent verification rehashed each serialized
 contract and confirmed stability within each route. Evidence remains under the
 private `/tmp/kitt-rustingstrata-evidence` directory until a sanitized report is
 committed. The wider Lean mission, especially architectural migration, is open.
+
+### Visible automatic-maintenance failure
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| Medium | High | `core/turn_finalization.py` automatic scheduling | Scheduling exceptions were silently swallowed | Background compaction could remain degraded without diagnosis | Emit one warning containing the exception class; preserve the completed foreground turn and original history | Real composition with a failing maintenance dependency completes, keeps the active head, emits the warning and excludes synthetic private exception text |
+
+23 focused compaction/feedback/lean tests passed. The warning includes no history,
+exception message or traceback. It changes neither scheduling thresholds nor
+resource ownership, transaction/CAS behavior, bounded queueing or permissions.

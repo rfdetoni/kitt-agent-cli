@@ -87,6 +87,47 @@ def test_background_compaction_is_bounded_and_has_explicit_shutdown(tmp_path, mo
         db.close()
 
 
+def test_automatic_scheduling_failure_is_visible_without_leaking_context(tmp_path, monkeypatch, caplog):
+    from kitt.composition.turn import build_turn_processor
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.core.turn_command import TurnCommand
+    from kitt.core.turn_events import TurnCompleted
+    from kitt.domain.entities import ModelProfile
+    from kitt.history.service import HistoryService
+
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+    monkeypatch.delenv("KITT_SEMANTIC_LOCAL_MODEL", raising=False)
+    history = HistoryService(str(tmp_path))
+    conversation = history.new_conversation()["id"]
+    for _ in range(34):
+        history.tree.append_entry(conversation, "MESSAGE", {"content": "noise " * 1000})
+    head = history.tree.get_active_entry(conversation)
+    calls = []
+    class UnavailableMaintenance:
+        def request_compaction(self, conversation, **kwargs):
+            calls.append(conversation)
+            raise RuntimeError("PRIVATE_MAINTENANCE_CONTEXT")
+    class Client:
+        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture")
+        def chat_stream(self, messages, **kwargs):
+            yield "done"
+    client = Client()
+    processor = build_turn_processor(str(tmp_path), context_client=client, execution_client=client,
+        history_service=history, compaction_service=UnavailableMaintenance(),
+        config=RuntimeConfig(persistence_enabled=False, semantic_mode="local"))
+    try:
+        with caplog.at_level("WARNING"):
+            events = list(processor.run_turn(TurnCommand(conversation, "Say done.")))
+        assert isinstance(events[-1], TurnCompleted), events[-1]
+        assert calls == [conversation]
+        assert history.tree.get_active_entry(conversation) == head
+        assert "Automatic history compaction scheduling failed (RuntimeError)" in caplog.text
+        assert "PRIVATE_MAINTENANCE_CONTEXT" not in caplog.text
+    finally:
+        processor.close()
+        history.close()
+
+
 def test_small_compaction_must_make_ten_percent_progress(tmp_path):
     db, ledger, conv = _ledger(tmp_path)
     tree = SessionTreeRepository(db)

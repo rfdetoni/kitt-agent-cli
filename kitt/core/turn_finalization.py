@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import time
 from typing import Iterator, Optional
@@ -224,8 +225,10 @@ class TurnFinalizationMixin:
                         self.compaction_service.request_compaction(cmd.conversation_id,
                             keep_recent=self.config.compaction_keep_recent)
 
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "Automatic history compaction scheduling failed (%s)", type(exc).__name__
+                )
 
         if self.registry.goal_service:
             try:
