@@ -1,0 +1,46 @@
+name: Opt-in resident RustingStrata integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      case:
+        description: Real native-tool integration case
+        type: choice
+        default: coding
+        options: [repo.read, repo.list, repo.search, repo.batch_read, repo.write_file, patch.apply, process.run, coding, compaction, learning, cli, cache]
+      context_window:
+        description: Client budget; the resident server is never reconfigured
+        type: choice
+        default: '8192'
+        options: ['8192', '32768', '65536']
+
+permissions:
+  contents: read
+
+jobs:
+  resident-model:
+    runs-on: [self-hosted, linux, kitt-rustingstrata]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Install existing project dependencies
+        run: python -m pip install -e '.[dev]'
+      - name: Run against the operator-owned resident qwen4
+        env:
+          KITT_LIVE_CASE: ${{ inputs.case }}
+          KITT_CLIENT_CONTEXT: ${{ inputs.context_window }}
+        run: >-
+          python benchmarks/rustingstrata_e2e.py --live
+          --only "$KITT_LIVE_CASE" --context-window "$KITT_CLIENT_CONTEXT"
+          --output live-evidence.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rustingstrata-live-${{ inputs.case }}-${{ inputs.context_window }}
+          path: live-evidence.json
+          if-no-files-found: warn

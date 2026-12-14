@@ -201,6 +201,17 @@ is independent from the execution lane, fits the request, and is not a
 browser-backed reverse proxy session. If no suitable maintenance model is
 available, compaction stays deterministic.
 
+Automatic compaction folds consumed history in increments, preserves the opening
+entries and the whole live turn, and keeps exact originals in private artifacts.
+Existing summaries stay stable until enough new history justifies a higher tier.
+History includes the original artifact locator; scoped `artifacts.read` can recover
+source without injecting the entire archive into every request. This policy is
+inspired by [billion-context](https://github.com/ranxianglei/billion-context);
+provider cache savings still require measurement on the selected backend.
+
+For isolated operator state, set `KITT_HOME` to a private directory. The default
+remains `~/.kitt`; this override does not change `HOME`.
+
 Provider recovery is replay-aware: rate-limit responses honor `Retry-After`,
 transient retries use bounded proportional jitter, and a request is never
 automatically replayed after it has already emitted stream output. Direct

@@ -95,6 +95,22 @@ python -m compileall -q kitt tests
 python packaging/verify_cleanroom.py
 ```
 
+To verify native tools against an already resident RustingStrata `qwen4` at
+`http://127.0.0.1:8080`, explicitly opt in:
+
+```bash
+python benchmarks/rustingstrata_e2e.py --live --only coding --output /tmp/kitt-live.json
+python benchmarks/rustingstrata_e2e.py --live --only compaction --context-window 8192 --output /tmp/kitt-compaction.json
+```
+
+The harness uses temporary workspace/state directories and the real provider,
+policy and tool loop. Coding requires a functional strong sandbox and unchanged
+tests to pass independently before and after the edit. The compaction case seeds
+consumed history, then checks automatic folding, exact recovery and a continued
+model turn. It never starts or reconfigures the server. Client budgets of 8K, 32K
+and 64K are separate from the server's actual context capacity. The manual
+`rustingstrata-live` workflow runs the same cases on a configured self-hosted runner.
+
 ## 8. Accessibility
 
 - Keyboard navigation is the canonical interaction path.

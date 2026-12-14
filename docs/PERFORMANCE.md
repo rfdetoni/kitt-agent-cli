@@ -791,3 +791,38 @@ fallback label: no permissions, approval checks, filesystem checks, retries,
 resource ownership or concurrency mechanisms were relaxed. Ambiguous local-only
 requests now require an explicit action rather than receiving write authority by
 default. Full validation: 1,179 passed, 8 environment skips, 145 subtests passed.
+
+### Opt-in live evidence harness
+
+`benchmarks/rustingstrata_e2e.py` uses the actual provider adapter and native turn
+composition, isolated state and disposable files against an already resident
+loopback `qwen4`. The explicit CLI case runs the official entry point and runtime.
+Coding/learning verification independently runs unchanged tests inside the strong
+sandbox. Learning reuses the intervention/refiner pipeline and verifies undo.
+The manual `rustingstrata-live` workflow never starts or reconfigures the server.
+
+Capture records serialized request hashes/bytes, stable system/tool hashes,
+bounded server usage/timings, TTFT, SSE completion and native function names.
+Persisted bodies are redacted; thinking is retained only in memory for the
+append-only wire control and is replaced before capture persistence. Output uses
+the existing private atomic JSON writer. CLI retries follow ordinary CLI policy;
+standalone harness clients disable retries. Synthetic capture tests validate the
+observer only; live results are separately identified in
+`benchmarks/rustingstrata_live_evidence.json`.
+
+Security/resource review: endpoint/model assertions and disabled metadata
+redirects/proxies retain the local boundary; native allowlists, capability
+intersection, journal wallets and sandbox checks remain enforced. ExitStack and
+temporary directories close owned resources on failure; borrowed clients remain
+owned by their caller. The control caps accumulated generated text at 128 KiB
+per response and executes no host actions. No new dependency or background service
+was introduced. CI is dispatch-only with read-only repository permissions.
+
+Evidence limits: seven operations were proved before the harness wallet wiring
+was added; the budgeted learning and CLI runs exercise the actual enforced wallet.
+The compaction fixture is synthetic consumed history, and its original verifier
+mistakenly compared different routes; an independent source-hashed verification
+records the correction. The append-only control starts its own conversation using
+the actual KITT contract; it is not an end-to-end counterfactual of KITT eviction.
+Only 8K client cache control is covered here; the server remained at 65,536.
+Architectural migration and the remaining broader Lean acceptance cases are open.
