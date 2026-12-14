@@ -426,8 +426,8 @@ class LearnService:
             value["experiments"] = {}
         return value
 
-    def probe(self, client, artifacts, manifest: dict[str, Any]) -> dict[str, Any]:
-        """Two bounded, tool-free comparisons; never invoked by ExecuteTurn.
+    def probe(self, client, artifacts, manifest: dict[str, Any], *, coding_trial=None) -> dict[str, Any]:
+        """Two bounded comparisons; never invoked by ExecuteTurn.
 
         A caller supplies the candidate and an exact expected answer. A cheaper
         candidate is composed only when both arms pass that same outcome check.
@@ -437,12 +437,15 @@ class LearnService:
         from kitt.harness.evolution import HarnessEvolutionService
         from kitt.harness.repository import HarnessRepository
         from kitt.harness.refiner import HarnessRefiner
-        from kitt.domain.redaction import redact
-        if (not isinstance(manifest, dict) or set(manifest) - {"name", "task", "expected", "candidate", "recursion_budget"}
+        from kitt.domain.redaction import redact, redact_value
+        coding = isinstance(manifest, dict) and "fixture" in manifest
+        if (not isinstance(manifest, dict) or set(manifest) - {"name", "task", "expected", "candidate", "recursion_budget", "fixture"}
             or type(manifest.get("recursion_budget")) is not int or manifest["recursion_budget"] != 0
             or any(not isinstance(manifest.get(key), str) or not manifest[key].strip() or len(manifest[key]) > 4000
-                   for key in ("name", "task", "expected", "candidate"))):
+                   for key in (("name", "task", "candidate") if coding else ("name", "task", "expected", "candidate")))):
             raise ValueError("Probe requires bounded name/task/expected/candidate strings and recursion_budget=0")
+        if coding and coding_trial is None:
+            raise ValueError("Coding probes require an isolated sandbox trial runner")
         repo = HarnessRepository(self.db)
         targets = [entry for entry in repo.active(self.workspace_id, None)
                    if entry.entry_kind == "SKILL" and entry.name == manifest["name"]]
@@ -463,6 +466,15 @@ class LearnService:
             raise RuntimeError("Offline learning recursion/concurrent probe is forbidden")
         try:
             for arm, harness in (("baseline", baseline), ("candidate", manifest["candidate"])):
+                if coding:
+                    trial = coding_trial(client, manifest["fixture"], manifest["task"], harness)
+                    artifact = artifacts.put(self.workspace_id, json.dumps(redact_value(trial), ensure_ascii=False),
+                        "LEARN_PROBE", f"Offline {arm} coding trial", metadata={"arm": arm, "recursion_budget": 0})
+                    results.append({"arm": arm, "input_tokens": trial["input_tokens"],
+                        "validation_ok": trial["validation_ok"], "model_calls": trial["model_calls"],
+                        "fixture_sha256": trial["fixture_sha256"],
+                        "artifact_id": artifact.id})
+                    continue
                 prompt = f"Harness guidance:\n{harness}\n\nTask:\n{manifest['task']}"
                 response = client.chat([{"role": "user", "content": prompt}],
                     system_prompt=system, route="learn", loop_action_budget=0,
@@ -476,19 +488,24 @@ class LearnService:
         finally:
             self._probe_lock.release()
         before, after = results
+        model_calls = sum(result.get("model_calls", 1) for result in results)
+        validation_kind = "isolated unchanged unittest fixture" if coding else "exact answer"
         evolution = HarnessEvolutionService(self.db, repo)
         intervention = evolution.create_intervention(self.workspace_id,
             source_episode_id=None, asset_type="SKILL", asset_ref=manifest["name"], owner="learn",
             candidate_causes=[{"mechanism": "harness verbosity", "evidence": before["artifact_id"]},
                               {"mechanism": "candidate guidance", "evidence": after["artifact_id"]}],
             primary_metric={"name": "estimated_input_tokens", "direction": "lower-is-better"},
-            guardrail_metric={"name": "exact_outcome", "direction": "higher-is-better"},
+            guardrail_metric={"name": "coding_tests" if coding else "exact_outcome", "direction": "higher-is-better"},
             baseline={"primary_value": before["input_tokens"], "guardrail_value": int(before["validation_ok"])},
-            comparison_window={"model_calls": 2, "recursion_budget": 0},
-            validation={"kind": "exact answer", "both_arms_required": True},
+            comparison_window={"trials": 2, "model_calls": model_calls, "recursion_budget": 0},
+            validation={"kind": validation_kind, "both_arms_required": True},
             stop_or_revert_condition="Either outcome fails or estimated input does not decrease")
         references = [result["artifact_id"] for result in results]
         valid = all(result["validation_ok"] for result in results)
+        if coding:
+            valid = valid and before["fixture_sha256"] == after["fixture_sha256"] and all(
+                1 <= result["model_calls"] <= 6 for result in results)
         state = evolution.record_comparison(intervention, primary_value=after["input_tokens"],
             guardrail_value=int(after["validation_ok"]), evidence_refs=references,
             comparable=valid, outcome_evidence_refs=references if valid else [])
@@ -503,8 +520,8 @@ class LearnService:
             refinement, _ = refiner.prepare({"edits": [edit]}, workspace_id=self.workspace_id, conversation_id=None)
             refiner.apply(refinement, workspace_id=self.workspace_id)
         return {"intervention_id": intervention, "state": state, "arms": results,
-                "refinement_id": refinement, "model_calls": 2, "recursion_budget": 0,
-                "metric_method": "host token estimate; exact outcome guardrail"}
+                "refinement_id": refinement, "model_calls": model_calls, "recursion_budget": 0,
+                "metric_method": f"host token estimate; {validation_kind} guardrail"}
 
     def experiment_start(self, feature: str) -> dict[str, Any]:
         name = str(feature or "").strip().casefold()

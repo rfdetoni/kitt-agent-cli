@@ -777,6 +777,7 @@ def handle_learn_command(args) -> int:
             import ipaddress
             from kitt.artifacts.store import ArtifactStore
             from kitt.adapters.providers.client import LLMClient
+            from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
             from kitt.router.router import TaskRouter
             from kitt.security.workspace_fs import WorkspaceFileSystem
             profile = TaskRouter(args.root).config.profiles.get(args.profile)
@@ -791,9 +792,14 @@ def handle_learn_command(args) -> int:
                 raise ValueError("Offline probes require a local loopback provider")
             text, _ = WorkspaceFileSystem(args.root).read_text(args.manifest, max_bytes=32000)
             manifest = json.loads(text)
-            with LLMClient(replace(profile, max_output_tokens=min(512, profile.max_output_tokens),
-                                   request_timeout_seconds=min(60, profile.request_timeout_seconds))) as client:
-                payload = service.probe(client, ArtifactStore(args.root, db), manifest)
+            coding_trial = None
+            if isinstance(manifest, dict) and "fixture" in manifest:
+                from kitt.composition.learn import run_coding_trial
+                coding_trial = run_coding_trial
+            with LLMClient(replace(profile, max_output_tokens=min(1200 if coding_trial else 512, profile.max_output_tokens),
+                                   request_timeout_seconds=min(180 if coding_trial else 60, profile.request_timeout_seconds)),
+                           retry_policy=RetryPolicy(RetryConfig(max_retries=0))) as client:
+                payload = service.probe(client, ArtifactStore(args.root, db), manifest, coding_trial=coding_trial)
         elif action == "undo":
             from kitt.harness.refiner import HarnessRefiner
             from kitt.harness.repository import HarnessRepository

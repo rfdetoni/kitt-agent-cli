@@ -19,8 +19,18 @@ disclosure for direct handlers remains incomplete.
 
 Large consumed mutation arguments and results become bounded receipts with
 artifact recovery. Skill bodies are paged through `skill.call` with `mode=read`.
-Offline `kitt learn probe MANIFEST --profile NAME` compares two bounded tool-free
-local completions; `kitt learn undo ID` restores the prior harness revision.
+Offline `kitt learn probe MANIFEST --profile NAME` compares two bounded local
+trials; `kitt learn undo ID` restores the prior harness revision. Tool-free manifests
+use `name`, `task`, `expected`, `candidate`, `recursion_budget: 0`. Coding manifests
+replace `expected` with `fixture`, a map of 2..16 relative Python paths to file
+contents (32KB total), including `test_*.py` unittest tests that initially fail.
+Each arm runs the normal turn/tool pipeline in a fresh disposable workspace;
+independent before/after unittest runs require a strong OS sandbox, unchanged
+tests/layout and equal nonzero test counts. Both arms must pass the same fixture
+and use fewer estimated input tokens before a candidate is composed. Retries and
+recursive probes are disabled. This is a bounded Python/unittest probe, not a
+benchmark of arbitrary project toolchains. Provider/cache timing evidence must
+still be measured separately; host token estimates do not prove a latency gain.
 
 | Operation | Capability | Policy action | Sensitive | Risk | Sandbox | Resume tool |
 | --- | --- | --- | ---: | ---: | --- | --- |

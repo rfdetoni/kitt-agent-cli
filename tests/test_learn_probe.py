@@ -70,3 +70,96 @@ def test_invalid_outcome_never_changes_skill_and_recursion_is_rejected(tmp_path)
         assert not service._probe_lock.locked()
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("same_fixture", [True, False])
+def test_coding_probe_uses_two_identical_fixtures_and_records_guardrail(tmp_path, same_fixture):
+    db, _, conversation = _ledger(tmp_path)
+    with db.get_connection() as conn:
+        workspace = conn.execute("SELECT workspace_id FROM conversations WHERE id=?", (conversation,)).fetchone()[0]
+    repo = HarnessRepository(db)
+    repo.add("SKILL", "WORKSPACE", "coding", "Verbose guidance. " * 100, "user", workspace)
+    fixture = {"calc.py": "broken", "test_calc.py": "fixed guardrail"}
+    calls = []
+    def trial(client, files, task, guidance):
+        calls.append((dict(files), task, guidance))
+        return {"input_tokens": len(guidance), "model_calls": 2, "validation_ok": True,
+                "fixture_sha256": "same" if same_fixture else str(len(calls))}
+    try:
+        service = LearnService(tmp_path, db, workspace)
+        result = service.probe(None, ArtifactStore(str(tmp_path), db),
+            {"name": "coding", "task": "Fix calc", "candidate": "short", "fixture": fixture,
+             "recursion_budget": 0}, coding_trial=trial)
+        assert result["state"] == ("OUTCOME_SUPPORTED" if same_fixture else "UNOBSERVED")
+        assert result["model_calls"] == 4
+        assert calls[0][:2] == calls[1][:2] == (fixture, "Fix calc")
+        if same_fixture:
+            HarnessRefiner(repo).rollback(result["refinement_id"], workspace_id=workspace)
+        else:
+            assert result["refinement_id"] is None
+        assert any(entry.content.startswith("Verbose guidance.") for entry in repo.active(workspace, None))
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("path", ["../escape.py", "/tmp/escape.py", "a/../escape.py", ".git/evil.py", "a\\evil.py"])
+def test_coding_fixture_rejects_unsafe_paths_before_any_model_call(tmp_path, monkeypatch, path):
+    from types import SimpleNamespace
+    from kitt.composition.learn import run_coding_trial
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+    client = SimpleNamespace(retry_policy=SimpleNamespace(config=SimpleNamespace(max_retries=0)))
+    with pytest.raises((ValueError, PermissionError)):
+        run_coding_trial(client, {path: "broken", "test_calc.py": "test"}, "Fix", "short")
+
+
+@pytest.mark.parametrize("tamper_tests", [False, True])
+def test_coding_trial_executes_real_turn_and_verifies_unchanged_tests(tmp_path, monkeypatch, tamper_tests):
+    import json
+    from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+    from kitt.composition.learn import run_coding_trial
+    from kitt.domain.entities import ModelProfile
+    from kitt.security.execution_sandbox import ExecutionSandbox
+    if not ExecutionSandbox(tmp_path).is_strong_available("workspace-write"):
+        pytest.skip("Real OS sandbox integration; fail-closed is covered separately")
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+    class Client:
+        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture")
+        retry_policy = RetryPolicy(RetryConfig(max_retries=0))
+        calls = 0
+        def chat_stream(self, messages, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                yield '<kitt-tool>' + json.dumps({"name": "kitt_runtime", "arguments": {
+                    "operation": "repo.write_file", "arguments": {
+                        "path": "test_calc.py" if tamper_tests else "calc.py",
+                        "content": "def add(a,b): return a+b\n"}}}) + '</kitt-tool>'
+            else:
+                yield "Fixed."
+    result = run_coding_trial(Client(), {
+        "calc.py": "def add(a,b): return a-b\n",
+        "test_calc.py": "import unittest\nfrom calc import add\nclass Tests(unittest.TestCase):\n def test_add(self): self.assertEqual(add(2,3),5)\n",
+    }, "Fix calc.py", "Read and fix the arithmetic.")
+    assert result["validation_ok"] is (not tamper_tests), json.dumps(result)
+    assert result["model_calls"] == 2
+    assert result["initial_validation"]["returncode"] != 0
+    if tamper_tests:
+        assert not result["unchanged_tests"] and result["validation"] is None
+    else:
+        assert result["validation"]["returncode"] == 0
+        assert result["validation"]["sandbox_strong"]
+        assert result["unchanged_tests"] and result["unchanged_layout"]
+    assert not list((tmp_path / "private" / "workspaces").iterdir())
+
+
+def test_coding_probe_refuses_missing_strong_sandbox_before_model_calls(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from kitt.composition.learn import run_coding_trial
+    from kitt.domain.entities import ModelProfile
+    from kitt.security.execution_sandbox import ExecutionSandbox
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+    monkeypatch.setattr(ExecutionSandbox, "is_strong_available", lambda *args: False)
+    client = SimpleNamespace(profile=ModelProfile(backend="local", model="fixture"),
+        retry_policy=SimpleNamespace(config=SimpleNamespace(max_retries=0)))
+    with pytest.raises(RuntimeError, match="strong OS sandbox"):
+        run_coding_trial(client, {"calc.py": "broken", "test_calc.py": "test"}, "Fix", "short")
+    assert not list((tmp_path / "private" / "workspaces").iterdir())

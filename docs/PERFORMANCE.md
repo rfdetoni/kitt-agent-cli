@@ -679,3 +679,29 @@ performs no IO, introduces no mutable cache or ownership change, and preserves
 approval/capability enforcement. A regression changes a contract field and proves
 that the inline renderer follows it; existing schema/fallback tests also pass.
 No additional concrete security/concurrency/data-integrity defect was found.
+
+### Isolated coding learning trials (2026-12-14)
+
+The existing `LearnService.probe` now accepts a bounded Python `fixture` in place
+of the exact-answer guardrail. CLI composition injects `run_coding_trial`; normal
+turns do not import this module or invoke a refiner. Both arms use the same task,
+fixture digest, provider and native turn pipeline, with disposable workspaces,
+six execution requests/eight tool actions/600 seconds per arm, no provider retry,
+no failover and recursion budget zero. A separate host-controlled unittest command
+requires strong network-isolating sandbox execution before and after the turn.
+Initial tests must fail; final tests must pass without changing test sources,
+Python file layout or the nonzero test count. Fixture changes between arms cannot
+support a refinement. The existing intervention/artifact/refiner/undo path remains
+shared with tool-free probes. Temporary files, indices, DB and per-trial private
+workspace state are closed/removed even on rejection; borrowed clients stay open.
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| Medium | High | `composition/learn.py:run_coding_trial` validation | Timestamp pyc can reuse pre-edit code for same-size edits within one second | Incorrect learning outcome despite changed source | Independent verification uses a fresh external pycache prefix with bytecode writes disabled | Actual turn changes `a-b` to same-size `a+b`; real bubblewrap test fails before and passes after |
+
+Focused proof: 24 learn/architecture tests passed, including real strong-sandbox
+verification, test-tampering rejection, fixture drift, recursion/retry rejection,
+unsafe paths, missing sandbox, application/history/undo and state cleanup. The
+scripted model in that check is deterministic; this is not live Qwen4 learning
+proof. The separate opt-in live experiment remains required. No new dependency,
+store, global configuration change or authorization bypass was introduced.
