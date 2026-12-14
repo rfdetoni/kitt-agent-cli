@@ -159,7 +159,8 @@ class DeterministicFallbackPlanner:
         symbols = self.extractor.extract_symbols(prompt)
         constraints = self.extractor.extract_constraints(prompt)
 
-        intent: TaskIntent = 'IMPLEMENT'
+        # Missing evidence of a mutation must not make the completion guard demand one.
+        intent: TaskIntent = 'ASK'
         prompt_lower = prompt.lower()
         creation_request = is_workspace_creation_request(prompt)
         mutation_request = is_workspace_mutation_request(prompt)

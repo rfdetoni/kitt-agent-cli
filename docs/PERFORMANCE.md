@@ -777,3 +777,17 @@ the original exception remains chained for controlled diagnostics. A completion
 failure keeps the durable reservation unresolved and explicitly requires inspection
 before retrying. No extra IO, lock, database or retry was introduced. This closes
 one real dependency boundary; the remaining turn/application migration is open.
+
+### Read requests must not acquire implementation requirements
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| High | High | `context_filter/fallback.py:DeterministicFallbackPlanner.generate_task` | Unclassified file requests defaulted to IMPLEMENT | A real CLI read triggered the completion guard to demand a write and the model changed the disposable fixture | Default to ASK unless an existing explicit intent rule establishes a different task; existing mutation rules and creation verification remain | Read/list/search regressions reject mutation requirements and write tools; real CLI reads in two requests with all fixture files unchanged |
+
+The earlier CLI capture is rejected despite its weak harness success flag: it
+checked quoted output without checking file preservation. The strengthened check
+requires every fixture source to remain identical. The fix changes only the
+fallback label: no permissions, approval checks, filesystem checks, retries,
+resource ownership or concurrency mechanisms were relaxed. Ambiguous local-only
+requests now require an explicit action rather than receiving write authority by
+default. Full validation: 1,179 passed, 8 environment skips, 145 subtests passed.

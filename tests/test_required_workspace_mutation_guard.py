@@ -294,6 +294,25 @@ class RequiredWorkspaceMutationGuardTests(unittest.TestCase):
 
         self.assertFalse(requires_workspace_mutation(processor, cmd))
 
+    def test_unclassified_file_request_cannot_require_a_mutation(self):
+        from kitt.context_filter.fallback import DeterministicFallbackPlanner
+
+        planner = DeterministicFallbackPlanner()
+        for prompt in (
+            "Read calc.py using the native kitt_runtime function with operation repo.read. Quote its contents and stop.",
+            "List the files under src/.",
+            "Search calc.py for the add symbol.",
+        ):
+            with self.subTest(prompt=prompt):
+                task = planner.generate_task(prompt)
+                plan = planner.generate_plan(task)
+                processor = SimpleNamespace(session_state=SimpleNamespace(last_task=task))
+                self.assertEqual(task.intent, "ASK")
+                self.assertFalse(requires_workspace_mutation(processor, SimpleNamespace(prompt=prompt, mode="auto")))
+                self.assertTrue(set(plan.enabled_tools).isdisjoint({"write_file", "apply_patch", "run_command"}))
+
+        self.assertEqual(planner.generate_task("Create a configuration file").intent, "IMPLEMENT")
+
 
 if __name__ == "__main__":
     unittest.main()
