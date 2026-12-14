@@ -141,6 +141,7 @@ def test_coding_trial_executes_real_turn_and_verifies_unchanged_tests(tmp_path, 
     }, "Fix calc.py", "Read and fix the arithmetic.")
     assert result["validation_ok"] is (not tamper_tests), json.dumps(result)
     assert result["model_calls"] == 2
+    assert result["execution_budget"]["budget"]["max_model_calls"] == 6
     assert result["initial_validation"]["returncode"] != 0
     if tamper_tests:
         assert not result["unchanged_tests"] and result["validation"] is None
@@ -149,6 +150,38 @@ def test_coding_trial_executes_real_turn_and_verifies_unchanged_tests(tmp_path, 
         assert result["validation"]["sandbox_strong"]
         assert result["unchanged_tests"] and result["unchanged_layout"]
     assert not list((tmp_path / "private" / "workspaces").iterdir())
+
+
+def test_coding_trial_stops_transport_at_model_call_budget(tmp_path, monkeypatch):
+    import json
+    from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+    from kitt.composition.learn import run_coding_trial
+    from kitt.domain.entities import ModelProfile
+    from kitt.security.execution_sandbox import ExecutionSandbox
+    if not ExecutionSandbox(tmp_path).is_strong_available("workspace-write"):
+        pytest.skip("Real OS sandbox integration; fail-closed is covered separately")
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+
+    class Client:
+        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture")
+        retry_policy = RetryPolicy(RetryConfig(max_retries=0))
+        calls = 0
+
+        def chat_stream(self, messages, **kwargs):
+            self.calls += 1
+            yield '<kitt-tool>' + json.dumps({"name": "kitt_runtime", "arguments": {
+                "operation": "repo.write_file", "arguments": {"path": "calc.py",
+                    "content": f"def add(a,b): return a-b\n# attempt {self.calls}\n"}}}) + '</kitt-tool>'
+
+    client = Client()
+    result = run_coding_trial(client, {
+        "calc.py": "def add(a,b): return a-b\n",
+        "test_calc.py": "import unittest\nfrom calc import add\nclass Tests(unittest.TestCase):\n def test_add(self): self.assertEqual(add(2,3),5)\n",
+    }, "Fix calc.py", "Read the sources.")
+    assert client.calls == 6
+    assert client.calls == result["model_calls"]
+    assert result["terminal_event"] == "TurnBlocked"
+    assert not result["validation_ok"]
 
 
 def test_coding_probe_refuses_missing_strong_sandbox_before_model_calls(tmp_path, monkeypatch):

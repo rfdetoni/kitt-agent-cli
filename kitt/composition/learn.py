@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from kitt.composition.turn import build_turn_processor
+from kitt.core.agent_runtime import install_agent_engineering
 from kitt.core.autonomy_policy import AutonomyPolicy
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.turn_command import TurnCommand
@@ -61,7 +62,7 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
         history = HistoryService(str(root), db=db, persistence_enabled=False)
         conversation = history.new_conversation()
         processor = build_turn_processor(str(root), context_client=client, execution_client=client,
-            history_service=history, config=RuntimeConfig(persistence_enabled=False, semantic_mode="auto",
+            history_service=history, config=RuntimeConfig(persistence_enabled=False, semantic_mode="local",
                 max_model_calls_per_turn=6, max_tool_calls_per_turn=8, max_turn_duration_seconds=600,
                 provider_failover_enabled=False, max_output_limit_recoveries=0))
         cleanup.callback(processor.registry.close)
@@ -82,11 +83,12 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
             raise ValueError("Coding fixture must start with failing, discoverable unittest tests in the sandbox")
         processor.registry.policy.autonomy = AutonomyPolicy.preset("autonomous")
         processor.event_ledger = EventLedger(db)
-        processor._record_model_request = processor.event_ledger.append_model_request
+        install_agent_engineering(processor, processor.registry)
         prompt = (f"Implement the following coding task in this disposable fixture.\n{task}\n\n"
                   f"Harness guidance:\n{harness}\n\nKeep test files unchanged. "
                   "Run python3 -m unittest discover -v to validate the changes.")
-        events = list(processor.run_turn(TurnCommand(conversation["id"], prompt)))
+        command = TurnCommand(conversation["id"], prompt)
+        events = list(processor.run_turn(command))
         requests = [event.payload for event in processor.event_ledger.events(conversation["id"], limit=10000)
                     if event.event_type == "ModelRequestPrepared"]
         unchanged_tests = all(fs.read_text(path, max_bytes=16000)[0] == text for path, text in tests.items())
@@ -104,7 +106,9 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
                       and not validation.timed_out and not validation.cancelled
                       and test_count(validation) == test_count(initial))
         changed = {path: fs.read_text(path, max_bytes=16000)[0] for path in normalized if path not in tests}
-        return {"validation_ok": passed, "model_calls": len(requests),
+        budget = processor.execution_budget_snapshots[command.turn_id]
+        return {"validation_ok": passed, "model_calls": budget["usage"]["direct_model_calls"],
+            "execution_budget": budget,
             "input_tokens": sum(TokenCounter.count_tokens(json.dumps(request, ensure_ascii=False)) for request in requests),
             "fixture_sha256": hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest(),
             "unchanged_tests": unchanged_tests, "unchanged_layout": unchanged_layout,

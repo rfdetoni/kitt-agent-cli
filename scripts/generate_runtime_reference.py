@@ -30,7 +30,8 @@ trials; `kitt learn undo ID` restores the prior harness revision. Tool-free mani
 use `name`, `task`, `expected`, `candidate`, `recursion_budget: 0`. Coding manifests
 replace `expected` with `fixture`, a map of 2..16 relative Python paths to file
 contents (32KB total), including `test_*.py` unittest tests that initially fail.
-Each arm runs the normal turn/tool pipeline in a fresh disposable workspace;
+Each arm uses the normal journal and enforced execution budget (six model calls,
+eight tool actions, 600 seconds), with local semantic planning in a fresh workspace;
 independent before/after unittest runs require a strong OS sandbox, unchanged
 tests/layout and equal nonzero test counts. Both arms must pass the same fixture
 and use fewer estimated input tokens before a candidate is composed. Retries and

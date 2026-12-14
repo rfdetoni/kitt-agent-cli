@@ -748,3 +748,18 @@ committed. The wider Lean mission, especially architectural migration, is open.
 23 focused compaction/feedback/lean tests passed. The warning includes no history,
 exception message or traceback. It changes neither scheduling thresholds nor
 resource ownership, transaction/CAS behavior, bounded queueing or permissions.
+
+### Enforce the coding-probe execution wallet
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| High | High | `composition/learn.py:run_coding_trial` | Standalone composition set limits without installing the runtime journal that creates the execution wallet | A live comparison ran eight/seven execution requests before rejecting the outcomes | Install the existing native runtime lifecycle, use its actual wallet snapshot for call counts and keep local semantic planning identical in both arms | A scripted model performs six distinct mutations; a seventh request is blocked before transport. 40 learn/budget/architecture tests pass |
+
+The earlier real two-arm experiment corrected both modules and passed independent
+strong-sandbox tests, but was rejected as noncomparable and applied no refinement.
+Its negative evidence remains private and unchanged. The wallet now enforces
+six model calls/eight tools/600 seconds rather than checking only after execution.
+No second budget implementation, retry allowance, new dependency or global state
+was added. Existing durable journal, cancellation, capability and cleanup paths
+remain shared with ordinary runtime execution. Prepared-request records remain
+host estimates; actual call counts come from the execution wallet, not record count.
