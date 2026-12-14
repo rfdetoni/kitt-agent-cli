@@ -16,6 +16,14 @@ from kitt.runtime.models import RuntimeOperationSpec, SafeRuntimeResult
 from kitt.runtime.operations import OPERATION_REGISTRY, OPERATION_SPECS
 
 
+# Policy aliases describe authority, not argument compatibility.
+_SCHEMA_DELEGATES = frozenset({
+    "repo.read", "repo.search", "repo.write_file", "repo.create_directory",
+    "patch.apply", "process.run", "artifacts.store", "artifacts.read",
+    "children.spawn", "sandbox.python",
+})
+
+
 class SafeRuntime(_core.SafeRuntime):
     """SafeRuntime facade adding optional semantic/security and filesystem adapters."""
 
@@ -296,10 +304,17 @@ class SafeRuntime(_core.SafeRuntime):
             for name in requested:
                 spec = OPERATION_SPECS[name]
                 tool = spec.policy_tool_action
-                definitions = self.registry.get_tool_definitions([tool]) if self.registry is not None and tool else []
+                definitions = (
+                    self.registry.get_tool_definitions([tool])
+                    if self.registry is not None and tool and name in _SCHEMA_DELEGATES
+                    else []
+                )
+                arguments = definitions[0].get("args") if definitions else None
                 disclosed.append({"operation": name, "required_capability": spec.required_capability,
-                    "arguments": definitions[0]["args"] if definitions else {},
-                    "authorized": spec.required_capability is None or spec.required_capability in capabilities})
+                    "arguments": arguments,
+                    "schema_source": tool if arguments is not None else None,
+                    "schema_status": "delegate" if arguments is not None else "unavailable",
+                    "capability_permitted": spec.required_capability is None or spec.required_capability in capabilities})
             sandbox = getattr(getattr(self.registry, "process_runner", None), "sandbox", None)
             strong_sandbox = bool(
                 sandbox is not None and sandbox.is_strong_available("workspace-write")
@@ -319,6 +334,7 @@ class SafeRuntime(_core.SafeRuntime):
                 "host_tool": "kitt_runtime",
                 "operations": sorted(OPERATION_SPECS),
                 "disclosed": disclosed,
+                "authorization": "Capability presence is informational; every execution still requires host policy, path scope and any approval or sandbox checks.",
                 "features": ["repo.batch_read", "repo.ref.create", "repo.ref.read",
                              "repo.ref.write", "plan.patch", "plan.inspect", "sandbox.python",
                              "sandbox.run", "test.run", "git.action", "mcp.discover", "mcp.describe",
