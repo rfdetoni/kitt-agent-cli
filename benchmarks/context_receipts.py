@@ -64,10 +64,6 @@ def main():
             raise SystemExit("Repeated-read workload changed")
         if result["input_tokens"] > baseline["input_tokens"] * 0.9:
             raise SystemExit("Repeated-read input reduction is below 10%")
-        import os as _os
-
-        if _os.environ.get("GITHUB_ACTIONS") == "true":
-            print("::notice title=critical contracts::context_receipts ok", flush=True)
 
 
 if __name__ == "__main__":

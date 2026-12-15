@@ -23,10 +23,6 @@ def main() -> int:
         print("\n".join(failures), file=sys.stderr)
         return 1
     print("clean-room production-source guard: OK")
-    import os as _os
-
-    if _os.environ.get("GITHUB_ACTIONS") == "true":
-        print("::notice title=critical contracts::cleanroom ok", flush=True)
     return 0
 
 

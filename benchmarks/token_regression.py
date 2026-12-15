@@ -43,11 +43,9 @@ def startup(samples=3):
             "samples_ms": [round(n, 2) for n in durations], "kitt_modules": counts}
 
 
-def _check(condition, code, detail=""):
+def _check(condition, detail=""):
     if not condition:
-        error = AssertionError(detail)
-        error.code = code
-        raise error
+        raise AssertionError(detail)
 
 
 def run_benchmark():
@@ -63,7 +61,9 @@ def run_benchmark():
     from kitt.history.service import HistoryService
 
     requests = []
-    content = "".join(f"line_{i:04d} = 'deterministic benchmark data'\n" for i in range(200))
+    # Double quotes: stable under ruff/black formatting when a formatter
+    # is on PATH (CI installs ruff), so the workload is deterministic.
+    content = "".join(f'line_{i:04d} = "deterministic benchmark data"\n' for i in range(200))
     operations = [("repo.write_file", {"path": f"file_{i}.py", "content": content}) for i in range(5)]
     operations += [("repo.read", {"path": f"file_{i}.py", "start_line": 1, "end_line": 200}) for i in range(4)]
 
@@ -115,22 +115,21 @@ def run_benchmark():
             events = list(processor.run_turn(TurnCommand(conversation["id"],
                 "Create file_0.py, file_1.py, file_2.py, file_3.py and file_4.py, "
                 "then read file_0.py through file_3.py to verify the contents.")))
-            _check(isinstance(events[-1], TurnCompleted), 11, f"{type(events[-1]).__name__}:{events[-1]!r:.200}")
-            _check(len(requests) == 10, 12, len(requests))
+            _check(isinstance(events[-1], TurnCompleted), f"{type(events[-1]).__name__}:{events[-1]!r:.200}")
+            _check(len(requests) == 10, len(requests))
             completed = [e for e in events if isinstance(e, ToolCompleted)]
-            _check(len(completed) == 9 and all(e.success for e in completed), 13, completed)
+            _check(len(completed) == 9 and all(e.success for e in completed), completed)
             for i in range(5):
                 actual = (Path(root) / f"file_{i}.py").read_text()
-                _check(actual == content, 14,
-                       f"file={i} len={len(actual)}/{len(content)} "
+                _check(actual == content, f"file={i} len={len(actual)}/{len(content)} "
                        f"head={actual[:40]!r} tail={actual[-40:]!r}")
             first_turn_requests = list(requests)
             first_turn_event_reads = list(event_reads)
             followup = list(processor.run_turn(TurnCommand(conversation["id"],
                 "Inspect file_0.py and report whether the previous verification succeeded.")))
-            _check(isinstance(followup[-1], TurnCompleted), 15, f"{type(followup[-1]).__name__}:{followup[-1]!r:.200}")
+            _check(isinstance(followup[-1], TurnCompleted), f"{type(followup[-1]).__name__}:{followup[-1]!r:.200}")
             followup_requests = requests[len(first_turn_requests):]
-            _check(bool(followup_requests), 16, "Follow-up turn did not reach the provider")
+            _check(bool(followup_requests), "Follow-up turn did not reach the provider")
         finally:
             processor.close()
             processor.registry.close()
@@ -166,26 +165,6 @@ def main():
         result = run_benchmark()
     except Exception as exc:
         print(f"::error title=token regression::{type(exc).__name__}: {exc}", flush=True)
-        # Annotation text is not reachable from automation and GitHub caps
-        # annotations per level; encode check index in warnings (1-6 for
-        # checks 11-16) and terminal event kind in notices (1-4).
-        detail = str(exc)
-        kinds = ["TurnFailed", "TurnBlocked", "TurnCancelled", "ToolCompleted"]
-        kind = next((i + 1 for i, k in enumerate(kinds) if detail.startswith(k)), 0)
-        check = getattr(exc, "code", 10) - 10
-        if detail.startswith("file="):
-            # warnings: file index + 1; notices: 1 shorter, 2 longer, 3 same length
-            import re as _re
-
-            match = _re.match(r"file=(\d+) len=(\d+)/(\d+)", detail)
-            if match:
-                file_index, actual_len, expected_len = map(int, match.groups())
-                check = file_index + 1
-                kind = 1 if actual_len < expected_len else 2 if actual_len > expected_len else 3
-        for index in range(max(0, min(check, 9))):
-            print(f"::warning title=token check::{index}", flush=True)
-        for index in range(kind):
-            print(f"::notice title=token kind::{index}", flush=True)
         raise
     encoded = json.dumps(result, indent=2) + "\n"
     if args.output:
@@ -210,10 +189,6 @@ def main():
             for failure in failures:
                 print(f"::error title=token regression::{failure}", flush=True)
             parser.exit(1, "Lean regression gate failed: " + "; ".join(failures) + "\n")
-        import os as _os
-
-        if _os.environ.get("GITHUB_ACTIONS") == "true":
-            print("::notice title=critical contracts::token_regression ok", flush=True)
 
 
 if __name__ == "__main__":

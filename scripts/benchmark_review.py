@@ -78,7 +78,3 @@ if __name__ == "__main__":
     if not 1 <= options.iterations <= 1000 or not 1 <= options.file_bytes <= 4096:
         parser.error("iterations must be 1..1000 and file-bytes 1..4096")
     print(json.dumps(run(options.iterations, options.file_bytes), sort_keys=True))
-    import os as _os
-
-    if _os.environ.get("GITHUB_ACTIONS") == "true":
-        print("::notice title=critical contracts::benchmark_review ok", flush=True)
