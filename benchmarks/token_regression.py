@@ -119,7 +119,11 @@ def run_benchmark():
             _check(len(requests) == 10, 12, len(requests))
             completed = [e for e in events if isinstance(e, ToolCompleted)]
             _check(len(completed) == 9 and all(e.success for e in completed), 13, completed)
-            _check(all((Path(root) / f"file_{i}.py").read_text() == content for i in range(5)), 14)
+            for i in range(5):
+                actual = (Path(root) / f"file_{i}.py").read_text()
+                _check(actual == content, 14,
+                       f"file={i} len={len(actual)}/{len(content)} "
+                       f"head={actual[:40]!r} tail={actual[-40:]!r}")
             first_turn_requests = list(requests)
             first_turn_event_reads = list(event_reads)
             followup = list(processor.run_turn(TurnCommand(conversation["id"],
@@ -169,6 +173,15 @@ def main():
         kinds = ["TurnFailed", "TurnBlocked", "TurnCancelled", "ToolCompleted"]
         kind = next((i + 1 for i, k in enumerate(kinds) if detail.startswith(k)), 0)
         check = getattr(exc, "code", 10) - 10
+        if detail.startswith("file="):
+            # warnings: file index + 1; notices: 1 shorter, 2 longer, 3 same length
+            import re as _re
+
+            match = _re.match(r"file=(\d+) len=(\d+)/(\d+)", detail)
+            if match:
+                file_index, actual_len, expected_len = map(int, match.groups())
+                check = file_index + 1
+                kind = 1 if actual_len < expected_len else 2 if actual_len > expected_len else 3
         for index in range(max(0, min(check, 9))):
             print(f"::warning title=token check::{index}", flush=True)
         for index in range(kind):
