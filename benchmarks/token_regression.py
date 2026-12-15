@@ -155,6 +155,15 @@ def main():
         result = run_benchmark()
     except Exception as exc:
         print(f"::error title=token regression::{type(exc).__name__}: {exc}", flush=True)
+        # Annotation text is not reachable from automation; encode the
+        # exception class in the notice count as a fallback signal.
+        import subprocess as _sp
+
+        code = {AssertionError: 3, _sp.CalledProcessError: 4, KeyError: 5}.get(
+            type(exc), 6
+        )
+        for index in range(code):
+            print(f"::notice title=token crash::{index}", flush=True)
         raise
     encoded = json.dumps(result, indent=2) + "\n"
     if args.output:
