@@ -100,6 +100,64 @@ def clear_warm_registry() -> None:
         _WARMED_MODELS.clear()
 
 
+# RustingStrata preserve-thinking: the server keeps earlier <think>
+# blocks in the rendered prefix (its template would drop them and
+# force a full prefill), but KITT history deliberately strips reasoning
+# before persistence. Bridge the two with a bounded, process-local,
+# never-persisted cache: think blocks captured from this session's own
+# streamed replies are reinserted on the wire only, keyed by session
+# scope + hash of the stripped assistant text they preceded. Nothing
+# here reaches the user, memory, ledger or disk; a restart simply
+# loses the cache and pays one full prefill.
+_THINK_LOCK = threading.Lock()
+_THINK_CACHE: Dict[str, str] = {}
+_MAX_THINK_ENTRIES = 64
+_MAX_THINK_CHARS = 65_536
+_THINK_BLOCK_RE = None
+
+
+def clear_think_cache() -> None:
+    """Test/operator reset for the in-memory think-block cache."""
+    with _THINK_LOCK:
+        _THINK_CACHE.clear()
+
+
+def _think_cache_key(scope: str, stripped_text: str) -> str:
+    return hashlib.sha256(
+        (scope + "\0" + stripped_text).encode("utf-8")).hexdigest()
+
+
+def _remember_think_blocks(scope: str, full_text: str) -> None:
+    global _THINK_BLOCK_RE
+    if not scope or "<think>" not in full_text:
+        return
+    import re as _re
+
+    if _THINK_BLOCK_RE is None:
+        _THINK_BLOCK_RE = _re.compile(r"<think>.*?</think>", _re.DOTALL)
+    blocks = _THINK_BLOCK_RE.findall(full_text)
+    if not blocks:
+        return
+    from kitt.domain.local_model import strip_thinking
+
+    stripped = strip_thinking(full_text)
+    if not stripped:
+        return
+    block = "".join(blocks)[:_MAX_THINK_CHARS]
+    with _THINK_LOCK:
+        key = _think_cache_key(scope, stripped)
+        if key not in _THINK_CACHE and len(_THINK_CACHE) >= _MAX_THINK_ENTRIES:
+            _THINK_CACHE.pop(next(iter(_THINK_CACHE)))
+        _THINK_CACHE[key] = block
+
+
+def _recall_think_blocks(scope: str, stripped_text: str) -> Optional[str]:
+    if not scope or not stripped_text:
+        return None
+    with _THINK_LOCK:
+        return _THINK_CACHE.get(_think_cache_key(scope, stripped_text))
+
+
 def _wait_for_local_kitt_proxy(
     base_url: str,
     cancellation: TransportCancellation,
@@ -201,7 +259,7 @@ def _with_retry(fn, max_retries: int = 3, base_delay: float = 0.5):
 class LLMClient:
     """Unified client delegating requests to protocol adapters."""
 
-    LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "local", "localai", "vllm"})
+    LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm"})
 
     def __init__(
         self,
@@ -278,7 +336,10 @@ class LLMClient:
 
     # Backends already known not to be llama.cpp: no native probe, no
     # slot scoping (Ollama/LM Studio/vLLM manage their own KV reuse).
-    _NON_LLAMA_LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "vllm"})
+    # RustingStrata answers /props like llama.cpp but has no
+    # cache_prompt/id_slot fields: never probe-promote or slot-scope it.
+    _NON_LLAMA_LOCAL_BACKENDS = frozenset(
+        {"ollama", "lmstudio", "vllm", "rustingstrata", "strata"})
     _CLOUD_BACKENDS = frozenset({
         "openai", "anthropic", "gemini", "google", "openrouter", "groq",
         "deepseek", "antigravity", "freellmapi", "kitt-reverse-proxy",
@@ -445,6 +506,26 @@ class LLMClient:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         root = server_root(base_url)
+        if backend in {"rustingstrata", "strata"}:
+            # Warm must never switch the loaded model: naming another
+            # known model in a chat request loads it. An unknown name
+            # is answered by the loaded model, so only skip when the
+            # profile model is a different *known* model. Discovery
+            # failure also skips: a warm is never worth a model swap.
+            try:
+                _req = urllib.request.Request(
+                    f"{root}/v1/models", headers=headers)
+                with secure_urlopen(
+                        _req, timeout=timeout, local_only=True) as _resp:
+                    _data = _json.loads(_resp.read(1_000_001).decode("utf-8"))
+                _ids = [
+                    item.get("id") for item in _data.get("data", [])
+                    if isinstance(item, dict) and item.get("id")
+                ]
+            except Exception:
+                return
+            if _ids and self.profile.model in _ids and self.profile.model != _ids[0]:
+                return
         if backend == "ollama" or (
                 self.profile.protocol or "").strip().lower() == "ollama-chat":
             # Documented Ollama preload: empty prompt loads the model;
@@ -464,6 +545,8 @@ class LLMClient:
                 "model": self.profile.model, "messages": messages,
                 "max_tokens": 1, "temperature": 0, "stream": False,
             }
+            if backend in {"rustingstrata", "strata"}:
+                payload["reasoning_effort"] = "none"
             if self._localish_endpoint(backend, base_url):
                 from kitt.adapters.providers.backends.local_server import (
                     acquire_slot, probe_llamacpp,
@@ -526,7 +609,7 @@ class LLMClient:
         any) provides it is an adapter detail. Fail-safe to None.
         """
         backend = str(getattr(profile, "backend", "") or "").strip().lower()
-        if backend not in {"llamacpp", "llama.cpp", "local", "localai"} and not getattr(
+        if backend not in {"llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai"} and not getattr(
                 profile, "supports_grammar", False):
             return None
         try:
@@ -934,7 +1017,38 @@ class LLMClient:
             _think = default_think(
                 effective_profile, action_round=bool(tool_definitions)
             )
-        if not is_kitt_proxy and is_local_profile(effective_profile):
+        _preserve_thinking = (
+            not is_kitt_proxy
+            and backend in {"rustingstrata", "strata"}
+            and is_local_profile(effective_profile)
+        )
+        _think_scope = str(
+            session_key
+            or (request_metadata or {}).get("conversation_id") or "")
+        if _preserve_thinking and _think_scope:
+            # Reinsert this session's own think blocks (in-memory only,
+            # see _remember_think_blocks) so the rendered prefix matches
+            # what the server generated and its prompt cache survives.
+            from kitt.domain.local_model import strip_thinking as _strip
+
+            _restored = []
+            for _message in messages:
+                if (
+                    isinstance(_message, dict)
+                    and _message.get("role") == "assistant"
+                    and isinstance(_message.get("content"), str)
+                    and "<think>" not in _message["content"]
+                ):
+                    _block = _recall_think_blocks(
+                        _think_scope, _strip(_message["content"]))
+                    if _block:
+                        _message = {
+                            **_message,
+                            "content": _block + _message["content"],
+                        }
+                _restored.append(_message)
+            messages = _restored
+        if not is_kitt_proxy and is_local_profile(effective_profile) and not _preserve_thinking:
             # Consumed reasoning never re-enters history, on any route:
             # native-tool normalization strips it, the text route and
             # recovery appends may not. Strip assistant blocks here, at
@@ -1012,6 +1126,7 @@ class LLMClient:
             native_tools=_native_tools,
             structured_action=_structured_action,
             think=_think,
+            preserve_thinking=_preserve_thinking,
             # The text-envelope stop sequence only applies to the text
             # route; structured actions have no closing tag to stop on.
             sampling=sampling_for_profile(
@@ -1073,12 +1188,17 @@ class LLMClient:
                             cooldown_key, self.retry_policy.delay_seconds(exc, 0)
                         )
                     raise
+        _capture_parts: list = []
+        _capture_chars = 0
         try:
             for chunk in self.retry_policy.execute_with_retry(
                 cancellable_stream,
                 on_attempt=attempt_callback,
                 wait_fn=cancellation.wait,
             ):
+                if _preserve_thinking and _think_scope and _capture_chars <= 262_144:
+                    _capture_parts.append(chunk)
+                    _capture_chars += len(chunk)
                 if trace_summary is not None:
                     trace_summary.update(chunk)
                     trace_event(
@@ -1091,6 +1211,9 @@ class LLMClient:
                         chunk=summarize_trace_text(chunk),
                     )
                 yield chunk
+            if _capture_parts:
+                _remember_think_blocks(
+                    _think_scope, "".join(_capture_parts))
         except Exception as exc:
             if trace_summary is not None:
                 trace_event(

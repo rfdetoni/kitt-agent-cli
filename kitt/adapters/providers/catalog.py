@@ -71,6 +71,18 @@ BUILTIN_PROVIDERS: List[ProviderDescriptor] = [
         source="builtin",
     ),
     ProviderDescriptor(
+        id="rustingstrata",
+        name="RustingStrata",
+        protocol="rustingstrata",
+        base_url="http://127.0.0.1:8080/v1",
+        env_vars=("RUSTINGSTRATA_HOST",),
+        auth_methods=("api_key",),
+        local=True,
+        supports_model_discovery=True,
+        supports_custom_base_url=True,
+        source="builtin",
+    ),
+    ProviderDescriptor(
         id="kitt-reverse-proxy",
         name="KITT Reverse Proxy",
         protocol="kitt-reverse-proxy",

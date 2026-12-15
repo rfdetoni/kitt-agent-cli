@@ -124,7 +124,7 @@ def resolve_openai_profile_defaults(
 ) -> dict:
     """Resolve context window, output budget, capabilities and timeout for OpenAI-compatible profiles."""
     proto = (protocol or "").strip().lower()
-    if proto not in {"openai-chat-completions", "openai-compatible", "llamacpp"}:
+    if proto not in {"openai-chat-completions", "openai-compatible", "llamacpp", "rustingstrata"}:
         return {}
 
     discovered: Optional[ModelDescriptor] = None
@@ -133,6 +133,7 @@ def resolve_openai_profile_defaults(
         with _DISCOVERED_MODELS_LOCK:
             discovered = _DISCOVERED_MODELS_CACHE.get(cache_key)
         if discovered is None:
+            res = None
             try:
                 res = OpenAIChatAdapter().list_models(
                     base_url=base_url,
@@ -146,6 +147,49 @@ def resolve_openai_profile_defaults(
                             break
             except Exception:
                 discovered = None
+            if proto == "rustingstrata":
+                # Same constraint as llamacpp below: /props facts via
+                # local_server, no subclass import. Only the loaded
+                # model (alias, else first listed) owns the /props
+                # window; schema/grammar are server properties.
+                from dataclasses import replace as _replace
+
+                from kitt.adapters.providers.backends.local_server import (
+                    descriptor_from_props,
+                    probe_llamacpp,
+                )
+
+                props = probe_llamacpp(base_url, api_key, timeout=0.5,
+                                       force=True)
+                if discovered is not None:
+                    _loaded_id = (
+                        props.model_id if props is not None else None
+                    ) or (
+                        res.models[0].id
+                        if res is not None and res.models else None)
+                    loaded = (
+                        discovered.id == _loaded_id
+                        if _loaded_id else True)
+                    discovered = _replace(
+                        discovered,
+                        context_window=(
+                            props.context_window
+                            if loaded and props is not None
+                            and props.context_window
+                            else discovered.context_window),
+                        supports_json=True,
+                        supports_grammar=True,
+                        quantization=(
+                            props.quantization
+                            if loaded and props is not None
+                            and props.quantization
+                            else discovered.quantization),
+                    )
+                elif props is not None:
+                    discovered = _replace(
+                        descriptor_from_props(
+                            props, provider_id="rustingstrata"),
+                        supports_json=True, supports_grammar=True)
             if proto == "llamacpp":
                 # Native /props facts without importing the subclass
                 # adapter here (that would cycle the import graph).
@@ -243,6 +287,37 @@ def _response_usage(body: dict) -> dict:
 
 class OpenAIChatAdapter:
     """Adapter for OpenAI Chat Completions API (/v1/chat/completions)."""
+
+    # Sampling keys this server family accepts on the wire. The generic
+    # OpenAI surface stays minimal; local-server subclasses widen it to
+    # the fields their server documents (never send unaccepted fields).
+    sampling_keys: Tuple[str, ...] = ("top_p", "seed")
+
+    def _prepare_payload(self, request: LLMRequest, payload: dict) -> None:
+        """Server-family payload adjustments (think fields, schema subset)."""
+
+    def _acquire_cache_lease(self, request: LLMRequest, payload: dict):
+        """Pin server prompt-cache state for this request, or None.
+
+        Default: llama.cpp ``cache_prompt``/pinned ``id_slot``, only
+        when /props positively identifies llama.cpp. Subclasses whose
+        server caches by prefix/history alone override to send nothing.
+        """
+        if not request.conversation_key:
+            return None
+        from kitt.adapters.providers.backends.local_server import (
+            acquire_slot, probe_llamacpp,
+        )
+
+        props = probe_llamacpp(request.base_url, request.api_key)
+        if props is None:
+            return None
+        payload["cache_prompt"] = True
+        lease = acquire_slot(
+            request.base_url, request.conversation_key, props.total_slots)
+        if lease is not None:
+            payload["id_slot"] = lease.slot
+        return lease
 
     def _emit_non_stream_response(
         self,
@@ -361,7 +436,10 @@ class OpenAIChatAdapter:
             if request.native_tools else []
         )
         formatted_messages.extend(
-            normalize_native_tool_messages(request.messages) if tools else request.messages
+            normalize_native_tool_messages(
+                request.messages,
+                preserve_thinking=request.preserve_thinking,
+            ) if tools else request.messages
         )
 
         payload = {
@@ -390,9 +468,10 @@ class OpenAIChatAdapter:
 
             payload["grammar"] = action_envelope_grammar(
                 max_actions=MAX_PACKED_ACTIONS)
-        for _key in ("top_p", "seed"):
+        for _key in self.sampling_keys:
             if _key in (request.sampling or {}):
                 payload[_key] = request.sampling[_key]
+        self._prepare_payload(request, payload)
         if tools:
             # Parallel calls are bounded host-side: the loop executes a pack
             # only when every call is independent read-only (max 4).
@@ -401,20 +480,7 @@ class OpenAIChatAdapter:
         # this request to a conversation AND /props positively identifies
         # a llama.cpp server. Unknown slot count -> cache_prompt only,
         # the server picks the slot. Any probe failure adds nothing.
-        slot_lease = None
-        if request.conversation_key:
-            from kitt.adapters.providers.backends.local_server import (
-                acquire_slot, probe_llamacpp,
-            )
-
-            props = probe_llamacpp(request.base_url, request.api_key)
-            if props is not None:
-                payload["cache_prompt"] = True
-                slot_lease = acquire_slot(
-                    request.base_url, request.conversation_key,
-                    props.total_slots)
-                if slot_lease is not None:
-                    payload["id_slot"] = slot_lease.slot
+        slot_lease = self._acquire_cache_lease(request, payload)
         if request.usage_callback is not None:
             payload["stream_options"] = {"include_usage": True}
 
@@ -461,6 +527,27 @@ class OpenAIChatAdapter:
                             max_actions=MAX_PACKED_ACTIONS)
                     else:
                         compat_payload["response_format"] = {"type": "json_object"}
+                    resp_cm = _open_stream(compat_payload)
+                elif e.code == 400 and "grammar" in payload and request.structured_action:
+                    # Grammar rejected (build without GBNF, parse quirk):
+                    # retry once with the equivalent JSON Schema from the
+                    # same canonical envelope, subset-sanitized. Never
+                    # degrade to free-form json_object (no guarantee).
+                    from kitt.adapters.providers.constrained import (
+                        action_envelope_schema, json_schema_subset,
+                    )
+
+                    compat_payload = dict(payload)
+                    compat_payload.pop("grammar", None)
+                    compat_payload["response_format"] = {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "kitt_result",
+                            "schema": json_schema_subset(
+                                action_envelope_schema(
+                                    max_actions=MAX_PACKED_ACTIONS)),
+                        },
+                    }
                     resp_cm = _open_stream(compat_payload)
                 elif e.code == 400 and has_optional and any(h in body.lower() for h in _COMPAT_OPTIONAL_400_HINTS):
                     compat_payload = {
@@ -663,6 +750,7 @@ class OpenAIChatAdapter:
                                 max_output_tokens=max_out,
                                 supports_tools=supports_tools,
                                 supports_reasoning=supports_reasoning,
+                                supports_thinking=supports_reasoning,
                                 raw_metadata=item,
                             )
                             models.append(descriptor)

@@ -156,7 +156,9 @@ def _is_tool_feedback_message(content: Any) -> bool:
     return any(text.startswith(prefix) for prefix in _TOOL_FEEDBACK_PREFIXES)
 
 
-def normalize_native_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def normalize_native_tool_messages(
+    messages: List[Dict[str, Any]], *, preserve_thinking: bool = False,
+) -> List[Dict[str, Any]]:
     """Restore native assistant.tool_calls -> tool(tool_call_id) from KITT's text loop."""
     normalized: List[Dict[str, Any]] = []
     pending: List[Tuple[str, str]] = []  # (call_id, name) awaiting results
@@ -203,7 +205,7 @@ def normalize_native_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[
                 normalized.append(tool_msg)
                 continue
             pending = []
-        if role == "assistant" and isinstance(content, str):
+        if role == "assistant" and isinstance(content, str) and not preserve_thinking:
             from kitt.domain.local_model import strip_thinking
             content = strip_thinking(content)
         clean: Dict[str, Any] = {"role": role, "content": content}

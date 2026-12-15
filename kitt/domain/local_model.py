@@ -12,10 +12,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
-LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "local", "localai", "vllm"})
+LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm"})
 # Backends whose adapter can emit native function calls today.
 NATIVE_TOOL_BACKENDS = frozenset({
-    "ollama", "lmstudio", "llamacpp", "llama.cpp", "local", "localai", "vllm",
+    "ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm",
     "openai", "openrouter", "deepseek", "groq", "together", "mistral",
 })
 DEFAULT_MAX_OUTPUT_TOKENS = 1200  # historical ModelProfile default
@@ -33,7 +33,8 @@ def is_local_profile(profile: Any) -> bool:
     endpoint = str(getattr(profile, "base_url", "") or "").strip()
     if not endpoint:
         return (backend == "ollama" and protocol in {"", "ollama-chat", "ollama-generate"}) or (
-            backend in {"llamacpp", "llama.cpp"} and protocol in {"", "llamacpp"})
+            backend in {"llamacpp", "llama.cpp"} and protocol in {"", "llamacpp"}) or (
+            backend in {"rustingstrata", "strata"} and protocol in {"", "rustingstrata"})
     # Manual host extraction: domain layer may not import urllib.
     match = re.match(r"^(https?)://([^/:?#\[\]]+|\[[^\]]+\])", endpoint)
     if not match:
@@ -211,7 +212,7 @@ def capabilities_for_profile(profile: Any, *, profile_name: str = ""):
         tier="small" if window <= 16384 else "large",
         input_context_limit=window,
         max_output_tokens=effective_max_output_tokens(profile),
-        supports_json=bool(getattr(profile, "supports_json", False)) or backend == "ollama",
+        supports_json=bool(getattr(profile, "supports_json", False)) or backend in {"ollama", "rustingstrata", "strata"},
         supports_native_tools=native,
         tool_call_reliability=0.85 if native else (0.6 if getattr(profile, "supports_tools", False) else 0.45),
         code_edit_score=round(window_score, 2),

@@ -9,6 +9,7 @@ from kitt.adapters.providers.backends.anthropic import AnthropicAdapter
 from kitt.adapters.providers.backends.gemini import GeminiAdapter
 from kitt.adapters.providers.backends.openai_compatible import OpenAICompatibleAdapter
 from kitt.adapters.providers.backends.llamacpp import LlamaCppAdapter
+from kitt.adapters.providers.backends.rustingstrata import RustingStrataAdapter
 from kitt.adapters.providers.backends.kitt_reverse_proxy import KittReverseProxyAdapter as _NativeKittReverseProxyAdapter
 
 
@@ -39,5 +40,6 @@ __all__ = [
     "GeminiAdapter",
     "OpenAICompatibleAdapter",
     "LlamaCppAdapter",
+    "RustingStrataAdapter",
     "KittReverseProxyAdapter",
 ]

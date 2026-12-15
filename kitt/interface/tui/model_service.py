@@ -400,6 +400,8 @@ def _provider_defaults(provider: str) -> tuple[str, str]:
         "freellmapi": ("http://127.0.0.1:3001", os.environ.get("FREELLMAPI_API_KEY", "")),
         "ollama": (os.environ.get("OLLAMA_HOST", "http://localhost:11434"), ""),
         "lmstudio": (os.environ.get("LMSTUDIO_HOST", "http://localhost:1234"), ""),
+        "llamacpp": (os.environ.get("LLAMA_CPP_HOST", "http://localhost:8080"), ""),
+        "rustingstrata": (os.environ.get("RUSTINGSTRATA_HOST", "http://127.0.0.1:8080/v1"), ""),
         "openai": ("https://api.openai.com", os.environ.get("OPENAI_API_KEY", "")),
         "anthropic": ("https://api.anthropic.com", os.environ.get("ANTHROPIC_API_KEY", "")),
         "gemini": ("https://generativelanguage.googleapis.com", os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY", "")),

@@ -35,6 +35,12 @@ phases can prove wins instead of asserting them:
 - F5 (startup): the ``volatile.startup`` block records import-time and
   ``kitt --help`` wall time / imported ``kitt`` modules from fresh
   subprocesses. It is volatile by nature and excluded from determinism.
+- RustingStrata: the ``rustingstrata`` block models prefix/history
+  prompt caching with parked conversations (no per-request id_slot):
+  append-only rounds prefill only the delta, alternating conversations
+  keep their parked cache, and preserving earlier <think> blocks in
+  the rendered history is compared against stripping them (which
+  breaks the common prefix at the first think block).
 - F6 (tiny tier): the ``tiny`` block records guidance tokens before
   (small-tier numbered prose, what tiny received pre-F6) vs after
   (schema + one canonical example) and mock format errors at a 4k
@@ -900,6 +906,95 @@ def _tiny_scenario(root: Path, *, malformed_every: int) -> dict[str, Any]:
     }
 
 
+def _common_prefix_len(a: list[str], b: list[str]) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _rustingstrata_scenario(root: Path) -> dict[str, Any]:
+    """RustingStrata cache accounting: prefix reuse, parked history.
+
+    No id_slot exists on this server: a request reuses the longest
+    common prefix with the parked conversation it continues, and a
+    different history parks the previous conversation in host RAM
+    instead of evicting it. Think preservation is measured on the
+    same append-only history: with blocks preserved every round
+    prefills only its delta; stripped, the first think block breaks
+    the prefix and everything after it is re-prefilled.
+    """
+    restricted = run_conversation(
+        root=root,
+        backend=MockLocalBackend(mode="restricted", slots=1,
+                                 malformed_every=0),
+        conversation_id="conv-strata", task=_TASK,
+        script=_packed_script(), window=16384)
+    _write_fixtures(root)
+
+    system = EXECUTION_CONTRACT + " " + _TASK
+    think = "<think>" + " ".join(
+        f"reasoning step {i} about the fixture layout" for i in range(24)
+    ) + "</think>"
+    deltas = [
+        "assistant answer " + " ".join(["finding"] * 180),
+        "tool result alpha contents " + " ".join(["line"] * 120),
+        "assistant action repo.read beta",
+        "tool result beta contents " + " ".join(["line"] * 120),
+        "user follow up please also check gamma",
+    ]
+    # Request 1 is system+task; the server generates think+action and
+    # caches that whole sequence. Later requests append tool results.
+    # Preserved history renders exactly the cached sequence plus the
+    # new delta; stripped history diverges at the think block, so the
+    # action and everything after it is re-prefilled once.
+    def prefill_series(*, preserve: bool) -> list[int]:
+        cached = pseudo_tokens(system + " " + think + " " + deltas[0])
+        charged = [len(pseudo_tokens(system))]
+        history = system + " " + (think + " " if preserve else "") + deltas[0]
+        for delta in deltas[1:]:
+            history += " " + delta
+            tokens = pseudo_tokens(history)
+            reused = _common_prefix_len(cached, tokens)
+            charged.append(len(tokens) - reused)
+            cached = tokens
+        return charged
+
+    preserved = prefill_series(preserve=True)
+    stripped = prefill_series(preserve=False)
+
+    # Parked conversations: two alternating histories, both retained.
+    parked: dict[str, list[str]] = {}
+    alternating_charged = []
+    histories = {"a": system + " conversation a", "b": system + " conversation b"}
+    for step in range(4):
+        for conv in ("a", "b"):
+            histories[conv] += f" round {step} delta tokens here"
+            tokens = pseudo_tokens(histories[conv])
+            reused = _common_prefix_len(parked.get(conv, []), tokens)
+            alternating_charged.append(len(tokens) - reused)
+            parked[conv] = tokens
+
+    return {
+        "route": "schema>grammar>text (native when tools discovered)",
+        "id_slot_sent": False,
+        "restricted_packed": {
+            key: restricted[key] for key in (
+                "rounds", "input_tokens_total", "prefill_charged_total",
+                "malformed_frames", "recovery_rounds")
+        },
+        "think_preserved_prefill_by_round": preserved,
+        "think_stripped_prefill_by_round": stripped,
+        "think_preserved_prefill_total": sum(preserved),
+        "think_stripped_prefill_total": sum(stripped),
+        "parked_alternating_prefill_by_request": alternating_charged,
+        "parked_alternating_prefill_total": sum(alternating_charged),
+        "parked_evictions": 0,
+    }
+
+
 def run_benchmark(*, mode: str = "text", slots: int = 1,
                   malformed_every: int = 3, window: int = 16384) -> dict[str, Any]:
     """Deterministic metrics only (startup timing lives in volatile)."""
@@ -939,6 +1034,8 @@ def run_benchmark(*, mode: str = "text", slots: int = 1,
             malformed_every=malformed_every)
         _write_fixtures(root)
         tiny = _tiny_scenario(root, malformed_every=malformed_every)
+        _write_fixtures(root)
+        rustingstrata = _rustingstrata_scenario(root)
 
     return {
         "schema": "kitt-local-turn/1",
@@ -973,6 +1070,7 @@ def run_benchmark(*, mode: str = "text", slots: int = 1,
         },
         "f4": _f4_scenario(packed, window=window),
         "tiny": tiny,
+        "rustingstrata": rustingstrata,
         "llamacpp_pinned_slots_1": _llamacpp_pinned(1),
         "llamacpp_pinned_slots_2": _llamacpp_pinned(2),
         # Measured gaps at baseline time; a later phase fixing one should

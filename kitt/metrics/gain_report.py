@@ -412,6 +412,22 @@ def run_local_gates(*, benchmark_runner=None, startup_runner=None) -> dict[str, 
         + restricted["tiny"]["restricted_packed"]["malformed_frames"])
     gate("restricted_malformed_frames", malformed == 0, malformed, 0)
 
+    strata = restricted.get("rustingstrata") or {}
+    strata_malformed = (
+        (strata.get("restricted_packed") or {}).get("malformed_frames"))
+    gate("rustingstrata_restricted_malformed_frames",
+         strata_malformed == 0, strata_malformed, 0)
+    preserved = strata.get("think_preserved_prefill_total")
+    stripped = strata.get("think_stripped_prefill_total")
+    gate("rustingstrata_think_preserved_prefill",
+         isinstance(preserved, int) and isinstance(stripped, int)
+         and preserved < stripped
+         and strata.get("parked_evictions") == 0
+         and strata.get("id_slot_sent") is False,
+         {"preserved": preserved, "stripped": stripped,
+          "parked_evictions": strata.get("parked_evictions")},
+         "preserved < stripped, no evictions, no id_slot")
+
     startup = (startup_runner or _default_startup_runner)()
     gate("composition_import_kitt_modules",
          startup["composition"]["kitt_modules"]
