@@ -1,8 +1,14 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 1.1.0 — local-first runtime, RustingStrata, and opt-in shell facade
+
+- Add first-class `RustingStrata` backend, constrained decoding (`schema`/`grammar`), llama.cpp slot routing, action packing, and lazy runtime composition (`PR #232`, `PR #233`).
+- Add native Ollama tool support, server capability discovery, window-tiered guidance, and sampling/eval improvements (`PR #231`).
+- Harden prompt authority, explicit host result channel, deduplication, provenance, expandable TUI thinking blocks (`Ctrl+O`), and CI contract checks (`PR #230`, `PR #234`, `PR #235`).
+- Add opt-in `ModelProfile.wire_format = "shell"` (`kitt-shell/v1`) virtual Unix dialect and GBNF/parser/redacted-ledger integration; retain `"json"` as default after controlled IQ2_XS A/B evaluation (`4/4` JSON vs `3/4` post-fix shell validation with `4/4` clean `TurnCompleted`, `0` policy violations, `3.83x` lower latency, `4.48x` fewer completion tokens; Phase 6 LoRA not triggered).
+
 ## 1.0.2 — lean v2 runtime and context optimization
 
-- Add opt-in `ModelProfile.wire_format = "shell"` (`kitt-shell/v1`) virtual Unix dialect and GBNF/parser/redacted-ledger integration; retain `"json"` as default after controlled IQ2_XS A/B evaluation (`4/4` JSON vs `3/4` post-fix shell validation with `4/4` clean `TurnCompleted`, `0` policy violations, `3.83x` lower latency, `4.48x` fewer completion tokens; Phase 6 LoRA not triggered).
 - Factor consumed tool results and mutations behind durable host receipts, compact tables, and reversible compaction tiers.
 - Route supported local prompt caches by conversation, calibrate input budgets from measured usage, and defer optional runtime extensions.
 - Enforce domain and application ownership boundaries, read-only fallback planning, and bounded native coding learn trials.
