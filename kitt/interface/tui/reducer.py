@@ -18,6 +18,7 @@ from kitt.core.turn_events import (
     ChildAgentProgress,
     ChildAgentFinished,
     ThinkingStarted,
+    ThinkingDelta,
     ThinkingCompleted,
     FilterCompleted,
     ContextResolved,
@@ -158,6 +159,7 @@ from kitt.interface.tui.reducer_handlers import (
     handle_turn_started,
     handle_contract_progress,
     handle_thinking_started,
+    handle_thinking_delta,
     handle_thinking_completed,
     handle_tool_proposed,
     handle_text_delta,
@@ -177,6 +179,8 @@ def reduce_ui_event(state: UIState, event: object) -> UIState:
         handle_contract_progress(state, event)
     elif isinstance(event, ThinkingStarted):
         handle_thinking_started(state, event)
+    elif isinstance(event, ThinkingDelta):
+        handle_thinking_delta(state, event)
     elif isinstance(event, ThinkingCompleted):
         handle_thinking_completed(state, event)
     elif isinstance(event, ToolCallProposed):

@@ -17,6 +17,9 @@ _REASONING_KEYS = frozenset(
         "chain_of_thought",
         "chainofthought",
         "cot",
+        # ThinkingDelta carries its chunk in `delta`; strip_reasoning only
+        # applies to thinking/reasoning events, so TextDelta is unaffected.
+        "delta",
     }
 )
 _SECRET_KEYS = frozenset(

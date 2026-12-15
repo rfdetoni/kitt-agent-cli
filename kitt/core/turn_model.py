@@ -20,6 +20,7 @@ from kitt.core.turn_helpers import _reverse_proxy_identity
 from kitt.core.turn_events import (
     TextDelta,
     ThinkingCompleted,
+    ThinkingDelta,
     ToolCallProposed,
 )
 from kitt.domain.entities import SemanticTask
@@ -502,6 +503,8 @@ class TurnModelMixin:
             thought_match = re.search(r"<think>(.*?)(?:</think>|$)", raw_text, re.DOTALL)
             thought_text = thought_match.group(1).strip() if thought_match else ""
             dur_ms = int((time.time() - (started_at or time.time())) * 1000)
+            if thought_text:
+                yield raw_text, ThinkingDelta(delta=thought_text)
             yield raw_text, ThinkingCompleted(duration_ms=dur_ms, tokens=TokenCounter.count_tokens(thought_text))
             full_response = self._visible_lfm_response(raw_text)
             if full_response:
@@ -512,6 +515,7 @@ class TurnModelMixin:
         full_response = ""
         thinking_completed = False
         thought_text = ""
+        thought_emitted = 0
         tool_detected = False
         buffer = ""
 
@@ -540,7 +544,13 @@ class TurnModelMixin:
                     if close_tag in full_response:
                         parts = full_response.split(close_tag, 1)
                         m = re.search(r"<(?:think|thought)>(.*)", parts[0], re.DOTALL)
-                        thought_text = m.group(1).strip() if m else re.sub(r"<(?:think|thought)>", "", parts[0]).strip()
+                        raw_thought = m.group(1) if m else re.sub(r"<(?:think|thought)>", "", parts[0])
+                        thought_text = raw_thought.strip()
+                        if len(raw_thought) > thought_emitted:
+                            yield full_response, ThinkingDelta(
+                                delta=raw_thought[thought_emitted:]
+                            )
+                            thought_emitted = len(raw_thought)
                         dur_ms = int((time.time() - (started_at or time.time())) * 1000)
                         thinking_completed = True
                         yield full_response, ThinkingCompleted(
@@ -549,6 +559,21 @@ class TurnModelMixin:
                         )
                         buffer = parts[1]
                     else:
+                        # Still inside the think block: stream the new
+                        # reasoning suffix to the local UI (display only).
+                        m = re.search(r"<(?:think|thought)>(.*)", full_response, re.DOTALL)
+                        raw_thought = m.group(1) if m else ""
+                        # Hold back a possible partial close tag at the tail.
+                        hold = 0
+                        for length in range(1, len(close_tag)):
+                            if raw_thought.endswith(close_tag[:length]):
+                                hold = length
+                        available = len(raw_thought) - hold
+                        if available > thought_emitted:
+                            yield full_response, ThinkingDelta(
+                                delta=raw_thought[thought_emitted:available]
+                            )
+                            thought_emitted = available
                         continue
                 elif any(tag.startswith(clean_lstrip) for tag in ("<think>", "<thought>")):
                     # Still forming opening think tag
@@ -625,6 +650,9 @@ class TurnModelMixin:
             m = re.search(r"<(?:think|thought)>(.*?)(?:</(?:think|thought)>|$)", full_response, re.DOTALL)
             if m:
                 thought_text = m.group(1).strip()
+                raw_thought = m.group(1)
+                if len(raw_thought) > thought_emitted:
+                    yield full_response, ThinkingDelta(delta=raw_thought[thought_emitted:])
             yield full_response, ThinkingCompleted(duration_ms=dur_ms, tokens=TokenCounter.count_tokens(thought_text))
 
         if not tool_detected and buffer:

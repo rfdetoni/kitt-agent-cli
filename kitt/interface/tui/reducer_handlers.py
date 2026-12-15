@@ -18,6 +18,7 @@ from kitt.core.turn_events import (
     ChildAgentProgress,
     ChildAgentFinished,
     ThinkingStarted,
+    ThinkingDelta,
     ThinkingCompleted,
     FilterCompleted,
     ContextResolved,
@@ -169,12 +170,46 @@ def handle_thinking_started(state: UIState, event: ThinkingStarted) -> None:
     state.status_text = "THINKING"
     state.transcript.append(TranscriptBlock(
         f"thought-{len(state.transcript)+1}", "thought", "▸ Pensando...", "running",
+        collapsed=True,
     ))
     core_task = next((t for t in state.active_tasks if t.id == "core" or t.kind == "core_agent"), None)
     if core_task:
         core_task.status = "running"
         core_task.summary = "Modelo pensando; aguardando primeira resposta visível..."
         core_task.progress = max(core_task.progress, 20)
+
+
+_THINKING_TEXT_CAP = 65_536
+
+
+def handle_thinking_delta(state: UIState, event: ThinkingDelta) -> None:
+    """Accumulate display-only reasoning in memory (never persisted)."""
+    if not event.delta:
+        return
+    block = next(
+        (b for b in reversed(state.transcript)
+         if b.kind == "thought" and b.status == "running"),
+        None,
+    )
+    if block is None:
+        handle_thinking_started(state, ThinkingStarted())
+        block = next(
+            (b for b in reversed(state.transcript)
+             if b.kind == "thought" and b.status == "running"),
+            None,
+        )
+        if block is None:
+            return
+    current = str(block.metadata.get("thinking_text") or "")
+    if len(current) >= _THINKING_TEXT_CAP:
+        block.metadata["thinking_truncated"] = True
+        return
+    chunk = safe_text(event.delta)
+    room = _THINKING_TEXT_CAP - len(current)
+    if len(chunk) > room:
+        chunk = chunk[:room]
+        block.metadata["thinking_truncated"] = True
+    block.metadata["thinking_text"] = current + chunk
 
 
 def handle_thinking_completed(state: UIState, event: ThinkingCompleted) -> None:
@@ -184,7 +219,10 @@ def handle_thinking_completed(state: UIState, event: ThinkingCompleted) -> None:
         if block.kind == "thought" and block.status == "running":
             secs = event.duration_ms / 1000
             token_part = f", {event.tokens} tokens" if event.tokens else ""
-            block.text = f"▸ Thought for {secs:.0f}s{token_part}"
+            thinking_text = str(block.metadata.get("thinking_text") or "")
+            lines = thinking_text.count("\n") + 1 if thinking_text.strip() else 0
+            lines_part = f", {lines} linhas" if lines else ""
+            block.text = f"▸ Pensou por {secs:.0f}s{token_part}{lines_part}"
             block.status = "done"
             block.duration_ms = event.duration_ms
             block.tokens = event.tokens

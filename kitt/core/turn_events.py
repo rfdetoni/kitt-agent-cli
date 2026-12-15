@@ -93,6 +93,16 @@ class ThinkingStarted(TurnEvent):
     pass
 
 @dataclass
+class ThinkingDelta(TurnEvent):
+    """Ephemeral display-only reasoning chunk for the local UI.
+
+    Never persisted: the durable journal drops it, public-event sanitizing
+    strips it, and it must not enter history, memory or the model wire.
+    The TUI keeps it in memory so Ctrl+O can expand the thought block.
+    """
+    delta: str = ""
+
+@dataclass
 class ThinkingCompleted(TurnEvent):
     # Public aggregate metadata only. Never carry model chain-of-thought.
     duration_ms: int = 0

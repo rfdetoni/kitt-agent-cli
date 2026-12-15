@@ -62,10 +62,8 @@ def _transcript_text(ui):
     limit = max(1, int(getattr(ui.state, "transcript_window_blocks", 120)))
     hidden_count = max(0, len(transcript) - limit)
     visible_blocks = transcript[hidden_count:]
-    last_toggle_block_id = next(
-        (block.id for block in reversed(transcript) if block.kind in {"tool", "thought"}),
-        None,
-    )
+    _toggle_target = ui.state.collapse_toggle_target()
+    last_toggle_block_id = _toggle_target.id if _toggle_target else None
     live_ids = set()
 
     if hidden_count:
@@ -88,6 +86,7 @@ def _transcript_text(ui):
         )
         elapsed = int(now - block.started_at) if running and block.started_at else None
         full_output = block.metadata.get("full_output")
+        thinking_text = str(block.metadata.get("thinking_text") or "")
         signature = (
             block.kind,
             block.text,
@@ -96,6 +95,9 @@ def _transcript_text(ui):
             str(full_output) if full_output is not None else None,
             elapsed,
             block.id == last_toggle_block_id,
+            len(thinking_text),
+            thinking_text[-64:],
+            bool(block.metadata.get("thinking_truncated")),
         )
         cached = cache.get(block.id)
         if cached and cached[0] == signature:
@@ -117,12 +119,30 @@ def _transcript_text(ui):
                     hint = "aguardando resposta do provedor" if age >= 15 else "solicitação enviada ao modelo"
                     text = f"{text}  ⏱ {age}s — {hint}..."
                 elif block.kind == "thought":
-                    text = f"▸ Pensando ({elapsed or 0}s...)"
+                    lines = thinking_text.count("\n") + 1 if thinking_text.strip() else 0
+                    lines_part = f" · {lines} linhas" if lines else ""
+                    text = f"▸ Pensando ({elapsed or 0}s{lines_part}...)"
                 else:
                     text = f"{text} ({elapsed or 0}s...)"
 
             is_toggle_target = block.id == last_toggle_block_id
-            if block.collapsed:
+            if block.kind == "thought" and thinking_text.strip():
+                style = "class:thought"
+                if block.collapsed:
+                    hint = " (ctrl+o para expandir)" if is_toggle_target else ""
+                    fragment.append((style, f"{text.split(chr(10))[0]}{hint}\n"))
+                else:
+                    indented = "\n".join(
+                        f"    {line}" if line else ""
+                        for line in thinking_text.rstrip("\n").split("\n")
+                    )
+                    truncated = (
+                        "\n    … (pensamento truncado para exibição)"
+                        if block.metadata.get("thinking_truncated") else ""
+                    )
+                    hint = "\n    (ctrl+o para recolher)" if is_toggle_target else ""
+                    fragment.append((style, f"{text}\n{indented}{truncated}{hint}\n"))
+            elif block.collapsed:
                 first_line = text.split("\n")[0]
                 hint = " (ctrl+o para expandir)" if is_toggle_target else ""
                 style = "class:system" if block.metadata.get("contract_phase") else f"class:{block.kind}"

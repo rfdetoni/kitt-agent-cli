@@ -57,7 +57,7 @@ class KeyMap:
             KeyBinding("models", (("f12",),), "Configurar modelos e provedores", command_id="setup_models"),
             KeyBinding("mode", (("f4",), ("c-t",)), "Alternar modo CODE/PLAN/ASK", command_id="mode"),
             KeyBinding("mouse", (("f10",),), "Alternar mouse TUI/seleção nativa", command_id="mouse"),
-            KeyBinding("collapse_tool", (("c-o",),), "Expandir/recolher último bloco de ferramenta"),
+            KeyBinding("collapse_tool", (("c-o",),), "Expandir/recolher pensamento (ou último bloco de ferramenta)"),
             KeyBinding("reasoning_up", (("c-right",),), "Aumentar reasoning", command_id="reasoning"),
             KeyBinding("reasoning_down", (("c-left",),), "Reduzir reasoning", command_id="reasoning"),
             KeyBinding("cancel", (("c-c",),), "Cancelar turno/overlay", command_id="cancel"),
