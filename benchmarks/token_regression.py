@@ -151,7 +151,11 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check", action="store_true", help="Enforce lean regression budgets against the committed baseline")
     args = parser.parse_args()
-    result = run_benchmark()
+    try:
+        result = run_benchmark()
+    except Exception as exc:
+        print(f"::error title=token regression::{type(exc).__name__}: {exc}", flush=True)
+        raise
     encoded = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.write_text(encoded, encoding="utf-8")

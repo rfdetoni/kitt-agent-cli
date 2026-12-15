@@ -54,3 +54,11 @@ def pytest_runtest_logreport(report):
     )
     path = report.nodeid.split("::", 1)[0]
     print(f"::error file={path},line=1,title=pytest::{nodeid}", flush=True)
+
+
+def pytest_collectreport(report):
+    import os
+
+    if report.failed and os.environ.get("GITHUB_ACTIONS") == "true":
+        nodeid = report.nodeid.replace("%", "%25").replace("\n", "%0A")
+        print(f"::error title=pytest collection::{nodeid}", flush=True)
