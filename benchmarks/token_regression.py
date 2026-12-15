@@ -162,18 +162,17 @@ def main():
         result = run_benchmark()
     except Exception as exc:
         print(f"::error title=token regression::{type(exc).__name__}: {exc}", flush=True)
-        # Annotation text is not reachable from automation; encode the
-        # exception class in the notice count as a fallback signal.
-        import subprocess as _sp
-
+        # Annotation text is not reachable from automation and GitHub caps
+        # annotations per level; encode check index in warnings (1-6 for
+        # checks 11-16) and terminal event kind in notices (1-4).
         detail = str(exc)
         kinds = ["TurnFailed", "TurnBlocked", "TurnCancelled", "ToolCompleted"]
-        code = next((21 + i for i, k in enumerate(kinds) if detail.startswith(k)), None)
-        code = code or getattr(exc, "code", None) or {
-            AssertionError: 3, _sp.CalledProcessError: 4, KeyError: 5
-        }.get(type(exc), 6)
-        for index in range(code):
-            print(f"::notice title=token crash::{index}", flush=True)
+        kind = next((i + 1 for i, k in enumerate(kinds) if detail.startswith(k)), 0)
+        check = getattr(exc, "code", 10) - 10
+        for index in range(max(0, min(check, 9))):
+            print(f"::warning title=token check::{index}", flush=True)
+        for index in range(kind):
+            print(f"::notice title=token kind::{index}", flush=True)
         raise
     encoded = json.dumps(result, indent=2) + "\n"
     if args.output:
