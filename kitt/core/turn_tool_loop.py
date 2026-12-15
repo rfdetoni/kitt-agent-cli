@@ -18,6 +18,7 @@ from kitt.adapters.observability.logging import summarize_trace_messages, summar
 from kitt.core.turn_command import TurnCommand
 from kitt.runtime.output_retention import retain_tool_output
 from kitt.core.turn_events import (
+    TextDelta,
     ThinkingCompleted,
     ThinkingStarted,
     ToolCallProposed,
@@ -32,7 +33,7 @@ from kitt.core.turn_helpers import (
 )
 from kitt.domain.entities import ModelProfile
 from kitt.domain.providers import FinalResponse, ShellResponse
-from kitt.domain.shell_facade import ShellFacadeError, format_shell_output, parse_shell_response
+from kitt.domain.shell_facade import SPEC, ShellFacadeError, format_shell_output, parse_shell_response
 from kitt.edit_format.strategy import (
     edit_result_was_executed,
     strategy_for_tool_call,
@@ -394,6 +395,7 @@ class TurnToolLoopMixin:
 
             shell_calls = None
             shell_action = None
+            pending_shell_observation = None
             opaque_response = isinstance(full_response, (FinalResponse, ShellResponse))
             if isinstance(full_response, ShellResponse):
                 import hashlib
@@ -401,15 +403,18 @@ class TurnToolLoopMixin:
 
                 shell_attempt += 1
                 shell_ledger = getattr(self, "event_ledger", None)
+                first_line = re.split(r"[\r\n]", str(full_response), maxsplit=1)[0][:512]
                 observation = {
                     "attempt_id": f"{cmd.turn_id}:shell:{shell_attempt}",
-                    "command": str(full_response).partition("\n")[0][:2048],
+                    "dialect_version": SPEC.version,
+                    "command": first_line,
                     "command_digest": hashlib.sha256(str(full_response).encode("utf-8", errors="surrogatepass")).hexdigest(),
                 }
                 try:
                     shell_action = parse_shell_response(full_response)
                 except ShellFacadeError as exc:
                     observation["error"] = str(exc)
+                    observation["error_category"] = exc.category
                     if shell_ledger is not None:
                         shell_ledger.append_event(cmd.conversation_id, "ShellActionRejected", observation,
                                                   turn_id=cmd.turn_id, source="host.shell-parser")
@@ -417,16 +422,23 @@ class TurnToolLoopMixin:
                     if malformed_calls > 1:
                         yield TurnFailed(error="Shell action remained invalid after one correction"), None, None
                         return
-                    execution_messages.append({"role": "user", "content": host_message(str(exc))})
+                    execution_messages.extend([
+                        {"role": "assistant", "content": first_line[:256]},
+                        {"role": "user", "content": host_message(str(exc))},
+                    ])
                     full_response = ""
                     continue
                 if isinstance(shell_action, str):
                     full_response = FinalResponse(shell_action)
+                    yield TextDelta(delta=shell_action), None, None
                 else:
-                    observation.update(operation=shell_action.operation, arguments=shell_action.arguments)
-                    if shell_ledger is not None:
-                        shell_ledger.append_event(cmd.conversation_id, "ShellActionMapped", observation,
-                                                  turn_id=cmd.turn_id, source="host.shell-parser")
+                    bounded_args = dict(shell_action.arguments)
+                    if shell_action.operation == "repo.write_file" and "content" in bounded_args:
+                        body_bytes = str(bounded_args.pop("content")).encode("utf-8", errors="surrogatepass")
+                        bounded_args["content_bytes"] = len(body_bytes)
+                        bounded_args["content_sha256"] = hashlib.sha256(body_bytes).hexdigest()
+                    observation.update(operation=shell_action.operation, arguments=bounded_args)
+                    pending_shell_observation = observation
                     bridge = format_tool_call_bridge("kitt_runtime", {
                         "operation": shell_action.operation, "arguments": shell_action.arguments,
                     }, f"shell_{shell_attempt}")
@@ -609,6 +621,10 @@ class TurnToolLoopMixin:
             enforce_limits = getattr(exe_profile, "enforce_local_limits", True)
             if enforce_limits:
                 if tool_calls >= self.config.max_tool_calls_per_turn:
+                    if pending_shell_observation is not None and getattr(self, "event_ledger", None) is not None:
+                        self.event_ledger.append_event(cmd.conversation_id, "ShellActionMapped", pending_shell_observation,
+                                                       turn_id=cmd.turn_id, source="host.shell-parser")
+                        pending_shell_observation = None
                     logger.warning(
                         "host tool limit turn=%s calls=%s limit=%s",
                         cmd.turn_id,
@@ -626,6 +642,10 @@ class TurnToolLoopMixin:
             else:
                 # Safety ceiling to prevent runaway loop while allowing full chat-driven operations
                 if tool_calls >= 1000:
+                    if pending_shell_observation is not None and getattr(self, "event_ledger", None) is not None:
+                        self.event_ledger.append_event(cmd.conversation_id, "ShellActionMapped", pending_shell_observation,
+                                                       turn_id=cmd.turn_id, source="host.shell-parser")
+                        pending_shell_observation = None
                     yield TurnFailed(error="Safety ceiling reached (1000 tool calls)."), None, None
                     return
             tool_calls += 1
@@ -634,9 +654,17 @@ class TurnToolLoopMixin:
             # that same action again in this turn.
             denied_identity = _canonical_tool_args({"name": tool_name, "arguments": tool_args})
             if denied_identity in denied_calls:
+                if pending_shell_observation is not None and getattr(self, "event_ledger", None) is not None:
+                    self.event_ledger.append_event(cmd.conversation_id, "ShellActionMapped", pending_shell_observation,
+                                                   turn_id=cmd.turn_id, source="host.shell-parser")
+                    pending_shell_observation = None
                 yield TurnBlocked(reason="Host policy already denied this exact tool action."), None, None
                 return
             if denied_identity in blocked_environment_calls:
+                if pending_shell_observation is not None and getattr(self, "event_ledger", None) is not None:
+                    self.event_ledger.append_event(cmd.conversation_id, "ShellActionMapped", pending_shell_observation,
+                                                   turn_id=cmd.turn_id, source="host.shell-parser")
+                    pending_shell_observation = None
                 yield TurnBlocked(
                     reason="Repeated host operation cannot run in the current sandbox: "
                     + blocked_environment_calls[denied_identity]
@@ -766,6 +794,16 @@ class TurnToolLoopMixin:
                 tool_name,
                 tool_args,
             )
+            if pending_shell_observation is not None:
+                pending_shell_observation.update(
+                    execution_id=execution_id,
+                    arguments_digest=arguments_digest,
+                )
+                shell_ledger = getattr(self, "event_ledger", None)
+                if shell_ledger is not None:
+                    shell_ledger.append_event(cmd.conversation_id, "ShellActionMapped", pending_shell_observation,
+                                              turn_id=cmd.turn_id, source="host.shell-parser")
+                pending_shell_observation = None
             side_effecting = _side_effecting_tool_call(tool_name, tool_args)
             execution_state = None
             ledger: ToolExecutionJournal | None = getattr(self, "event_ledger", None)
@@ -1175,7 +1213,7 @@ class TurnToolLoopMixin:
                 consecutive=discovery_streak, total=discovery_total,
             )
             tool_prefix = _host_tool_prefix(tool_name, host_status)
-            tool_suffix = _tool_feedback_suffix(discovery_streak, tool_calls, operation)
+            tool_suffix = _tool_feedback_suffix(discovery_streak, tool_calls, operation, shell_wire=shell_action is not None)
             if environment_blocked:
                 tool_suffix += (
                     "\n[KITT HOST SANDBOX BLOCKED]\n"

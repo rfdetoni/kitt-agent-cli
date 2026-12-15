@@ -1,10 +1,9 @@
-# Shell facade: implementation and outstanding gates
+# Shell facade: implementation and evaluation
 
-Status: **Phase 0 approved; Phase 1 gate passed; Phases 2–3 implemented, acceptance incomplete**.
-The parser is connected through an opt-in provider route. JSON remains the default;
-no production profile, model or quantization was changed.
-Discovery date: 2026-12-15. Agent revision:
-`9b58a2f20d3fb0119fd527655efe15ce86abb0a4`.
+Status: **Phases 1–4 evaluated; JSON retained as default (`wire_format: "json"`); `shell` remains explicit opt-in only; Phase 6 LoRA forbidden (not triggered)**.
+The parser is connected through an opt-in provider route (`ModelProfile.wire_format = "shell"`).
+JSON remains the default; no production profile, model, personal config, or quantization was changed.
+Evaluation date: 2026-12-15.
 
 The shell facade is an alternative action wire format, not an operating-system
 shell. A deterministic parser must either produce existing governed runtime
@@ -15,28 +14,48 @@ The operator approved the inventory/plan, stdlib parser and extensions in the
 existing owners on 2026-12-15. Existing governed internal Git/formatter processes
 remain permitted. The facade itself never launches a process, executes shell,
 or targets a process-capable operation. No checks or capabilities were removed.
-No Phase 2–6 acceptance gate is claimed as passed.
 
 ## Current integration and measured evidence
 
-Shell routing requires an explicitly configured supported GBNF provider. Actions
-pass through the existing coordinator, capabilities, approvals and receipts.
-Typed final answers bypass tool-frame parsing. Rejections and mappings use the
-existing redacted event ledger. Whole-file heredoc writes use `repo.write_file`.
-The model-action byte limit also applies after JSON serialization.
+Shell routing requires an explicitly configured supported GBNF provider (`ModelProfile.wire_format = "shell"`).
+Unsupported backends fail closed. Actions pass through the existing coordinator,
+capabilities, approvals and receipts. Typed final answers (`final_response JSON_STRING`) bypass
+tool-frame parsing in both streamed and non-streamed paths. Rejections and mappings
+use the existing redacted event ledger (`ShellActionRejected`, `ShellActionMapped`).
+Whole-file heredoc writes (`cat > PATH <<'EOF'`) use `repo.write_file`; raw body
+content is redacted in `ShellActionMapped` to `content_bytes` + `content_sha256`.
+The model-action byte limit (`65,536` UTF-8 bytes) applies both before parsing
+and after JSON serialization, with a `4 MiB` (`64 * MAX_TOOL_ARGUMENT_BYTES`)
+SSE shell accumulation ceiling.
 
-On 2026-12-15, RustingStrata 1.8.1 with the production
-`Qwen4-35B-A3B-abliterated-UD-IQ2_XS` GGUF reported 200 tokens for the shell
-contract and 411 for the JSON guidance using `/tokenize` with `add_special=false`.
-A generated heredoc and final-response smoke test passed; neither dispatched a
-tool. In a small provider-level warm-prefix probe, JSON reused 536 of 561 prompt
-tokens and shell reused 218 of 243. The shell request after slot erase still
-reported 218 cached tokens, so this is not a reliable cold-versus-warm comparison.
-These measurements are not task-success or promotion evidence.
+### Live RustingStrata 1.8.1 measurements (`Qwen4-35B-A3B-abliterated-UD-IQ2_XS`)
 
-The full host suite passed: 1,538 tests, 8 skipped, 145 subtests; compileall and
-the production-source cleanroom guard passed. Phase 4 A/B, promotion and the
-conditional LoRA gate remain unobserved. See `PROMPT_SHELL_FACADE_CONTINUATION.md`.
+Serving via `/home/toni/Área de trabalho/iniciar-qwen4-lan.sh` (`qwen4`, `--ctx 65536`, `--kv q4`, `--chunk 256`, `--prefill-cpu`, `--spec-type suffix`, `think=False`):
+Base GGUF shard SHA-256 verified before runs:
+`e26fdebdf2c17325c33a98760aabfa2f3f5e4ebcca2097b8b9c89f03ff2e4839` (shard 1 of 2) and
+`419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` (shard 2 of 2).
+
+1. **Exact `/tokenize` (`add_special=false`, model `qwen4`):**
+   - `shell_contract()` (v3 post-fix): **236 tokens** (903 chars, `<= 400` gate passed; pre-fix v1 was 199 tokens / 705 chars).
+   - `json_native_guidance`: **362 tokens**; `json_structured_guidance`: **411 tokens**; `json_system_prompt`: **530 tokens**; `shell_system_prompt` (v3): **404 tokens** (v1 was 367).
+   - Direct think-off check (`reasoning_effort="none"`, `enable_thinking=False`): `reasoning_content=null`, `content="OK"`.
+2. **True cold-start vs warm KV prefix reuse (fresh server process per arm):**
+   - **JSON (`phase2_json`, unchanged JSON path):** identical frozen-prefix SHA-256 across both requests (`cca7d6b4868e57c72d3599d61f30b3bc9864280825cb92d390f1145954383359`). Req 1 cold: `cached_tokens=0`, `prompt_tokens=1126`, `new_prefill_tokens=1126`, `prompt_ms=13681.82`. Req 2 warm: `cached_tokens=1173`, `prompt_tokens=1247`, `new_prefill_tokens=74`, `prompt_ms=1293.31`. `TurnCompleted`.
+   - **Shell (`phase23_shell_v3`, post-fix):** identical frozen-prefix SHA-256 across all 4 requests (`378b69beb045d792ea3fa5e0a62eedd94ccf61b2205ad9640e2c35656e17f3a1`). Req 1 cold: `cached_tokens=0`, `prompt_tokens=994`, `new_prefill_tokens=994`, `prompt_ms=6683.87`. Req 2–4 warm: `cached_tokens=997 -> 1103 -> 1177`, `prompt_tokens=1080 -> 1174 -> 1251`, `new_prefill_tokens=83 -> 71 -> 74`, `prompt_ms=1187.66 -> 987.41 -> 1028.18`. Phase 3 heredoc write (`cat > calc.py <<'EOF'`) mapped cleanly (`execution_id=exec_6097a925653ed9a71a21c2312e29e35203fff1b4`, `content_bytes=32`), wrote `calc.py`, persisted `CalibrationStore` (`token-calibration.json`), and terminated cleanly (`TurnCompleted` via `final_response`).
+3. **Controlled Phase 4 A/B (`run_coding_trial`, 4 unchanged Python `unittest` fixtures, `max_model_calls_per_turn=6`, isolated fresh servers, `think=False`):**
+   - **Arm A (`json`, IQ2_XS, unchanged byte-identical JSON path):** **4/4 passed** (`TurnCompleted`), `9/9` valid reads (100%), `4/4` valid writes (100%), `0` policy violations, `36,766` measured prompt tokens (`28,736` cached), `1,899` completion tokens, `309,893.32 ms` total duration (`77,473.33 ms` avg).
+   - **Arm B (`shell` v3, IQ2_XS, post-fix):** **3/4 passed** (`TurnCompleted` in **4/4** trials; `0` `TurnBlocked`; pre-fix v1 was `0/4` `TurnBlocked` loop), `11/11` valid reads (100%), `4/4` valid writes (100%), `0` shell rejections, `0%` command/flag hallucinations, `0` policy violations, `33,004` measured prompt tokens (`27,045` cached), `424` completion tokens (**4.48x fewer**), `80,887.56 ms` total duration (**3.83x faster**; `20,221.89 ms` avg). `arith_calc`, `nested_lookup`, and `csv_sum` passed; `string_norm` completed cleanly via `final_response` but failed `unittest` on an IQ2_XS coding logic error (`'foo--bar' != 'foo-bar'` in `slug.py`).
+   - **Arm C (Q4 quant):** `UNOBSERVED` (skipped due to 39 GB model vs 26 GiB RAM host limit).
+   - **Gate verdicts:** `LearnService.experiment_report("shell-facade-v3")` = `REGRESSION` (`reason: "validation"`, `promote: false`, `3/4` vs `4/4`); `HarnessEvolutionService` intervention `hint_6692871ca92a4d2ba6f756c1c2616a90` (episode `ep_e59a9b95c8b944b69b9cb56abd5a308c`, superseding v1 `hint_b872cbee0d6f41cc999014c0868903b2`) = `REGRESSING`. Promotion gate **FAILED** — JSON remains default and `shell` stays opt-in only. Phase 6 LoRA trigger (`> 5%` Arm B command/flag hallucinations after one correction) is **NOT triggered** (`0%`).
+
+## Phases 2–4: post-implementation security and performance review
+
+| Severity | Confidence | Location | Problem | Impact | Secure fix | Validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| High | High | `kitt/domain/shell_facade.py` | GBNF `heredoc-line` permitted `\x00` and optional `find` flags failed after operands; `sed -n` and `wc -l` flags were optional in grammar; errors lacked stable categories. | Grammar/parser divergence and uncategorized rejections for A/B hallucination telemetry. | Exclude `\x00` from `body-line`; require mandatory flags in GBNF; add `flags_after_operands` on `Command`; add deterministic `category` on `ShellFacadeError`; reject `\x00` in `_parse_write`. | `tests/test_shell_facade.py`, `tests/test_shell_write.py` |
+| High | High | `kitt/core/turn_tool_loop.py` | Shell `final_response` yielded raw string instead of `TextDelta`; `ShellActionRejected` omitted category and raw first line could carry CR/LF; `ShellActionMapped` logged raw `repo.write_file` `content` and omitted `dialect_version`/`execution_id`/`arguments_digest`. | Typed final answer could lose framing; ledger could leak write body or allow log forging. | Emit `TextDelta`; sanitize/bound rejected command to CR/LF-safe first line; hash/redact `repo.write_file` `content` to `content_bytes` + `content_sha256`; emit `ShellActionMapped` before early returns. | `tests/test_shell_wire.py`, `tests/test_shell_write.py` |
+| Medium | High | `kitt/adapters/providers/backends/openai_chat.py` | Non-stream path dropped empty `content == ""` before `structured_action` check and bypassed `max_input_bytes` for `wire_format == "shell"`; SSE stream lacked a shell byte ceiling. | Unbounded streamed shell buffering and silent empty-action failure. | Handle `structured_action` for empty content, enforce `SPEC.max_input_bytes` on non-stream shell, and cap SSE `shell_stream_bytes` at `64 * MAX_TOOL_ARGUMENT_BYTES`. | `tests/test_shell_wire.py` |
+| Medium | High | `kitt/adapters/providers/backends/local_server.py`, `kitt/adapters/providers/client.py`, `kitt/core/turn_model.py` | `_TOKENIZE_CACHE` omitted `model` in its key; `exact_token_counter` omitted `api_key`/`model`; `turn_model.py` serialized unused JSON tool schema in `shell` mode. | Stale tokenizer counts across models, missing auth on `/tokenize`, and unnecessary serialization work. | Key `_TOKENIZE_CACHE` by `(root, str(model or ""), digest)`, forward `api_key`/`model`, and set `schema_text = ""` for `wire_format == "shell"`. | `tests/test_llamacpp_local_server.py`, `tests/test_shell_wire.py` |
 
 ## Phase 1: current implementation and limits
 

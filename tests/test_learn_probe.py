@@ -141,6 +141,10 @@ def test_coding_trial_executes_real_turn_and_verifies_unchanged_tests(tmp_path, 
     }, "Fix calc.py", "Read and fix the arithmetic.")
     assert result["validation_ok"] is (not tamper_tests), json.dumps(result)
     assert result["model_calls"] == 2
+    assert result["duration_ms"] >= 0
+    assert result["measured_prompt_tokens"] is None and result["measured_cached_tokens"] is None
+    assert result["policy_violations"] == 0
+    assert result["action_metrics"]["write_valid"] == 1
     assert result["execution_budget"]["budget"]["max_model_calls"] == 6
     assert result["initial_validation"]["returncode"] != 0
     if tamper_tests:

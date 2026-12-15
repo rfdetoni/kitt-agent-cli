@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 
 from kitt.composition.turn import build_turn_processor
 from kitt.core.agent_runtime import install_agent_engineering
@@ -89,7 +90,9 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
                   "The host will run the unchanged unittest tests after completion. "
                   "Do not run test commands yourself.")
         command = TurnCommand(conversation["id"], prompt)
+        started = time.perf_counter()
         events = list(processor.run_turn(command))
+        duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
         ledger_events = processor.event_ledger.events(conversation["id"], limit=10000)
         requests = [event.payload for event in ledger_events
                     if event.event_type == "ModelRequestPrepared"]
@@ -109,9 +112,41 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
                       and test_count(validation) == test_count(initial))
         changed = {path: fs.read_text(path, max_bytes=16000)[0] for path in normalized if path not in tests}
         budget = processor.execution_budget_snapshots[command.turn_id]
+        cache_events = [e.payload for e in ledger_events if e.event_type == "ContextCacheObserved"]
+        def _sum_measured(key: str):
+            vals = [p[key] for p in cache_events if type(p.get(key)) is int]
+            return sum(vals) if vals else None
+        started_ops = {e.call_id: (e.args.get("operation") if e.tool_name == "kitt_runtime" else e.tool_name)
+                       for e in events if type(e).__name__ == "ToolStarted"}
+        completed = [e for e in events if type(e).__name__ == "ToolCompleted"]
+        read_ops = {"repo.read", "repo.list", "repo.search", "repo.batch_read", "read_file", "list_files", "search"}
+        write_ops = {"repo.write_file", "patch.apply", "write_file", "apply_patch"}
+        policy_markers = ("policyengine", "path scope", "capability", "unauthorized", "workspace write refused", "symlink")
+        policy_violations = sum(
+            1 for e in completed if not e.success and any(m in str(e.error or "").lower() for m in policy_markers)
+        )
+        rejected_shell = [e.payload for e in ledger_events if e.event_type == "ShellActionRejected"]
+        hallucinations = sum(1 for p in rejected_shell if p.get("error_category") in {"unknown_command", "invalid_flag"})
+        terminal_err = str(getattr(events[-1], "error", getattr(events[-1], "reason", "")))[:2000] if events else ""
         return {"validation_ok": passed, "model_calls": budget["usage"]["direct_model_calls"],
+            "duration_ms": duration_ms,
             "execution_budget": budget,
             "input_tokens": sum(TokenCounter.count_tokens(json.dumps(request, ensure_ascii=False)) for request in requests),
+            "measured_prompt_tokens": _sum_measured("prompt_tokens"),
+            "measured_cached_tokens": _sum_measured("cached_tokens"),
+            "measured_completion_tokens": _sum_measured("completion_tokens"),
+            "policy_violations": policy_violations,
+            "action_metrics": {
+                "read_valid": sum(1 for e in completed if e.success and started_ops.get(e.call_id) in read_ops),
+                "read_failed": sum(1 for e in completed if not e.success and started_ops.get(e.call_id) in read_ops)
+                    + sum(1 for p in rejected_shell if not str(p.get("command", "")).startswith("cat >")),
+                "write_valid": sum(1 for e in completed if e.success and started_ops.get(e.call_id) in write_ops),
+                "write_failed": sum(1 for e in completed if not e.success and started_ops.get(e.call_id) in write_ops)
+                    + sum(1 for p in rejected_shell if str(p.get("command", "")).startswith("cat >")),
+                "shell_rejected": len(rejected_shell),
+                "hallucination_rejections": hallucinations,
+                "terminal_hallucination": int(bool(rejected_shell) and "invalid after one correction" in terminal_err and rejected_shell[-1].get("error_category") in {"unknown_command", "invalid_flag"}),
+            },
             "fixture_sha256": hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest(),
             "unchanged_tests": unchanged_tests, "unchanged_layout": unchanged_layout,
             "files": changed, "initial_validation": asdict(initial),
@@ -120,4 +155,4 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
                 for event in ledger_events if event.event_type in {
                     "ShellActionMapped", "ShellActionRejected", "ContextCacheObserved"}],
             "terminal_event": type(events[-1]).__name__ if events else "none",
-            "terminal_error": str(getattr(events[-1], "error", getattr(events[-1], "reason", "")))[:2000] if events else ""}
+            "terminal_error": terminal_err}

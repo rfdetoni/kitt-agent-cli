@@ -426,6 +426,10 @@ def test_tokenize_count_cache_and_fallback(monkeypatch):
     payload = json.loads(calls[0].data.decode())
     assert payload == {"content": "hello world", "add_special": False}
 
+    calls_b = _transport(monkeypatch, {"/tokenize": {"tokens": [1, 2]}})
+    assert tokenize_count("http://localhost:8080", "hello world", model="other-model") == 2
+    assert len(calls_b) == 1  # distinct model bypasses prior model cache
+
     clear_probe_cache()
     calls = _transport(monkeypatch, {"/tokenize": OSError("absent")})
     assert tokenize_count("http://localhost:8080", "hello") is None

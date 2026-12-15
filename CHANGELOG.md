@@ -2,6 +2,7 @@
 
 ## 1.0.2 — lean v2 runtime and context optimization
 
+- Add opt-in `ModelProfile.wire_format = "shell"` (`kitt-shell/v1`) virtual Unix dialect and GBNF/parser/redacted-ledger integration; retain `"json"` as default after controlled IQ2_XS A/B evaluation (`4/4` JSON vs `3/4` post-fix shell validation with `4/4` clean `TurnCompleted`, `0` policy violations, `3.83x` lower latency, `4.48x` fewer completion tokens; Phase 6 LoRA not triggered).
 - Factor consumed tool results and mutations behind durable host receipts, compact tables, and reversible compaction tiers.
 - Route supported local prompt caches by conversation, calibrate input budgets from measured usage, and defer optional runtime extensions.
 - Enforce domain and application ownership boundaries, read-only fallback planning, and bounded native coding learn trials.

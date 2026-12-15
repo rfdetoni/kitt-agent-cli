@@ -628,8 +628,26 @@ class LLMClient:
                 exact_token_counter,
             )
 
+            base_url = str(getattr(profile, "base_url", "") or "").strip()
+            api_key = getattr(profile, "api_key", None)
+            if not api_key and getattr(profile, "credential_ref", None) and base_url:
+                try:
+                    from kitt.adapters.providers.auth import ProviderAuthService
+
+                    api_key = resolve_endpoint_credential(
+                        ProviderAuthService(),
+                        backend,
+                        base_url,
+                        credential_ref=profile.credential_ref,
+                        raw_secret=api_key,
+                    )
+                except Exception:
+                    api_key = None
             return exact_token_counter(
-                str(getattr(profile, "base_url", "") or "") or None)
+                base_url or None,
+                api_key=api_key,
+                model=getattr(profile, "model", None),
+            )
         except Exception:
             return None
 

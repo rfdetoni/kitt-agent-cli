@@ -427,13 +427,13 @@ def slot_assignments(base_url: Optional[str]) -> Dict[str, int]:
 # the calibrated heuristic takes over silently.
 
 _TOKENIZE_LOCK = threading.Lock()
-_TOKENIZE_CACHE: Dict[Tuple[str, str], int] = {}
+_TOKENIZE_CACHE: Dict[Tuple[str, str, str], int] = {}
 _TOKENIZE_UNAVAILABLE: Dict[str, float] = {}
 
 
 def tokenize_count(
     base_url: Optional[str], text: str, api_key: Optional[str] = None,
-    timeout: float = _TOKENIZE_TIMEOUT_SECONDS,
+    timeout: float = _TOKENIZE_TIMEOUT_SECONDS, model: Optional[str] = None,
 ) -> Optional[int]:
     if not text:
         return 0
@@ -441,7 +441,7 @@ def tokenize_count(
         return None
     root = server_root(base_url)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    key = (root, digest)
+    key = (root, str(model or ""), digest)
     now = time.monotonic()
     with _TOKENIZE_LOCK:
         cached = _TOKENIZE_CACHE.get(key)
@@ -482,6 +482,7 @@ def tokenize_count(
 
 def exact_token_counter(
     base_url: Optional[str], api_key: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> Optional[Callable[[str], Optional[int]]]:
     """Neutral exact counter for the ledger, or None if not llama.cpp.
 
@@ -491,7 +492,7 @@ def exact_token_counter(
     if probe_llamacpp(base_url, api_key) is None:
         return None
     root = server_root(base_url)
-    return lambda text: tokenize_count(root, text, api_key)
+    return lambda text: tokenize_count(root, text, api_key, model=model)
 
 
 # --- LM Studio native discovery -----------------------------------------------

@@ -420,9 +420,15 @@ def _browser_trace_result(
     }
 
 
-def _tool_feedback_suffix(discovery_streak: int, tool_calls: int, operation: str) -> str:
+def _tool_feedback_suffix(discovery_streak: int, tool_calls: int, operation: str, *, shell_wire: bool = False) -> str:
     """Avoid replaying generic completion instructions after every tool call."""
     if discovery_streak >= 4:
+        if shell_wire:
+            return (
+                '\n[KITT DISCOVERY CHECKPOINT] Reuse previous host receipts. '
+                'Do not repeat discovery commands; edit the target file or reply with '
+                'final_response "summary" when done or blocked.'
+            )
         return ("\n[KITT DISCOVERY CHECKPOINT] Reuse previous host receipts. "
                 "If several independent lookups remain, use the existing read-only "
                 "flow.execute graph with bounded projected output; otherwise use "

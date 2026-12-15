@@ -409,16 +409,23 @@ class OpenAIChatAdapter:
             return
 
         content = message.get("content", "")
-        if isinstance(content, str) and content:
-            if emit_thinking and isinstance(reasoning, str) and reasoning:
+        if isinstance(content, str):
+            if content and emit_thinking and isinstance(reasoning, str) and reasoning:
                 yield f"<think>{reasoning}</think>"
             if request.structured_action:
-                from kitt.adapters.providers.constrained import (
-                    bridge_from_action_envelope,
-                )
+                if request.wire_format == "shell":
+                    from kitt.domain.shell_facade import SPEC
 
-                yield ShellResponse(content) if request.wire_format == "shell" else bridge_from_action_envelope(content)
-            else:
+                    if len(content.encode("utf-8")) > SPEC.max_input_bytes:
+                        raise ProviderProtocolError("Shell response exceeds the byte limit")
+                    yield ShellResponse(content)
+                else:
+                    from kitt.adapters.providers.constrained import (
+                        bridge_from_action_envelope,
+                    )
+
+                    yield bridge_from_action_envelope(content)
+            elif content:
                 yield FinalResponse(content) if request.native_tools and request.tool_definitions else content
 
     def stream(self, request: LLMRequest) -> Iterator[str]:
@@ -516,6 +523,7 @@ class OpenAIChatAdapter:
         calls: Dict[int, Dict[str, str]] = {}
         content_parts = []
         shell_content_bytes = 0
+        shell_stream_bytes = 0
         try:
             try:
                 resp_cm = _open_stream(payload)
@@ -573,6 +581,7 @@ class OpenAIChatAdapter:
                 resp_headers = getattr(resp, "headers", None)
                 content_type = str(resp_headers.get("Content-Type", "") or "").lower() if resp_headers else ""
                 shell_http_limit = MAX_TOOL_ARGUMENT_BYTES * 8
+                shell_stream_limit = MAX_TOOL_ARGUMENT_BYTES * 64
                 if "application/json" in content_type and "event-stream" not in content_type:
                     raw_bytes = resp.read(shell_http_limit + 1) if request.wire_format == "shell" else resp.read()
                     if request.wire_format == "shell" and len(raw_bytes) > shell_http_limit:
@@ -589,8 +598,10 @@ class OpenAIChatAdapter:
 
                 lines = iter(lambda: resp.readline(shell_http_limit + 1), b"") if request.wire_format == "shell" else resp
                 for line in lines:
-                    if request.wire_format == "shell" and len(line) > shell_http_limit:
-                        raise ProviderProtocolError("Shell HTTP response exceeds the byte limit")
+                    if request.wire_format == "shell":
+                        shell_stream_bytes += len(line)
+                        if len(line) > shell_http_limit or shell_stream_bytes > shell_stream_limit:
+                            raise ProviderProtocolError("Shell HTTP response exceeds the byte limit")
                     line_str = line.decode("utf-8", "replace").strip()
                     if not line_str.startswith("data:"):
                         continue

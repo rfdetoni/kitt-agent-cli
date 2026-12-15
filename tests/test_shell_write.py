@@ -27,10 +27,12 @@ def test_write_envelope_preserves_literal_body_and_matches_grammar(body, newline
     "cat > a b <<'EOF'\nEOF", "cat >> a <<'EOF'\nEOF", "cat > a <<'EOF'\n\ud800\nEOF",
     "cat > a <<'EOF'\n" + "x" * SPEC.max_input_bytes + "\nEOF",
     "cat > a <<'EOF'\n" + "\t" * 33000 + "\nEOF",
+    "cat > a <<'EOF'\nhello\x00world\nEOF",
 ])
 def test_write_rejects_invalid_envelopes_and_both_byte_limits(raw):
     with pytest.raises(ShellFacadeError):
         parse_shell_action(raw)
+    assert not _Gbnf(shell_grammar()).match("cat > a <<'EOF'\nhello\x00world\nEOF")
 
 
 def test_write_keeps_capability_approval_single_use_and_containment(tmp_path):

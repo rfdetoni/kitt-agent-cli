@@ -1259,3 +1259,23 @@ Result, same command as CI
 1375 passed, 12 skipped, 2 environment failures (git-diff sandbox,
 VM disk space) in 35.7 s, down from >20 minutes of retry sleep. The
 lean step that follows it in the job runs in ~3 s.
+
+## Shell facade live IQ2_XS evaluation (2026-12-15)
+
+Measured against local RustingStrata 1.8.1 serving `Qwen4-35B-A3B-abliterated-UD-IQ2_XS`
+(`qwen4`, `--ctx 65536`, `--kv q4`, `think=False`, fresh server restarts per arm):
+
+- **Exact `/tokenize` (`add_special=false`):** `shell_contract()` (v3) = **236 tokens**
+  (903 chars, `<= 400` gate; v1 was 199 tokens); `json_native_guidance` = 362;
+  `json_structured_guidance` = 411; `json_system_prompt` = 530; `shell_system_prompt` (v3) = 404.
+- **Cold -> warm KV prefix reuse:** JSON Req 1 cold `cached_tokens=0` / 1,126 prompt (`13,681.82 ms` prompt)
+  -> Req 2 warm `cached_tokens=1,173` / 1,247 prompt (`74` new prefill, `1,293.31 ms`).
+  Shell v3 Req 1 cold `cached_tokens=0` / 994 prompt (`6,683.87 ms` prompt)
+  -> Req 2–4 warm `cached_tokens=997 -> 1,103 -> 1,177` / `1,080 -> 1,174 -> 1,251` prompt
+  (`83 -> 71 -> 74` new prefill, `1,187.66 -> 987.41 -> 1,028.18 ms`),
+  identical frozen-prefix SHA-256 across all 4 requests, clean `TurnCompleted` via `final_response`.
+- **Controlled A/B (`run_coding_trial`, 4 Python `unittest` fixtures, `max_model_calls_per_turn=6`, unchanged JSON path for Arm A):**
+  - **Arm A (`json`):** **4/4 passed**, `9/9` valid reads, `4/4` valid writes, `0` policy violations, `36,766` measured prompt tokens (`28,736` cached), `1,899` completion tokens, `309,893.32 ms`.
+  - **Arm B (`shell` v3, post-fix):** **3/4 passed** (`TurnCompleted` in **4/4** trials; `0` `TurnBlocked`; pre-fix v1 was `0/4` `TurnBlocked` loop), `11/11` valid reads, `4/4` valid writes, `0` hallucinations (`0%`), `0` policy violations, `33,004` measured prompt tokens (`27,045` cached), `424` completion tokens (**4.48x fewer**), `80,887.56 ms` (**3.83x faster**). `string_norm` failed `unittest` on an IQ2_XS coding error (`'foo--bar' != 'foo-bar'`).
+  - **Arm C (Q4 quant):** `UNOBSERVED` (39 GB model vs 26 GiB RAM host limit).
+- **Decision:** Do **not** promote `shell` (JSON remains default; `LearnService` `shell-facade-v3` verdict `REGRESSION` on `validation` `3/4` vs `4/4`, `HarnessEvolutionService` `hint_6692871ca92a4d2ba6f756c1c2616a90` `REGRESSING`). Phase 6 LoRA not triggered (`0% <= 5%`). See `docs/SHELL_FACADE.md`.

@@ -286,7 +286,11 @@ class TurnModelMixin:
         calibration_recorded = False
         is_proxy = _reverse_proxy_identity(profile) is not None
         token_ledger = None if is_proxy else self._calibrated_token_ledger(profile, conversation_id)
-        schema_text = json.dumps(list(tool_definitions or ()))
+        schema_text = (
+            ""
+            if getattr(profile, "wire_format", "json") == "shell"
+            else json.dumps(list(tool_definitions or ()))
+        )
         attempt_grant = 1
         attempt_settled = False
 

@@ -1023,10 +1023,18 @@ class TurnContextMixin:
             }), label_host=True, compact=_small_local,
         )
         if _small_local and live_context:
+            if shell_wire:
+                from kitt.domain.shell_facade import SPEC as _SHELL_SPEC
+
+                _guidance = (
+                    f'Reply with one virtual command per turn, or {_SHELL_SPEC.final_prefix}"summary" when done.'
+                )
+            else:
+                _guidance = render_weak_model_guidance(
+                    _tier.name, structured=_structured_action)
             live_context = (
                 live_context
-                + "\n\n" + render_weak_model_guidance(
-                    _tier.name, structured=_structured_action)
+                + "\n\n" + _guidance
                 + "\nObjective (repeat): " + principal_task_prompt.strip()[:500]
             )
         request_messages = []

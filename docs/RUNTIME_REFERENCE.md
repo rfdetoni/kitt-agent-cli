@@ -188,3 +188,11 @@ This independently implemented policy takes conceptual inspiration from
 code, proxy, dependency or extra persistence layer is included. Its published
 cache percentages are not KITT measurements. Tier selection currently uses local
 token mass, not a model of provider cache pricing or cache lifetime.
+
+`ModelProfile.wire_format` defaults to `"json"`. Setting `wire_format = "shell"`
+on a supported GBNF provider routes model actions through the bounded virtual Unix
+dialect (`kitt-shell/v1`) documented in `docs/SHELL_FACADE.md`, retaining identical
+`kitt_runtime` capability, policy, approval, containment, and receipt enforcement.
+Unsupported providers fail closed. In live `Qwen4-35B-A3B-abliterated-UD-IQ2_XS`
+A/B trials (`2026-12-15`), `"json"` remains the promoted default (`4/4` tasks
+passed vs `0/4` for `"shell"` due to post-write read loops hitting the 6-call budget).

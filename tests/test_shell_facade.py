@@ -378,3 +378,16 @@ def test_directory_scan_closes_descriptors_on_failure(tmp_path):
             with pytest.raises(OSError, match="scan failed"):
                 WorkspaceFileSystem(tmp_path).scan_directory()
     assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_generated_grammar_supports_find_flags_and_requires_mandatory_flags():
+    grammar = shell_grammar()
+    from tests.test_constrained_decoding import _Gbnf
+
+    matcher = _Gbnf(grammar)
+    for sample in ("find . -name '*.py' -type f", "find src -type d", "sed -n '2,4p' file", "wc -l file"):
+        assert matcher.match(sample), sample
+    for invalid in ("wc file", "sed '1,2p' file"):
+        assert not matcher.match(invalid), invalid
+    assert "find PATH [-name VALUE] [-type VALUE]" in shell_contract()
+    assert f'{SPEC.final_prefix}"' in shell_contract()

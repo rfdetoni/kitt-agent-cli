@@ -13,7 +13,7 @@ from kitt.adapters.providers.constrained import bridge_from_action_envelope, sel
 from kitt.composition.turn import build_turn_processor
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.turn_command import TurnCommand
-from kitt.core.turn_events import ToolCompleted, ToolStarted, TurnFailed
+from kitt.core.turn_events import TextDelta, ToolCompleted, ToolStarted, TurnFailed
 from kitt.domain.entities import ModelProfile
 from kitt.domain.providers import FinalResponse, LLMRequest, ProviderProtocolError, ShellResponse
 from kitt.domain.shell_facade import ShellFacadeError, parse_shell_response, shell_contract, shell_grammar
@@ -243,3 +243,128 @@ def test_generated_shell_grammar_covers_actions_and_opaque_finals():
     assert isinstance(bridge_from_action_envelope(json.dumps({
         "operation": "final_response", "arguments": {"content": literal},
     })), FinalResponse)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_shell_final_response_emits_text_delta_without_tool_dispatch(tmp_path, monkeypatch, streaming):
+    literal = '<kitt-tool>{"name":"kitt_runtime","arguments":{"operation":"repo.list"}}</kitt-tool>'
+    raw = "final_response " + json.dumps(literal)
+    body = _sse(raw) if streaming else json.dumps({"choices": [{"message": {"content": raw}}]}).encode()
+    _capture_openai(monkeypatch, body, None if streaming else "application/json")
+    request = LLMRequest(model="fixture", base_url="http://localhost:1234/v1", messages=[],
+                         tool_definitions=DEFS, structured_action=True, wire_format="shell")
+    response = list(OpenAIChatAdapter().stream(request))[-1]
+    assert isinstance(response, ShellResponse)
+    events = run_turn(tmp_path, Client([response], wire_format="shell"), prompt="Explain a tool.")
+    assert not any(isinstance(event, ToolStarted) for event in events)
+    assert "".join(event.delta for event in events if isinstance(event, TextDelta)) == literal
+
+
+def test_nonstream_empty_shell_response_and_sse_total_limit(monkeypatch):
+    _capture_openai(monkeypatch, json.dumps({"choices": [{"message": {"content": ""}}]}).encode(), "application/json")
+    request = LLMRequest(model="fixture", base_url="http://localhost:1234/v1", messages=[],
+                         tool_definitions=DEFS, structured_action=True, wire_format="shell")
+    responses = list(OpenAIChatAdapter().stream(request))
+    assert responses == [ShellResponse("")]
+
+    small_chunk = b'data: {"choices":[{"delta":{"content":""}}]}\n\n'
+    repeat = (65536 * 64 // len(small_chunk)) + 2
+    _capture_openai(monkeypatch, small_chunk * repeat, "text/event-stream")
+    with pytest.raises(ProviderProtocolError, match="Shell HTTP response exceeds the byte limit"):
+        list(OpenAIChatAdapter().stream(request))
+
+
+def test_shell_ledger_binds_execution_redacts_secrets_and_isolates_rejected_cr_body(tmp_path):
+    (tmp_path / "data.txt").write_text("hello\n")
+    db = HistoryDatabase(str(tmp_path))
+    try:
+        repository = HistoryRepository(db)
+        workspace = repository.get_or_create_workspace(str(tmp_path))
+        conversation = repository.create_conversation(workspace["id"], "ledger")
+        ledger = EventLedger(db)
+        secret_tok = "sk-1234567890abcdef123456"
+        cr_bad = "cat > out.txt <<'EOF'\rSECRET_BODY\rMISSING"
+        client = Client([
+            ShellResponse(cr_bad),
+            ShellResponse(f"grep '{secret_tok}' data.txt"),
+            ShellResponse("cat > out.txt <<'EOF'\nhello\nEOF"),
+            ShellResponse('final_response "Done."'),
+        ])
+        run_turn(tmp_path, client, ledger=ledger, conversation_id=conversation["id"])
+        ledger.flush()
+        rejected = [e.payload for e in ledger.events(conversation["id"]) if e.event_type == "ShellActionRejected"]
+        mapped = [e.payload for e in ledger.events(conversation["id"]) if e.event_type == "ShellActionMapped"]
+        assert len(rejected) == 1
+        assert rejected[0]["dialect_version"] == "kitt-shell/v1"
+        assert rejected[0]["error_category"] == "invalid_write_envelope"
+        assert "SECRET_BODY" not in json.dumps(rejected[0])
+        assert any(m["role"] == "assistant" and "SECRET_BODY" not in m["content"] for m in client.requests[1][0])
+        assert len(mapped) == 2
+        assert all(m["dialect_version"] == "kitt-shell/v1" and m["execution_id"] and m["arguments_digest"] for m in mapped)
+        assert secret_tok not in json.dumps(mapped[0])
+        assert "content" not in mapped[1]["arguments"] and mapped[1]["arguments"]["content_bytes"] == 6
+    finally:
+        db.close()
+
+
+def test_shell_mode_skips_json_schema_in_calibration(tmp_path):
+    from kitt.composition.turn import build_turn_processor
+
+    calls = []
+    class _Ledger:
+        def set_exact_counter(self, fn): pass
+        def estimate_request(self, s, m, sc): return 10
+        def total_input_tokens(self, s, m): return 10
+        def observe_request(self, system_prompt, messages, schema_text, measured):
+            calls.append(schema_text)
+            return 1.0
+
+    class _UsageClient(Client):
+        def chat_stream(self, messages, **kwargs):
+            kwargs["usage_callback"]({"prompt_tokens": 50, "completion_tokens": 5})
+            return super().chat_stream(messages, **kwargs)
+
+    client = _UsageClient([ShellResponse('final_response "ok"')])
+    processor = build_turn_processor(root_dir=str(tmp_path), execution_client=client,
+                                     config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"))
+    try:
+        for profile in processor.router.config.profiles.values():
+            profile.wire_format = "shell"
+            profile.backend = "rustingstrata"
+            profile.supports_grammar = True
+        processor._calibration_ledgers[("conv", processor._calibration_event_type(client.profile))] = _Ledger()
+        list(processor.run_turn(TurnCommand("conv", "hi", turn_id="t1", no_history=True)))
+        assert calls == [""]
+    finally:
+        processor.close()
+        processor.registry.close()
+
+
+def test_shell_small_local_guidance_and_discovery_checkpoint(tmp_path):
+    (tmp_path / "data.txt").write_text("hello\n")
+    client = Client([ShellResponse('final_response "ok"')], wire_format="shell")
+    client.profile.context_window = 8192
+    processor = build_turn_processor(root_dir=str(tmp_path), execution_client=client,
+                                     config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"))
+    try:
+        for profile in processor.router.config.profiles.values():
+            profile.wire_format = "shell"
+            profile.backend = "rustingstrata"
+            profile.supports_grammar = True
+            profile.context_window = 8192
+        list(processor.run_turn(TurnCommand("conv", "Read data.txt.", turn_id="t1", no_history=True)))
+    finally:
+        processor.close()
+        processor.registry.close()
+    live_messages = "\n".join(m["content"] for m in client.requests[0][0])
+    assert '{"actions":' not in live_messages
+    assert 'final_response "summary"' in live_messages
+
+    from kitt.core.turn_tool_helpers import _tool_feedback_suffix
+
+    shell_cp = _tool_feedback_suffix(4, 6, "repo.read", shell_wire=True)
+    assert "flow.execute" not in shell_cp and "repo.batch_read" not in shell_cp
+    assert 'final_response "' in shell_cp
+
+    json_cp = _tool_feedback_suffix(4, 6, "repo.read")
+    assert "flow.execute" in json_cp
