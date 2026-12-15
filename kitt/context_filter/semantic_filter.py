@@ -209,7 +209,21 @@ class SemanticFilter:
         # Rule 2: Call Context LLM lazily.
         try:
             if self.llm_client is None:
-                self.llm_client = LLMClient(self.profile)
+                # Auxiliary classification has a deterministic fallback; it
+                # must never burn minutes in provider retry backoff (the
+                # cloud default is 10 retries with delays up to 60 s) before
+                # degrading. One short retry covers a startup race.
+                from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+
+                self.llm_client = LLMClient(
+                    self.profile,
+                    retry_policy=RetryPolicy(RetryConfig(
+                        max_retries=1,
+                        base_delay_ms=250,
+                        max_delay_ms=1000,
+                        retry_timeouts=False,
+                    )),
+                )
             messages = [{"role": "user", "content": prompt}]
             kwargs: dict[str, Any] = {
                 "system_prompt": SYSTEM_CONTEXT_FILTER_PROMPT,

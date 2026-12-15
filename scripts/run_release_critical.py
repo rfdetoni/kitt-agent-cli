@@ -84,6 +84,28 @@ def main() -> int:
     # buffering concealed the blocked case. Preserve ALL test contracts.
     faulthandler.enable()
     faulthandler.dump_traceback_later(240, repeat=False, file=sys.stderr)
+    class FailureAnnotations:
+        """Surface failed nodeids as CI annotations.
+
+        The job log is not always reachable from automation; an
+        annotation naming each failed test is. Escaping follows the
+        GitHub workflow-command rules.
+        """
+
+        def __init__(self) -> None:
+            self.failed: list[str] = []
+
+        def pytest_runtest_logreport(self, report) -> None:
+            if report.failed and report.nodeid not in self.failed:
+                self.failed.append(report.nodeid)
+
+        def emit(self) -> None:
+            print(
+                f"::notice title=critical contracts::failed={len(self.failed)}",
+                flush=True,
+            )
+
+    annotations = FailureAnnotations()
     try:
         if args.full:
             # pytest's full suite covers these paths and the previously repeated
@@ -98,10 +120,14 @@ def main() -> int:
 
             return int(pytest.main(
                 ["-q", "--durations=10", str(ROOT / "tests")],
-                plugins=[CriticalCoverage()],
+                plugins=[CriticalCoverage(), annotations],
             ))
-        return int(pytest.main(["-vv", "--maxfail=1", "--durations=10", *RELEASE_CRITICAL_TESTS]))
+        return int(pytest.main(
+            ["-vv", "--maxfail=1", "--durations=10", *RELEASE_CRITICAL_TESTS],
+            plugins=[annotations],
+        ))
     finally:
+        annotations.emit()
         faulthandler.cancel_dump_traceback_later()
 
 

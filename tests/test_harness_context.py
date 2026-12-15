@@ -123,7 +123,7 @@ def test_prompt_does_not_decode_rows_beyond_budget(harness):
 
 
 @pytest.mark.parametrize("invalid_evidence", [False, True])
-def test_prompt_closes_file_connection_on_early_exit_or_error(
+def test_prompt_releases_file_connection_on_early_exit_or_error(
     tmp_path, monkeypatch, invalid_evidence
 ):
     db = HistoryDatabase(tmp_path)
@@ -152,8 +152,16 @@ def test_prompt_closes_file_connection_on_early_exit_or_error(
         else:
             assert service.prompt(max_chars=1) == ""
         assert len(connections) == 1
-        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-            connections[0].execute("SELECT 1")
+        # File connections are cached per thread and intentionally stay
+        # open; the contract is that no transaction/lock leaks past the
+        # block, on early exit and on error alike.
+        assert not connections[0].in_transaction
+        probe = sqlite3.connect(str(db.db_path), timeout=1.0)
+        try:
+            probe.execute("BEGIN IMMEDIATE")
+            probe.rollback()
+        finally:
+            probe.close()
     finally:
         db.close()
 

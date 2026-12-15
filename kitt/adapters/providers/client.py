@@ -299,6 +299,17 @@ class LLMClient:
                     max_delay_ms=1500,
                     retry_timeouts=False,
                 ))
+            elif profile_processing_is_local(profile):
+                # A loopback server that refuses the connection is down, not
+                # rate-limited: the cloud default (10 retries, delays up to
+                # 60 s) burns ~4 minutes before surfacing that fact, per
+                # call. Two short retries still cover a startup race.
+                self.retry_policy = RetryPolicy(RetryConfig(
+                    max_retries=2,
+                    base_delay_ms=250,
+                    max_delay_ms=1000,
+                    retry_timeouts=False,
+                ))
             else:
                 self.retry_policy = RetryPolicy()
         self.registry = registry or ProviderRegistry()

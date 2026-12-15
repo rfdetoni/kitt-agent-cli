@@ -43,6 +43,11 @@ def startup(samples=3):
             "samples_ms": [round(n, 2) for n in durations], "kitt_modules": counts}
 
 
+def _check(condition, detail=""):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def run_benchmark():
     from kitt.composition.turn import build_turn_processor
     from kitt.artifacts.store import ArtifactStore
@@ -56,7 +61,9 @@ def run_benchmark():
     from kitt.history.service import HistoryService
 
     requests = []
-    content = "".join(f"line_{i:04d} = 'deterministic benchmark data'\n" for i in range(200))
+    # Double quotes: stable under ruff/black formatting when a formatter
+    # is on PATH (CI installs ruff), so the workload is deterministic.
+    content = "".join(f'line_{i:04d} = "deterministic benchmark data"\n' for i in range(200))
     operations = [("repo.write_file", {"path": f"file_{i}.py", "content": content}) for i in range(5)]
     operations += [("repo.read", {"path": f"file_{i}.py", "start_line": 1, "end_line": 200}) for i in range(4)]
 
@@ -108,18 +115,21 @@ def run_benchmark():
             events = list(processor.run_turn(TurnCommand(conversation["id"],
                 "Create file_0.py, file_1.py, file_2.py, file_3.py and file_4.py, "
                 "then read file_0.py through file_3.py to verify the contents.")))
-            assert isinstance(events[-1], TurnCompleted), events[-1]
-            assert len(requests) == 10, len(requests)
+            _check(isinstance(events[-1], TurnCompleted), f"{type(events[-1]).__name__}:{events[-1]!r:.200}")
+            _check(len(requests) == 10, len(requests))
             completed = [e for e in events if isinstance(e, ToolCompleted)]
-            assert len(completed) == 9 and all(e.success for e in completed), completed
-            assert all((Path(root) / f"file_{i}.py").read_text() == content for i in range(5))
+            _check(len(completed) == 9 and all(e.success for e in completed), completed)
+            for i in range(5):
+                actual = (Path(root) / f"file_{i}.py").read_text()
+                _check(actual == content, f"file={i} len={len(actual)}/{len(content)} "
+                       f"head={actual[:40]!r} tail={actual[-40:]!r}")
             first_turn_requests = list(requests)
             first_turn_event_reads = list(event_reads)
             followup = list(processor.run_turn(TurnCommand(conversation["id"],
                 "Inspect file_0.py and report whether the previous verification succeeded.")))
-            assert isinstance(followup[-1], TurnCompleted), followup[-1]
+            _check(isinstance(followup[-1], TurnCompleted), f"{type(followup[-1]).__name__}:{followup[-1]!r:.200}")
             followup_requests = requests[len(first_turn_requests):]
-            assert followup_requests, "Follow-up turn did not reach the provider"
+            _check(bool(followup_requests), "Follow-up turn did not reach the provider")
         finally:
             processor.close()
             processor.registry.close()
@@ -151,7 +161,11 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check", action="store_true", help="Enforce lean regression budgets against the committed baseline")
     args = parser.parse_args()
-    result = run_benchmark()
+    try:
+        result = run_benchmark()
+    except Exception as exc:
+        print(f"::error title=token regression::{type(exc).__name__}: {exc}", flush=True)
+        raise
     encoded = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.write_text(encoded, encoding="utf-8")
@@ -172,6 +186,8 @@ def main():
         if max(result["startup"]["kitt_modules"]) >= 60:
             failures.append("help imports 60 or more KITT modules")
         if failures:
+            for failure in failures:
+                print(f"::error title=token regression::{failure}", flush=True)
             parser.exit(1, "Lean regression gate failed: " + "; ".join(failures) + "\n")
 
 

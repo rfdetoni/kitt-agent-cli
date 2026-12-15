@@ -1400,7 +1400,7 @@ class TurnToolLoopMixin:
         execution_messages.append(
             {"role": "assistant", "content": _strip_thinking(full_response)})
         plans = getattr(self, "task_plans", None)
-        for item, tool_result, identity in zip(prepared, results, identities):
+        for item, tool_result, identity in zip(prepared, results, identities, strict=True):
             name, args = item["name"], item["args"]
             replayed = bool(
                 item["execution_state"] is not None
