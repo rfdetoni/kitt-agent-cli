@@ -1037,7 +1037,10 @@ class TurnToolLoopMixin:
                     "Continue the pending contract item in a new budgeted turn."
                 )), None, None
                 return
-            execution_messages.append({"role": "assistant", "content": full_response})
+            from kitt.domain.local_model import strip_thinking as _strip_thinking
+            execution_messages.append(
+                {"role": "assistant", "content": _strip_thinking(full_response)}
+            )
 
             # Preserve both authoritative host status and diagnostic output.
             # Failed processes often carry useful compiler/npm stderr in output
@@ -1048,23 +1051,31 @@ class TurnToolLoopMixin:
                 error=tool_result.error,
             )
             operation = _runtime_operation_name(tool_name, tool_args)
-            if len(output_str) > self.config.max_tool_output_chars and operation in {
+            from kitt.domain.local_model import (
+                effective_context_window as _tool_window,
+                tool_output_token_cap as _tool_cap,
+            )
+            _output_char_limit = min(
+                int(self.config.max_tool_output_chars),
+                _tool_cap(_tool_window(exe_profile) or exe_profile.context_window) * 4,
+            )
+            if len(output_str) > _output_char_limit and operation in {
                 "artifacts.read", "artifact_read", "artifacts.hydrate", "artifacts.retrieve"
             }:
                 # The payload has already been persisted; retaining this read
                 # would create another artifact and trap the model in a loop.
-                limit = max(256, int(self.config.max_tool_output_chars))
+                limit = max(256, _output_char_limit)
                 output_str = output_str[:limit] + (
                     "\n[Artifact content truncated inline; use artifacts.hydrate with "
                     "artifact_id, offset and max_bytes for bounded pages.]"
                 )
-            elif len(output_str) > self.config.max_tool_output_chars and self.registry.artifact_tools:
+            elif len(output_str) > _output_char_limit and self.registry.artifact_tools:
                 if not self.turn_guard.begin(cmd.turn_id):
                     return
                 try:
                     retained = retain_tool_output(
                         output_str,
-                        threshold_chars=self.config.max_tool_output_chars,
+                        threshold_chars=_output_char_limit,
                         artifact_tools=self.registry.artifact_tools,
                         workspace_id=workspace_id,
                         conversation_id=cmd.conversation_id,

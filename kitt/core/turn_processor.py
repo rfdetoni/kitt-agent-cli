@@ -363,7 +363,12 @@ class TurnProcessor(
         if _reverse_proxy_identity(profile) is not None:
             return output
 
-        prompt_budget = PromptBudget(profile.context_window, profile.max_output_tokens)
+        from kitt.domain.local_model import (
+            effective_context_window, effective_max_output_tokens,
+            tool_output_token_cap,
+        )
+        _window = effective_context_window(profile) or profile.context_window
+        prompt_budget = PromptBudget(_window, effective_max_output_tokens(profile))
 
         max_allowed = prompt_budget.max_input_tokens
         used = (
@@ -371,11 +376,16 @@ class TurnProcessor(
             + self._token_ledger_instance().count_text(wrapper_prefix + wrapper_suffix)
         )
         remaining = max(0, max_allowed - used - 80)
+        # One result never eats more than its window fraction, even when
+        # the model asked for a huge max_tokens.
+        remaining = min(remaining, tool_output_token_cap(_window))
         if remaining <= 0:
             return ""
         if TokenCounter.count_tokens(output) <= remaining:
             return output
-        return prompt_budget._truncate_to_tokens(output, remaining)
+        truncated = prompt_budget._truncate_to_tokens(output, remaining)
+        return truncated + "\n[tool output truncated to window budget]" \
+            if truncated and "truncated" not in truncated[-40:] else truncated
 
     def _rebudget_execution_messages(
         self, messages: List[Dict[str, str]], system_prompt: str, profile,
@@ -386,7 +396,8 @@ class TurnProcessor(
         if _reverse_proxy_identity(profile) is not None:
             return
         from kitt.domain.context_projection import project_messages
-        available = PromptBudget(profile.context_window, profile.max_output_tokens).max_input_tokens
+        from kitt.domain.local_model import effective_context_window as _ecw, effective_max_output_tokens as _emo
+        available = PromptBudget(_ecw(profile) or profile.context_window, _emo(profile)).max_input_tokens
         if max_input_tokens is not None:
             available = min(available, max_input_tokens)
         ledger = self._calibrated_token_ledger(profile, conversation_id)
@@ -413,24 +424,11 @@ class TurnProcessor(
         return ledger
 
     def _routing_capabilities(self) -> Dict[str, ModelCapabilities]:
+        from kitt.domain.local_model import capabilities_for_profile
+
         caps: Dict[str, ModelCapabilities] = {}
         for name, profile in self.router.config.profiles.items():
-            is_local = profile_processing_is_local(profile)
-            tier = "small" if name == "context" or profile.context_window <= 8192 else "large"
-            caps[name] = ModelCapabilities(
-                profile_name=name,
-                tier=tier,
-                input_context_limit=profile.context_window,
-                max_output_tokens=profile.max_output_tokens,
-                supports_json=profile.supports_json,
-                supports_native_tools=True,
-                tool_call_reliability=0.8 if profile.supports_tools else 0.6,
-                code_edit_score=0.75 if tier == "small" else 0.9,
-                reasoning_score=0.75 if tier == "small" else 0.9,
-                languages=(),
-                is_local=is_local,
-                privacy_class="local" if is_local else "cloud",
-            )
+            caps[name] = capabilities_for_profile(profile, profile_name=name)
 
         feedback_fn = self._routing_feedback_snapshot_fn
         if feedback_fn is None:
@@ -932,9 +930,13 @@ class TurnProcessor(
             self._emit("ModelSelected", {"profile_name": exe_profile_name, "model": exe_profile.model})
             yield ModelSelected(profile_name=exe_profile_name, model=exe_profile.model)
 
+            from kitt.domain.local_model import (
+                effective_context_window as _budget_window,
+                effective_max_output_tokens as _budget_output,
+            )
             budget = PromptBudget(
-                window_size=exe_profile.context_window,
-                reserved_output=exe_profile.max_output_tokens,
+                window_size=_budget_window(exe_profile) or exe_profile.context_window,
+                reserved_output=_budget_output(exe_profile, getattr(task, "intent", "")),
                 enforce_limits=_reverse_proxy_identity(exe_profile) is None,
             )
 

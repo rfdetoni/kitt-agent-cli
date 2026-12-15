@@ -1,4 +1,4 @@
-"""Golden tests for assembled default prompts (prompt_version kitt-prompts/2).
+"""Golden tests for assembled default prompts (prompt_version kitt-prompts/3).
 
 These pin the model-visible shape per route so prompt changes are deliberate:
 authority labels survive envelope lowering, host text is marked, the
@@ -54,7 +54,7 @@ def _envelope():
 
 
 def test_prompt_version_is_identifiable():
-    assert PROMPT_VERSION == "kitt-prompts/2"
+    assert PROMPT_VERSION == "kitt-prompts/3"
 
 
 def test_execution_contract_golden():

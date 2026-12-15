@@ -1,6 +1,6 @@
 """System prompts and provider-bound prompt normalization."""
 
-PROMPT_VERSION = "kitt-prompts/2"
+PROMPT_VERSION = "kitt-prompts/3"
 
 from kitt.domain.tool_protocol import HOST_MESSAGE_MARKER, host_message
 
@@ -12,6 +12,7 @@ __all__ = [
     "EXECUTION_CONTRACT",
     "HOST_MESSAGE_MARKER",
     "PROMPT_VERSION",
+    "WEAK_MODEL_GUIDANCE",
     "host_message",
     "normalize_execution_system_prompt",
 ]
@@ -71,3 +72,17 @@ def normalize_execution_system_prompt(system_prompt: str | None) -> str | None:
     if text.startswith(_COMPACTION_SUMMARY_PREFIX):
         return COMPACTION_SUMMARY_SYSTEM
     return text
+
+
+# Appended to live context only for small local models: concrete numbered
+# steps and one worked example beat abstract precedence prose at 7-14B.
+WEAK_MODEL_GUIDANCE = (
+    "How to work:\n"
+    "1. Read the objective at the end of this message.\n"
+    "2. If you need file contents, emit exactly one tool call and wait for the host result.\n"
+    "3. Never invent file contents or test results.\n"
+    "4. When the objective is done, answer directly with what changed and what you verified.\n"
+    "Example tool call: <kitt-tool>{\"name\":\"kitt_runtime\",\"arguments\":"
+    "{\"operation\":\"repo.read\",\"arguments\":{\"path\":\"src/app.py\"}}}</kitt-tool>\n"
+    "Example final answer: Fixed the null check in src/app.py; pytest tests/test_app.py passed."
+)

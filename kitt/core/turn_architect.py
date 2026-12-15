@@ -229,6 +229,13 @@ class TurnArchitectMixin:
             self.session_state.architect_used = False
             self.session_state.architect_profile = ""
 
+        from kitt.domain.local_model import auxiliaries_allowed
+
+        _architect_profile = self.router.config.profiles.get("architect")
+        if _architect_profile is not None and not auxiliaries_allowed(
+            _architect_profile, getattr(self, "config", None)
+        ):
+            return None
         profile_available = "architect" in self.router.config.profiles
         features = TaskFeatureExtractor.from_task(
             task,

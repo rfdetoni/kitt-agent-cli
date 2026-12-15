@@ -262,7 +262,7 @@ def _segment_authority(segment: ContextSegment) -> str:
 
 def lower_context_envelope(
     envelope: ContextEnvelope, *, cache_regions: frozenset[CacheRegion] | None = None,
-    label_host: bool = False,
+    label_host: bool = False, compact: bool = False,
 ) -> str:
     """Lower typed context for providers that only accept text.
 
@@ -280,10 +280,15 @@ def lower_context_envelope(
         rendered = _render_body(segment)
         if not rendered:
             continue
-        header = (
-            f"[CTX:{segment.kind.value} source={segment.source} "
-            f"trust={segment.trust.value} authority={_segment_authority(segment)}]"
-        )
+        if compact:
+            # Small local models: keep the authority signal, drop the
+            # verbose source/trust metadata that costs scarce tokens.
+            header = f"[CTX:{segment.kind.value} {_segment_authority(segment)}]"
+        else:
+            header = (
+                f"[CTX:{segment.kind.value} source={segment.source} "
+                f"trust={segment.trust.value} authority={_segment_authority(segment)}]"
+            )
         parts.append(f"{header}\n{rendered}")
     text = "\n\n".join(parts).strip()
     if label_host and text:

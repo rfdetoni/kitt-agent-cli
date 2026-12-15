@@ -329,8 +329,16 @@ class OpenAIChatAdapter:
             payload["prompt_cache_key"] = request.prompt_cache_key[:64]
         if request.max_output_tokens and request.max_output_tokens > 0:
             payload["max_tokens"] = request.max_output_tokens
-        if request.response_format == "json":
+        if isinstance(request.response_schema, dict) and request.response_schema:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "kitt_result", "schema": request.response_schema},
+            }
+        elif request.response_format == "json":
             payload["response_format"] = {"type": "json_object"}
+        for _key in ("top_p", "seed"):
+            if _key in (request.sampling or {}):
+                payload[_key] = request.sampling[_key]
         if tools:
             payload.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
         if request.usage_callback is not None:
@@ -366,7 +374,11 @@ class OpenAIChatAdapter:
             except urllib.error.HTTPError as e:
                 body = read_error_body(e)
                 has_optional = "stream_options" in payload or "parallel_tool_calls" in payload
-                if e.code == 400 and has_optional and any(h in body.lower() for h in _COMPAT_OPTIONAL_400_HINTS):
+                if e.code == 400 and isinstance(payload.get("response_format"), dict) and payload["response_format"].get("type") == "json_schema":
+                    compat_payload = dict(payload)
+                    compat_payload["response_format"] = {"type": "json_object"}
+                    resp_cm = _open_stream(compat_payload)
+                elif e.code == 400 and has_optional and any(h in body.lower() for h in _COMPAT_OPTIONAL_400_HINTS):
                     compat_payload = {
                         k: v for k, v in payload.items()
                         if k not in {"stream_options", "parallel_tool_calls"}

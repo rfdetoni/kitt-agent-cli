@@ -49,6 +49,11 @@ class ModelDescriptor:
     max_output_tokens: Optional[int] = 4096
     supports_tools: bool = False
     supports_reasoning: bool = False
+    supports_thinking: bool = False
+    supports_json: bool = False
+    family: Optional[str] = None
+    quantization: Optional[str] = None
+    capabilities: Tuple[str, ...] = ()
     supports_temperature: bool = True
     supports_attachments: bool = False
     input_modalities: FrozenSet[str] = frozenset({"text"})
@@ -157,3 +162,9 @@ class LLMRequest:
     timeout_seconds: int = 300
     extra_headers: Dict[str, str] = field(default_factory=dict)
     prompt_cache_key: Optional[str] = None
+    # Structured output: JSON Schema dict when the caller has one.
+    response_schema: Optional[Dict[str, Any]] = None
+    # Native function calling was negotiated for this request.
+    native_tools: bool = False
+    think: Optional[bool] = None
+    sampling: Dict[str, Any] = field(default_factory=dict)

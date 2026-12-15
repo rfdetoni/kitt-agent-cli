@@ -165,6 +165,7 @@ class PromptBudget:
         files_context: str,
         history_context: str,
         recent_results: str,
+        component_caps: Optional[Dict[str, int]] = None,
     ) -> Dict[str, Any]:
         telemetry = TelemetryData(
             window_size=self.window_size,
@@ -192,6 +193,16 @@ class PromptBudget:
             {"name": "recent_results", "text": recent_results, "tokens": TokenCounter.count_tokens(recent_results)},
             {"name": "files_context", "text": files_context, "tokens": TokenCounter.count_tokens(files_context)},
         ]
+
+        # Per-tier caps (small local windows): cut lowest-priority
+        # components first; explicit files are preserved longest.
+        caps = component_caps or {}
+        for comp in components:
+            cap = caps.get(comp["name"])
+            if cap is not None and comp["tokens"] > cap:
+                comp["text"] = self._truncate_to_tokens(comp["text"], max(0, cap))
+                comp["tokens"] = TokenCounter.count_tokens(comp["text"])
+                truncated.append(comp["name"])
 
         def get_total() -> int:
             return mandatory_total + sum(c["tokens"] for c in components)

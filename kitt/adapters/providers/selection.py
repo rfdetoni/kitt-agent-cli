@@ -191,16 +191,42 @@ class ModelSelectionService:
                 "openai", "anthropic", "gemini", "deepseek", "groq", "together",
                 "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy",
             }
+            discovered = None
+            if pid == "ollama":
+                try:
+                    _adapter = self.registry.get_adapter_for_protocol("ollama-chat")
+                    _result = _adapter.list_models(resolved_base_url, timeout=5.0)
+                    discovered = next(
+                        (m for m in _result.models if m.id == mid), None
+                    )
+                except Exception:
+                    discovered = None
             updated_profile = ModelProfile(
                 backend=pid,
                 model=mid,
                 base_url=resolved_base_url,
                 protocol=resolved_protocol,
                 credential_ref=f"auth:{pid}" if not is_local_endpoint else None,
-                context_window=openai_defaults.get("context_window", current_profile.context_window),
+                context_window=(
+                    min(current_profile.context_window, discovered.context_window)
+                    if discovered is not None and discovered.context_window
+                    else openai_defaults.get("context_window", current_profile.context_window)
+                ),
+                discovered_context_window=(
+                    discovered.context_window if discovered is not None else None
+                ),
                 max_output_tokens=openai_defaults.get("max_output_tokens", default_max_output),
-                supports_tools=openai_defaults.get("supports_tools", current_profile.supports_tools),
-                supports_json=openai_defaults.get("supports_json", default_supports_json),
+                supports_tools=(
+                    discovered.supports_tools
+                    if discovered is not None
+                    else openai_defaults.get("supports_tools", current_profile.supports_tools)
+                ),
+                supports_json=(
+                    discovered.supports_json
+                    if discovered is not None
+                    else openai_defaults.get("supports_json", default_supports_json)
+                ),
+                keep_alive=current_profile.keep_alive or ("10m" if pid == "ollama" else None),
                 request_timeout_seconds=openai_defaults.get(
                     "request_timeout_seconds",
                     getattr(current_profile, "request_timeout_seconds", 300),

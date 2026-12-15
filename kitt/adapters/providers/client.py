@@ -207,25 +207,10 @@ class LLMClient:
 
     @property
     def capabilities(self) -> ModelCapabilities:
-        """Expose the existing routing capability contract to runtime selectors."""
-        profile = self.profile
-        backend = (profile.backend or "").lower()
-        is_local = profile_processing_is_local(self.profile)
-        tier = "small" if profile.context_window <= 8192 else "large"
-        return ModelCapabilities(
-            profile_name=profile.model or backend or "model",
-            tier=tier,
-            input_context_limit=max(1, int(profile.context_window)),
-            max_output_tokens=max(1, int(profile.max_output_tokens)),
-            supports_json=bool(profile.supports_json),
-            supports_native_tools=True,
-            tool_call_reliability=0.8 if profile.supports_tools else 0.6,
-            code_edit_score=0.75 if tier == "small" else 0.9,
-            reasoning_score=0.75 if tier == "small" else 0.9,
-            languages=(),
-            is_local=is_local,
-            privacy_class="local" if is_local else "cloud",
-        )
+        """Routing capabilities derived from window + discovered support."""
+        from kitt.domain.local_model import capabilities_for_profile
+
+        return capabilities_for_profile(self.profile)
 
     @property
     def kitt_proxy_capabilities(self) -> Optional[KittProxyCapabilities]:
@@ -318,6 +303,8 @@ class LLMClient:
         messages: List[Dict[str, str]],
         system_prompt: Optional[str] = None,
         response_format: Optional[str] = None,
+        response_schema: Optional[Dict[str, object]] = None,
+        think: Optional[bool] = None,
         session_key: Optional[str] = None,
         reasoning_effort: Optional[int] = None,
         route: Optional[str] = None,
@@ -332,6 +319,8 @@ class LLMClient:
                 messages,
                 system_prompt=system_prompt,
                 response_format=response_format,
+                response_schema=response_schema,
+                think=think,
                 session_key=session_key,
                 reasoning_effort=reasoning_effort,
                 route=route,
@@ -351,6 +340,8 @@ class LLMClient:
         messages: List[Dict[str, str]],
         system_prompt: Optional[str] = None,
         response_format: Optional[str] = None,
+        response_schema: Optional[Dict[str, object]] = None,
+        think: Optional[bool] = None,
         session_key: Optional[str] = None,
         reasoning_effort: Optional[int] = None,
         route: Optional[str] = None,
@@ -384,6 +375,8 @@ class LLMClient:
                     messages,
                     system_prompt=system_prompt,
                     response_format=response_format,
+                    response_schema=response_schema,
+                    think=think,
                     session_key=session_key,
                     reasoning_effort=reasoning_effort,
                     route=route,
@@ -425,6 +418,8 @@ class LLMClient:
         messages: List[Dict[str, str]],
         system_prompt: Optional[str] = None,
         response_format: Optional[str] = None,
+        response_schema: Optional[Dict[str, object]] = None,
+        think: Optional[bool] = None,
         session_key: Optional[str] = None,
         reasoning_effort: Optional[int] = None,
         route: Optional[str] = None,
@@ -441,6 +436,7 @@ class LLMClient:
         system_prompt = normalize_execution_system_prompt(system_prompt)
         if not self.profile.supports_json:
             response_format = None
+            response_schema = None
 
         backend = (self.profile.backend or "").strip().lower()
         base_url = (self.profile.base_url or "").strip()
@@ -557,6 +553,17 @@ class LLMClient:
             if is_kitt_proxy and contract_route == "agent-loop"
             else self.profile.request_timeout_seconds
         )
+        from kitt.domain.local_model import (
+            DEFAULT_LOCAL_KEEP_ALIVE, effective_context_window,
+            effective_max_output_tokens, is_local_profile,
+            is_small_local, native_tools_supported, sampling_for_profile,
+        )
+        _native_tools = bool(tool_definitions) and native_tools_supported(self.profile)
+        _think = think if think is not None else getattr(self.profile, "think", None)
+        if _think is None and is_small_local(self.profile) and not tool_definitions:
+            # Simple local calls (classifier/summary/chat) don't need a
+            # reasoning pass burning the small window.
+            _think = False
         request = LLMRequest(
             model=self.profile.model,
             messages=messages,
@@ -567,9 +574,9 @@ class LLMClient:
             request_metadata=dict(request_metadata) if request_metadata else None,
             usage_callback=usage_callback,
             temperature=self.profile.temperature,
-            context_window=0 if self._is_kitt_proxy() else self.profile.context_window,
-            max_output_tokens=0 if self._is_kitt_proxy() else self.profile.max_output_tokens,
-            keep_alive=self.profile.keep_alive,
+            context_window=0 if self._is_kitt_proxy() else effective_context_window(self.profile),
+            max_output_tokens=0 if self._is_kitt_proxy() else effective_max_output_tokens(self.profile),
+            keep_alive=self.profile.keep_alive or (DEFAULT_LOCAL_KEEP_ALIVE if is_local_profile(self.profile) else None),
             api_key=api_key,
             base_url=base_url or self.profile.base_url,
             timeout_seconds=transport_timeout_seconds,
@@ -584,6 +591,10 @@ class LLMClient:
                 and (session_key or (request_metadata or {}).get("conversation_id"))
                 else None
             ),
+            response_schema=dict(response_schema) if response_schema else None,
+            native_tools=_native_tools,
+            think=_think,
+            sampling=sampling_for_profile(self.profile, native_tools=_native_tools),
         )
         trace_enabled = logger.isEnabledFor(TRACE_LEVEL)
         trace_summary = _StreamingTraceSummary() if trace_enabled else None
