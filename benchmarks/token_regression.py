@@ -175,6 +175,10 @@ def main():
             for failure in failures:
                 print(f"::error title=token regression::{failure}", flush=True)
             parser.exit(1, "Lean regression gate failed: " + "; ".join(failures) + "\n")
+        import os as _os
+
+        if _os.environ.get("GITHUB_ACTIONS") == "true":
+            print("::notice title=critical contracts::token_regression ok", flush=True)
 
 
 if __name__ == "__main__":
