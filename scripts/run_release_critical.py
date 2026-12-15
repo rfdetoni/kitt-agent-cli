@@ -100,19 +100,10 @@ def main() -> int:
                 self.failed.append(report.nodeid)
 
         def emit(self) -> None:
-            for nodeid in self.failed:
-                escaped = (
-                    nodeid.replace("%", "%25")
-                    .replace("\r", "%0D")
-                    .replace("\n", "%0A")
-                )
-                path = nodeid.split("::", 1)[0]
-                print(
-                    f"::error file={path},line=1,title=critical contracts::{escaped}",
-                    flush=True,
-                )
-            if not self.failed:
-                print("::notice title=critical contracts::suite passed", flush=True)
+            print(
+                f"::notice title=critical contracts::failed={len(self.failed)}",
+                flush=True,
+            )
 
     annotations = FailureAnnotations()
     try:

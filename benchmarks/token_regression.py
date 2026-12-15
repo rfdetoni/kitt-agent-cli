@@ -172,6 +172,8 @@ def main():
         if max(result["startup"]["kitt_modules"]) >= 60:
             failures.append("help imports 60 or more KITT modules")
         if failures:
+            for failure in failures:
+                print(f"::error title=token regression::{failure}", flush=True)
             parser.exit(1, "Lean regression gate failed: " + "; ".join(failures) + "\n")
 
 
