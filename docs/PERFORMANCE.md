@@ -1226,3 +1226,36 @@ prefill 157/157 then 5 per request with 0 evictions. Gates
 numbers — no real Strata server/GPU was available in the validation
 environment; live behaviour remains covered by the opt-in
 `benchmarks/rustingstrata_e2e.py` harness above.
+
+## CI critical-contracts suite time (2026-12-15)
+
+The `critical contracts` job (20-minute timeout) was cancelled on
+PRs #229-#233 without a test failure. Measured cause: five tests reach
+the semantic classifier with no local model server running, and the
+cloud retry default (10 retries, delays 0.5 s doubling to a 60 s cap,
+~243 s total) applied to the loopback Ollama profile, so each test
+slept ~4 minutes in retry backoff before the deterministic fallback —
+~20 minutes for those five alone, plus the lean step re-running three
+of them. The rest of the suite measured 98 s with those tests capped
+at 10 s each.
+
+Fixes, with no coverage removed (collected 1382 -> 1389 tests):
+
+- Loopback/local profiles get a bounded retry policy (2 retries,
+  250 ms base, 1 s cap, no timeout retries); cloud profiles keep the
+  long backoff. The semantic classifier's own client is bounded to
+  one short retry regardless of backend, since it has a deterministic
+  fallback.
+- `HistoryDatabase` caches one file connection per thread instead of
+  opening a connection per call: applying
+  `PRAGMA synchronous = NORMAL` cost ~1 ms per connection on this
+  schema/filesystem, so 10k ledger appends took 16.1 s; with the cache
+  the same test takes ~0.9 s. Nested blocks join the outer transaction
+  and an inner failure poisons it; `close()` never closes a connection
+  another live thread is using.
+
+Result, same command as CI
+(`python -u scripts/run_release_critical.py --full`), local:
+1375 passed, 12 skipped, 2 environment failures (git-diff sandbox,
+VM disk space) in 35.7 s, down from >20 minutes of retry sleep. The
+lean step that follows it in the job runs in ~3 s.
