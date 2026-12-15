@@ -7,7 +7,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 
-_BRIDGE_RE = re.compile(r"<kitt-tool>\s*(\{[\s\S]*\})\s*</kitt-tool>", re.IGNORECASE)
+_BRIDGE_RE = re.compile(r"<kitt-tool>\s*(\{[\s\S]*?\})\s*</kitt-tool>", re.IGNORECASE)
 
 _SAFE_CALL_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
@@ -101,31 +101,46 @@ def openai_tools_from_definitions(
     return result
 
 
-def _decode_bridge_call(content: Any) -> Optional[Tuple[str, str, Dict[str, Any], str]]:
+def _decode_bridge_calls(
+    content: Any,
+) -> List[Tuple[str, str, Dict[str, Any], str]]:
+    """All bridge envelopes in an assistant message (1..4 for a pack).
+
+    The whole stripped content must be envelopes; a message mixing
+    prose with a bridge is not a tool call and stays plain text.
+    """
     if not isinstance(content, str):
-        return None
-    match = _BRIDGE_RE.search(content.strip())
-    if not match:
-        return None
-    try:
-        value = json.loads(match.group(1))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(value, dict):
-        return None
-    call_id = value.get("id")
-    name = value.get("name")
-    arguments = value.get("arguments")
-    if (
-        not isinstance(call_id, str)
-        or not _SAFE_CALL_ID.fullmatch(call_id)
-        or not isinstance(name, str)
-        or not isinstance(arguments, dict)
-    ):
-        return None
-    summary = value.get("reasoning_summary")
-    reasoning_summary = " ".join(summary.split())[:400] if isinstance(summary, str) else ""
-    return call_id, name, arguments, reasoning_summary
+        return []
+    text = content.strip()
+    calls: List[Tuple[str, str, Dict[str, Any], str]] = []
+    pos = 0
+    for match in _BRIDGE_RE.finditer(text):
+        if text[pos:match.start()].strip():
+            return []
+        pos = match.end()
+        try:
+            value = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(value, dict):
+            return []
+        call_id = value.get("id")
+        name = value.get("name")
+        arguments = value.get("arguments")
+        if (
+            not isinstance(call_id, str)
+            or not _SAFE_CALL_ID.fullmatch(call_id)
+            or not isinstance(name, str)
+            or not isinstance(arguments, dict)
+        ):
+            return []
+        summary = value.get("reasoning_summary")
+        reasoning_summary = (
+            " ".join(summary.split())[:400] if isinstance(summary, str) else "")
+        calls.append((call_id, name, arguments, reasoning_summary))
+    if not calls or text[pos:].strip():
+        return []
+    return calls
 
 
 def _is_tool_feedback_message(content: Any) -> bool:
@@ -144,21 +159,19 @@ def _is_tool_feedback_message(content: Any) -> bool:
 def normalize_native_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Restore native assistant.tool_calls -> tool(tool_call_id) from KITT's text loop."""
     normalized: List[Dict[str, Any]] = []
-    pending_call_id: Optional[str] = None
-    pending_name: Optional[str] = None
+    pending: List[Tuple[str, str]] = []  # (call_id, name) awaiting results
     for message in messages:
         if not isinstance(message, dict):
             continue
         role = str(message.get("role") or "user")
         content = message.get("content")
         if role == "assistant":
-            bridged = _decode_bridge_call(content)
+            bridged = _decode_bridge_calls(content)
             if bridged:
-                call_id, name, arguments, reasoning_summary = bridged
                 normalized.append(
                     {
                         "role": "assistant",
-                        "content": reasoning_summary or None,
+                        "content": bridged[0][3] or None,
                         "tool_calls": [
                             {
                                 "id": call_id,
@@ -170,28 +183,26 @@ def normalize_native_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[
                                     ),
                                 },
                             }
+                            for call_id, name, arguments, _summary in bridged
                         ],
                     }
                 )
-                pending_call_id = call_id
-                pending_name = name
+                pending = [(call_id, name) for call_id, name, _a, _s in bridged]
                 continue
-        if role == "user" and pending_call_id:
+        if role == "user" and pending:
             result_text = "" if content is None else str(content)
             if _is_tool_feedback_message(result_text):
+                call_id, name = pending.pop(0)
                 tool_msg: Dict[str, Any] = {
                     "role": "tool",
-                    "tool_call_id": pending_call_id,
+                    "tool_call_id": call_id,
                     "content": result_text,
                 }
-                if pending_name:
-                    tool_msg["name"] = pending_name
+                if name:
+                    tool_msg["name"] = name
                 normalized.append(tool_msg)
-                pending_call_id = None
-                pending_name = None
                 continue
-            pending_call_id = None
-            pending_name = None
+            pending = []
         if role == "assistant" and isinstance(content, str):
             from kitt.domain.local_model import strip_thinking
             content = strip_thinking(content)
@@ -214,40 +225,39 @@ def normalize_ollama_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[
     from kitt.domain.local_model import strip_thinking
 
     normalized: List[Dict[str, Any]] = []
-    pending_name: Optional[str] = None
+    pending_names: List[str] = []
     for message in messages:
         if not isinstance(message, dict):
             continue
         role = str(message.get("role") or "user")
         content = message.get("content")
         if role == "assistant":
-            bridged = _decode_bridge_call(content)
+            bridged = _decode_bridge_calls(content)
             if bridged:
-                _call_id, name, arguments, reasoning_summary = bridged
                 normalized.append({
                     "role": "assistant",
-                    "content": reasoning_summary or "",
-                    "tool_calls": [{
-                        "function": {"name": name, "arguments": arguments},
-                    }],
+                    "content": bridged[0][3],
+                    "tool_calls": [
+                        {"function": {"name": name, "arguments": arguments}}
+                        for _call_id, name, arguments, _summary in bridged
+                    ],
                 })
-                pending_name = name
+                pending_names = [name for _c, name, _a, _s in bridged]
                 continue
             normalized.append({
                 "role": "assistant",
                 "content": strip_thinking(content) if isinstance(content, str) else content,
             })
             continue
-        if role == "user" and pending_name:
+        if role == "user" and pending_names:
             result_text = "" if content is None else str(content)
             if _is_tool_feedback_message(result_text):
                 normalized.append({
                     "role": "tool",
-                    "tool_name": pending_name,
+                    "tool_name": pending_names.pop(0),
                     "content": result_text,
                 })
-                pending_name = None
                 continue
-            pending_name = None
+            pending_names = []
         normalized.append({"role": role, "content": content})
     return normalized

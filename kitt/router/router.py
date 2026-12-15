@@ -32,7 +32,7 @@ _MAX_ROUTING = 128
 _PROFILE_FIELDS = {
     "backend", "model", "base_url", "api_key", "credential_ref", "protocol",
     "context_window", "max_output_tokens", "temperature", "supports_tools",
-    "supports_json", "supports_prompt_cache", "keep_alive", "top_p", "repeat_penalty", "seed", "think", "discovered_context_window", "request_timeout_seconds",
+    "supports_json", "supports_grammar", "supports_prompt_cache", "keep_alive", "top_p", "repeat_penalty", "seed", "think", "discovered_context_window", "supports_thinking", "quantization", "request_timeout_seconds",
     "enforce_local_limits",
 }
 
@@ -214,6 +214,16 @@ class TaskRouter:
                         item[_f] = None
                 if item.get("think") is not None and not isinstance(item.get("think"), bool):
                     item["think"] = None
+                # Grammar promotion is a discovered capability; only a
+                # literal true in config may carry it.
+                item["supports_grammar"] = item.get("supports_grammar") is True
+                item["supports_thinking"] = item.get("supports_thinking") is True
+                quant = item.get("quantization")
+                item["quantization"] = (
+                    quant.strip()[:64]
+                    if isinstance(quant, str) and quant.strip()
+                    else None
+                )
                 if "enforce_local_limits" in item:
                     item["enforce_local_limits"] = bool(item["enforce_local_limits"])
                 elif reverse_proxy:
@@ -231,6 +241,7 @@ class TaskRouter:
                     "temperature": item.get("temperature"),
                     "supports_tools": item.get("supports_tools"),
                     "supports_json": item.get("supports_json"),
+                    "supports_grammar": item.get("supports_grammar") is True,
                     "supports_prompt_cache": item.get("supports_prompt_cache") is True,
                     "keep_alive": item.get("keep_alive"),
                     "top_p": item.get("top_p"),
@@ -238,6 +249,8 @@ class TaskRouter:
                     "seed": item.get("seed"),
                     "think": item.get("think"),
                     "discovered_context_window": item.get("discovered_context_window"),
+                    "supports_thinking": item.get("supports_thinking") is True,
+                    "quantization": item.get("quantization"),
                     "request_timeout_seconds": item.get("request_timeout_seconds"),
                     "enforce_local_limits": item.get("enforce_local_limits", True),
                 }
@@ -306,6 +319,7 @@ class TaskRouter:
                 "temperature": profile.temperature,
                 "supports_tools": profile.supports_tools,
                 "supports_json": profile.supports_json,
+                "supports_grammar": getattr(profile, "supports_grammar", False) is True,
                 "supports_prompt_cache": profile.supports_prompt_cache is True,
                 "keep_alive": profile.keep_alive,
                 "top_p": getattr(profile, "top_p", None),
@@ -313,6 +327,8 @@ class TaskRouter:
                 "seed": getattr(profile, "seed", None),
                 "think": getattr(profile, "think", None),
                 "discovered_context_window": getattr(profile, "discovered_context_window", None),
+                "supports_thinking": getattr(profile, "supports_thinking", False) is True,
+                "quantization": getattr(profile, "quantization", None),
                 "request_timeout_seconds": profile.request_timeout_seconds,
                 "enforce_local_limits": getattr(profile, "enforce_local_limits", True),
             }

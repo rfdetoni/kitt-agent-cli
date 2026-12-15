@@ -181,12 +181,25 @@ class ContextEnvelopeBuilder:
                 if segment.kind == ContextKind.USER_INTENT:
                     fitted.append(segment)
                     continue
+                # Frozen prefix (system contract + tool schema) is byte-stable
+                # per loadout so local KV/prefix caches can reuse it across
+                # turns. It is never truncated or dropped to fit a budget
+                # that varies with prompt length; the live zone absorbs the
+                # variance instead, and required live segments that no longer
+                # fit fail explicitly below rather than silently shrinking
+                # the prefix.
+                if segment.cache_region == CacheRegion.FROZEN_PREFIX:
+                    fitted.append(segment)
+                    remaining -= segment.token_cost
+                    continue
                 future_required = [
                     item for item in segments[index + 1:]
                     if item.kind != ContextKind.USER_INTENT and item.priority >= 90
                 ]
                 reserve = sum(
-                    _token_cost(_minimum_body(item.body_ref))
+                    item.token_cost
+                    if item.cache_region == CacheRegion.FROZEN_PREFIX
+                    else _token_cost(_minimum_body(item.body_ref))
                     for item in future_required
                 )
                 if segment.token_cost <= remaining:

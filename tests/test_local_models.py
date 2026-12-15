@@ -253,7 +253,7 @@ def test_compact_envelope_headers_keep_authority_only():
     assert "[CTX:PROJECT_GUIDELINE project-guidance]" in live
     assert "source=" not in live
     assert "Example tool call" in WEAK_MODEL_GUIDANCE
-    assert PROMPT_VERSION == "kitt-prompts/3"
+    assert PROMPT_VERSION == "kitt-prompts/6"
 
 
 # --- 8. structured output ------------------------------------------------------

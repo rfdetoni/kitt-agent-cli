@@ -1,0 +1,983 @@
+{
+  "schema": "kitt-local-turn-baseline/1",
+  "source_commit": "86fd193",
+  "deterministic": {
+    "schema": "kitt-local-turn/1",
+    "prompt_version": "kitt-prompts/6",
+    "config": {
+      "mode": "text",
+      "slots": 1,
+      "malformed_every": 3,
+      "window": 16384,
+      "tokenizer": "regex-pseudo (comparative, not model BPE)"
+    },
+    "fixtures": {
+      "files": [
+        "src/alpha.py",
+        "src/beta.py",
+        "src/gamma.py",
+        "src/delta.py"
+      ],
+      "bytes_per_file": {
+        "src/alpha.py": 7605,
+        "src/beta.py": 7348,
+        "src/gamma.py": 7605,
+        "src/delta.py": 7605
+      },
+      "total_bytes": 30163
+    },
+    "main_turn": {
+      "conversation_id": "conv-main",
+      "action_route": "text",
+      "planned_steps": 8,
+      "rounds": 10,
+      "discovery_rounds": 6,
+      "tool_calls": 7,
+      "malformed_frames": 2,
+      "recovery_rounds": 2,
+      "input_tokens_total": 24886,
+      "prefill_charged_total": 8492,
+      "prefill_charged_per_round": [
+        1084,
+        122,
+        1329,
+        88,
+        1518,
+        1491,
+        1493,
+        87,
+        1065,
+        215
+      ],
+      "input_tokens_per_round": [
+        1084,
+        1206,
+        2535,
+        2623,
+        2785,
+        3008,
+        3172,
+        3259,
+        2908,
+        2306
+      ],
+      "output_tokens_total": 467,
+      "cache_reused_tokens_total": 16394,
+      "slot_evictions": 0,
+      "prefix_sha256": [
+        "3748bf5cf2f3eb2a6f7f076f0ffaf51dd766ef3ef2cce8509e64b0fea2918f9e"
+      ],
+      "prefix_stable_within_turn": true,
+      "receipts_compacted": 5,
+      "final_context_tokens": 2246,
+      "rounds_detail": [
+        {
+          "round": 1,
+          "step": 0,
+          "attempt": 0,
+          "operation": "repo.list",
+          "input_tokens": 1084,
+          "prefill_charged": 1084,
+          "cache_reused_tokens": 0,
+          "output_tokens": 50,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 2,
+          "step": 1,
+          "attempt": 0,
+          "operation": "repo.read",
+          "input_tokens": 1206,
+          "prefill_charged": 122,
+          "cache_reused_tokens": 1084,
+          "output_tokens": 54,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 3,
+          "step": 2,
+          "attempt": 0,
+          "operation": "repo.read",
+          "input_tokens": 2535,
+          "prefill_charged": 1329,
+          "cache_reused_tokens": 1206,
+          "output_tokens": 37,
+          "slot": 0,
+          "evicted": false,
+          "malformed": true
+        },
+        {
+          "round": 4,
+          "step": 2,
+          "attempt": 1,
+          "operation": "repo.read",
+          "input_tokens": 2623,
+          "prefill_charged": 88,
+          "cache_reused_tokens": 2535,
+          "output_tokens": 54,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 5,
+          "step": 3,
+          "attempt": 0,
+          "operation": "repo.read",
+          "input_tokens": 2785,
+          "prefill_charged": 1518,
+          "cache_reused_tokens": 1267,
+          "output_tokens": 54,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 6,
+          "step": 4,
+          "attempt": 0,
+          "operation": "repo.read",
+          "input_tokens": 3008,
+          "prefill_charged": 1491,
+          "cache_reused_tokens": 1517,
+          "output_tokens": 54,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 7,
+          "step": 5,
+          "attempt": 0,
+          "operation": "repo.search",
+          "input_tokens": 3172,
+          "prefill_charged": 1493,
+          "cache_reused_tokens": 1679,
+          "output_tokens": 36,
+          "slot": 0,
+          "evicted": false,
+          "malformed": true
+        },
+        {
+          "round": 8,
+          "step": 5,
+          "attempt": 1,
+          "operation": "repo.search",
+          "input_tokens": 3259,
+          "prefill_charged": 87,
+          "cache_reused_tokens": 3172,
+          "output_tokens": 51,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 9,
+          "step": 6,
+          "attempt": 0,
+          "operation": "patch.apply",
+          "input_tokens": 2908,
+          "prefill_charged": 1065,
+          "cache_reused_tokens": 1843,
+          "output_tokens": 58,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 10,
+          "step": 7,
+          "attempt": 0,
+          "operation": "final",
+          "input_tokens": 2306,
+          "prefill_charged": 215,
+          "cache_reused_tokens": 2091,
+          "output_tokens": 19,
+          "slot": 0,
+          "evicted": false
+        }
+      ]
+    },
+    "discovery_sequential_clean": {
+      "conversation_id": "conv-main",
+      "action_route": "text",
+      "planned_steps": 8,
+      "rounds": 8,
+      "discovery_rounds": 6,
+      "tool_calls": 7,
+      "malformed_frames": 0,
+      "recovery_rounds": 0,
+      "input_tokens_total": 18390,
+      "prefill_charged_total": 8142,
+      "prefill_charged_per_round": [
+        1084,
+        122,
+        1329,
+        1430,
+        1491,
+        1493,
+        978,
+        215
+      ],
+      "input_tokens_per_round": [
+        1084,
+        1206,
+        2535,
+        2697,
+        2920,
+        3084,
+        2733,
+        2131
+      ],
+      "output_tokens_total": 394,
+      "cache_reused_tokens_total": 10248,
+      "slot_evictions": 0,
+      "prefix_sha256": [
+        "3748bf5cf2f3eb2a6f7f076f0ffaf51dd766ef3ef2cce8509e64b0fea2918f9e"
+      ],
+      "prefix_stable_within_turn": true,
+      "receipts_compacted": 5,
+      "final_context_tokens": 2083,
+      "rounds_detail": [
+        {
+          "round": 1,
+          "step": 0,
+          "attempt": 0,
+          "operation": "repo.list",
+          "input_tokens": 1084,
+          "prefill_charged": 1084,
+          "cache_reused_tokens": 0,
+          "output_tokens": 50,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 2,
+          "step": 1,
+          "attempt": 0,
+          "operation": "repo.read",
+          "input_tokens": 1206,
+          "prefill_charged": 122,
+          "cache_reused_tokens": 1084,
+          "output_tokens": 54,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 3,
+          "step": 2,
+          "attempt": 0,
+          "operation": "repo.read",
+          "input_tokens": 2535,
+          "prefill_charged": 1329,
+          "cache_reused_tokens": 1206,
+          "output_tokens": 54,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 4,
+          "step": 3,
+          "attempt": 0,
+          "operation": "repo.read",
+          "input_tokens": 2697,
+          "prefill_charged": 1430,
+          "cache_reused_tokens": 1267,
+          "output_tokens": 54,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 5,
+          "step": 4,
+          "attempt": 0,
+          "operation": "repo.read",
+          "input_tokens": 2920,
+          "prefill_charged": 1491,
+          "cache_reused_tokens": 1429,
+          "output_tokens": 54,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 6,
+          "step": 5,
+          "attempt": 0,
+          "operation": "repo.search",
+          "input_tokens": 3084,
+          "prefill_charged": 1493,
+          "cache_reused_tokens": 1591,
+          "output_tokens": 51,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 7,
+          "step": 6,
+          "attempt": 0,
+          "operation": "patch.apply",
+          "input_tokens": 2733,
+          "prefill_charged": 978,
+          "cache_reused_tokens": 1755,
+          "output_tokens": 58,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 8,
+          "step": 7,
+          "attempt": 0,
+          "operation": "final",
+          "input_tokens": 2131,
+          "prefill_charged": 215,
+          "cache_reused_tokens": 1916,
+          "output_tokens": 19,
+          "slot": 0,
+          "evicted": false
+        }
+      ]
+    },
+    "discovery_packed": {
+      "conversation_id": "conv-main",
+      "action_route": "text",
+      "planned_steps": 5,
+      "rounds": 5,
+      "discovery_rounds": 3,
+      "tool_calls": 7,
+      "malformed_frames": 0,
+      "recovery_rounds": 0,
+      "input_tokens_total": 10340,
+      "prefill_charged_total": 4648,
+      "prefill_charged_per_round": [
+        1084,
+        122,
+        1930,
+        1297,
+        215
+      ],
+      "input_tokens_per_round": [
+        1084,
+        1206,
+        3136,
+        2758,
+        2156
+      ],
+      "output_tokens_total": 421,
+      "cache_reused_tokens_total": 5692,
+      "slot_evictions": 0,
+      "prefix_sha256": [
+        "3748bf5cf2f3eb2a6f7f076f0ffaf51dd766ef3ef2cce8509e64b0fea2918f9e"
+      ],
+      "prefix_stable_within_turn": true,
+      "receipts_compacted": 5,
+      "final_context_tokens": 2117,
+      "rounds_detail": [
+        {
+          "round": 1,
+          "step": 0,
+          "attempt": 0,
+          "operation": "repo.list",
+          "input_tokens": 1084,
+          "prefill_charged": 1084,
+          "cache_reused_tokens": 0,
+          "output_tokens": 50,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 2,
+          "step": 1,
+          "attempt": 0,
+          "operation": "packed:repo.read,repo.read,repo.read,repo.read",
+          "input_tokens": 1206,
+          "prefill_charged": 122,
+          "cache_reused_tokens": 1084,
+          "output_tokens": 248,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 3,
+          "step": 2,
+          "attempt": 0,
+          "operation": "repo.search",
+          "input_tokens": 3136,
+          "prefill_charged": 1930,
+          "cache_reused_tokens": 1206,
+          "output_tokens": 51,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 4,
+          "step": 3,
+          "attempt": 0,
+          "operation": "patch.apply",
+          "input_tokens": 2758,
+          "prefill_charged": 1297,
+          "cache_reused_tokens": 1461,
+          "output_tokens": 58,
+          "slot": 0,
+          "evicted": false
+        },
+        {
+          "round": 5,
+          "step": 4,
+          "attempt": 0,
+          "operation": "final",
+          "input_tokens": 2156,
+          "prefill_charged": 215,
+          "cache_reused_tokens": 1941,
+          "output_tokens": 14,
+          "slot": 0,
+          "evicted": false
+        }
+      ]
+    },
+    "discovery": {
+      "independent_reads": 4,
+      "sequential_discovery_rounds": 6,
+      "packed_discovery_rounds": 3,
+      "rounds_saved_by_packing": 3,
+      "prefill_saved_by_packing": 3494,
+      "input_tokens_saved_by_packing": 8050
+    },
+    "alternating_slots_1": {
+      "slots": 1,
+      "rounds": 6,
+      "input_tokens_total": 11968,
+      "prefill_charged_total": 11968,
+      "slot_evictions": 5,
+      "conversations": {
+        "conv-a": {
+          "conversation_id": "conv-a",
+          "action_route": "text",
+          "planned_steps": 3,
+          "rounds": 3,
+          "discovery_rounds": 2,
+          "tool_calls": 2,
+          "malformed_frames": 0,
+          "recovery_rounds": 0,
+          "input_tokens_total": 5984,
+          "prefill_charged_total": 5984,
+          "prefill_charged_per_round": [
+            1052,
+            2390,
+            2542
+          ],
+          "input_tokens_per_round": [
+            1052,
+            2390,
+            2542
+          ],
+          "output_tokens_total": 113,
+          "cache_reused_tokens_total": 0,
+          "slot_evictions": 2,
+          "prefix_sha256": [
+            "3748bf5cf2f3eb2a6f7f076f0ffaf51dd766ef3ef2cce8509e64b0fea2918f9e"
+          ],
+          "prefix_stable_within_turn": true,
+          "receipts_compacted": 1,
+          "final_context_tokens": 2524,
+          "rounds_detail": [
+            {
+              "round": 1,
+              "step": 0,
+              "attempt": 0,
+              "operation": "repo.read",
+              "input_tokens": 1052,
+              "prefill_charged": 1052,
+              "cache_reused_tokens": 0,
+              "output_tokens": 54,
+              "slot": 0,
+              "evicted": false
+            },
+            {
+              "round": 2,
+              "step": 1,
+              "attempt": 0,
+              "operation": "repo.read",
+              "input_tokens": 2390,
+              "prefill_charged": 2390,
+              "cache_reused_tokens": 0,
+              "output_tokens": 54,
+              "slot": 0,
+              "evicted": true
+            },
+            {
+              "round": 3,
+              "step": 2,
+              "attempt": 0,
+              "operation": "final",
+              "input_tokens": 2542,
+              "prefill_charged": 2542,
+              "cache_reused_tokens": 0,
+              "output_tokens": 5,
+              "slot": 0,
+              "evicted": true
+            }
+          ]
+        },
+        "conv-b": {
+          "conversation_id": "conv-b",
+          "action_route": "text",
+          "planned_steps": 3,
+          "rounds": 3,
+          "discovery_rounds": 2,
+          "tool_calls": 2,
+          "malformed_frames": 0,
+          "recovery_rounds": 0,
+          "input_tokens_total": 5984,
+          "prefill_charged_total": 5984,
+          "prefill_charged_per_round": [
+            1052,
+            2390,
+            2542
+          ],
+          "input_tokens_per_round": [
+            1052,
+            2390,
+            2542
+          ],
+          "output_tokens_total": 113,
+          "cache_reused_tokens_total": 0,
+          "slot_evictions": 3,
+          "prefix_sha256": [
+            "3748bf5cf2f3eb2a6f7f076f0ffaf51dd766ef3ef2cce8509e64b0fea2918f9e"
+          ],
+          "prefix_stable_within_turn": true,
+          "receipts_compacted": 1,
+          "final_context_tokens": 2524,
+          "rounds_detail": [
+            {
+              "round": 1,
+              "step": 0,
+              "attempt": 0,
+              "operation": "repo.read",
+              "input_tokens": 1052,
+              "prefill_charged": 1052,
+              "cache_reused_tokens": 0,
+              "output_tokens": 54,
+              "slot": 0,
+              "evicted": true
+            },
+            {
+              "round": 2,
+              "step": 1,
+              "attempt": 0,
+              "operation": "repo.read",
+              "input_tokens": 2390,
+              "prefill_charged": 2390,
+              "cache_reused_tokens": 0,
+              "output_tokens": 54,
+              "slot": 0,
+              "evicted": true
+            },
+            {
+              "round": 3,
+              "step": 2,
+              "attempt": 0,
+              "operation": "final",
+              "input_tokens": 2542,
+              "prefill_charged": 2542,
+              "cache_reused_tokens": 0,
+              "output_tokens": 5,
+              "slot": 0,
+              "evicted": true
+            }
+          ]
+        }
+      }
+    },
+    "alternating_slots_2": {
+      "slots": 2,
+      "rounds": 6,
+      "input_tokens_total": 11968,
+      "prefill_charged_total": 7638,
+      "slot_evictions": 0,
+      "conversations": {
+        "conv-a": {
+          "conversation_id": "conv-a",
+          "action_route": "text",
+          "planned_steps": 3,
+          "rounds": 3,
+          "discovery_rounds": 2,
+          "tool_calls": 2,
+          "malformed_frames": 0,
+          "recovery_rounds": 0,
+          "input_tokens_total": 5984,
+          "prefill_charged_total": 3819,
+          "prefill_charged_per_round": [
+            1052,
+            1338,
+            1429
+          ],
+          "input_tokens_per_round": [
+            1052,
+            2390,
+            2542
+          ],
+          "output_tokens_total": 113,
+          "cache_reused_tokens_total": 2165,
+          "slot_evictions": 0,
+          "prefix_sha256": [
+            "3748bf5cf2f3eb2a6f7f076f0ffaf51dd766ef3ef2cce8509e64b0fea2918f9e"
+          ],
+          "prefix_stable_within_turn": true,
+          "receipts_compacted": 1,
+          "final_context_tokens": 2524,
+          "rounds_detail": [
+            {
+              "round": 1,
+              "step": 0,
+              "attempt": 0,
+              "operation": "repo.read",
+              "input_tokens": 1052,
+              "prefill_charged": 1052,
+              "cache_reused_tokens": 0,
+              "output_tokens": 54,
+              "slot": 0,
+              "evicted": false
+            },
+            {
+              "round": 2,
+              "step": 1,
+              "attempt": 0,
+              "operation": "repo.read",
+              "input_tokens": 2390,
+              "prefill_charged": 1338,
+              "cache_reused_tokens": 1052,
+              "output_tokens": 54,
+              "slot": 0,
+              "evicted": false
+            },
+            {
+              "round": 3,
+              "step": 2,
+              "attempt": 0,
+              "operation": "final",
+              "input_tokens": 2542,
+              "prefill_charged": 1429,
+              "cache_reused_tokens": 1113,
+              "output_tokens": 5,
+              "slot": 0,
+              "evicted": false
+            }
+          ]
+        },
+        "conv-b": {
+          "conversation_id": "conv-b",
+          "action_route": "text",
+          "planned_steps": 3,
+          "rounds": 3,
+          "discovery_rounds": 2,
+          "tool_calls": 2,
+          "malformed_frames": 0,
+          "recovery_rounds": 0,
+          "input_tokens_total": 5984,
+          "prefill_charged_total": 3819,
+          "prefill_charged_per_round": [
+            1052,
+            1338,
+            1429
+          ],
+          "input_tokens_per_round": [
+            1052,
+            2390,
+            2542
+          ],
+          "output_tokens_total": 113,
+          "cache_reused_tokens_total": 2165,
+          "slot_evictions": 0,
+          "prefix_sha256": [
+            "3748bf5cf2f3eb2a6f7f076f0ffaf51dd766ef3ef2cce8509e64b0fea2918f9e"
+          ],
+          "prefix_stable_within_turn": true,
+          "receipts_compacted": 1,
+          "final_context_tokens": 2524,
+          "rounds_detail": [
+            {
+              "round": 1,
+              "step": 0,
+              "attempt": 0,
+              "operation": "repo.read",
+              "input_tokens": 1052,
+              "prefill_charged": 1052,
+              "cache_reused_tokens": 0,
+              "output_tokens": 54,
+              "slot": 1,
+              "evicted": false
+            },
+            {
+              "round": 2,
+              "step": 1,
+              "attempt": 0,
+              "operation": "repo.read",
+              "input_tokens": 2390,
+              "prefill_charged": 1338,
+              "cache_reused_tokens": 1052,
+              "output_tokens": 54,
+              "slot": 1,
+              "evicted": false
+            },
+            {
+              "round": 3,
+              "step": 2,
+              "attempt": 0,
+              "operation": "final",
+              "input_tokens": 2542,
+              "prefill_charged": 1429,
+              "cache_reused_tokens": 1113,
+              "output_tokens": 5,
+              "slot": 1,
+              "evicted": false
+            }
+          ]
+        }
+      }
+    },
+    "alternating": {
+      "prefill_saved_by_second_slot": 4330
+    },
+    "f4": {
+      "num_ctx": {
+        "full_window": 16384,
+        "output_reserve": 1536,
+        "projections_per_round": [
+          1084,
+          1206,
+          3136,
+          2758,
+          2156
+        ],
+        "sent_per_round": [
+          4096,
+          4096,
+          6144,
+          6144,
+          6144
+        ],
+        "max_sent": 6144,
+        "kv_proxy_saved_pct_at_max": 62.5
+      },
+      "calibration": {
+        "true_factor": 1.35,
+        "samples": 4,
+        "trusted_factor_new_session": 1.3476,
+        "held_out_true_tokens": 286,
+        "estimate_error_pct_before": 25.87,
+        "estimate_error_pct_after": 0.0
+      },
+      "think": {
+        "action_rounds": 4,
+        "think_sent_on_action_rounds": false,
+        "thinking_tokens_action_rounds": 0,
+        "thinking_tokens_counterfactual_no_think_off": 268,
+        "history_thinking_tokens_after_strip": 0
+      }
+    },
+    "tiny": {
+      "window": 4096,
+      "guidance": {
+        "structured": {
+          "tokens_before": 172,
+          "tokens_after": 106,
+          "chars_before": 607,
+          "chars_after": 271
+        },
+        "text": {
+          "tokens_before": 145,
+          "tokens_after": 120,
+          "chars_before": 513,
+          "chars_after": 304
+        }
+      },
+      "restricted_packed": {
+        "rounds": 5,
+        "input_tokens_total": 9171,
+        "prefill_charged_total": 3890,
+        "malformed_frames": 0,
+        "recovery_rounds": 0,
+        "prefix_stable_within_turn": true
+      },
+      "text_main": {
+        "rounds": 10,
+        "input_tokens_total": 19347,
+        "prefill_charged_total": 4938,
+        "malformed_frames": 2,
+        "recovery_rounds": 2,
+        "prefix_stable_within_turn": true
+      }
+    },
+    "llamacpp_pinned_slots_1": {
+      "slots": 1,
+      "rounds": 6,
+      "input_tokens_total": 2160,
+      "prefill_charged_total": 2160,
+      "prefill_charged_per_round": [
+        300,
+        300,
+        360,
+        360,
+        420,
+        420
+      ],
+      "slot_evictions": 5,
+      "rounds_detail": [
+        {
+          "conversation_id": "conv-a",
+          "step": 0,
+          "slot": 0,
+          "input_tokens": 300,
+          "prefill_charged": 300,
+          "cache_reused_tokens": 0,
+          "evicted": false
+        },
+        {
+          "conversation_id": "conv-b",
+          "step": 0,
+          "slot": 0,
+          "input_tokens": 300,
+          "prefill_charged": 300,
+          "cache_reused_tokens": 0,
+          "evicted": true
+        },
+        {
+          "conversation_id": "conv-a",
+          "step": 1,
+          "slot": 0,
+          "input_tokens": 360,
+          "prefill_charged": 360,
+          "cache_reused_tokens": 0,
+          "evicted": true
+        },
+        {
+          "conversation_id": "conv-b",
+          "step": 1,
+          "slot": 0,
+          "input_tokens": 360,
+          "prefill_charged": 360,
+          "cache_reused_tokens": 0,
+          "evicted": true
+        },
+        {
+          "conversation_id": "conv-a",
+          "step": 2,
+          "slot": 0,
+          "input_tokens": 420,
+          "prefill_charged": 420,
+          "cache_reused_tokens": 0,
+          "evicted": true
+        },
+        {
+          "conversation_id": "conv-b",
+          "step": 2,
+          "slot": 0,
+          "input_tokens": 420,
+          "prefill_charged": 420,
+          "cache_reused_tokens": 0,
+          "evicted": true
+        }
+      ]
+    },
+    "llamacpp_pinned_slots_2": {
+      "slots": 2,
+      "rounds": 6,
+      "input_tokens_total": 2160,
+      "prefill_charged_total": 840,
+      "prefill_charged_per_round": [
+        300,
+        300,
+        60,
+        60,
+        60,
+        60
+      ],
+      "slot_evictions": 0,
+      "rounds_detail": [
+        {
+          "conversation_id": "conv-a",
+          "step": 0,
+          "slot": 0,
+          "input_tokens": 300,
+          "prefill_charged": 300,
+          "cache_reused_tokens": 0,
+          "evicted": false
+        },
+        {
+          "conversation_id": "conv-b",
+          "step": 0,
+          "slot": 1,
+          "input_tokens": 300,
+          "prefill_charged": 300,
+          "cache_reused_tokens": 0,
+          "evicted": false
+        },
+        {
+          "conversation_id": "conv-a",
+          "step": 1,
+          "slot": 0,
+          "input_tokens": 360,
+          "prefill_charged": 60,
+          "cache_reused_tokens": 300,
+          "evicted": false
+        },
+        {
+          "conversation_id": "conv-b",
+          "step": 1,
+          "slot": 1,
+          "input_tokens": 360,
+          "prefill_charged": 60,
+          "cache_reused_tokens": 300,
+          "evicted": false
+        },
+        {
+          "conversation_id": "conv-a",
+          "step": 2,
+          "slot": 0,
+          "input_tokens": 420,
+          "prefill_charged": 60,
+          "cache_reused_tokens": 360,
+          "evicted": false
+        },
+        {
+          "conversation_id": "conv-b",
+          "step": 2,
+          "slot": 1,
+          "input_tokens": 420,
+          "prefill_charged": 60,
+          "cache_reused_tokens": 360,
+          "evicted": false
+        }
+      ]
+    },
+    "known_gaps": []
+  },
+  "volatile": {
+    "startup": {
+      "entrypoint": "kitt.interface.cli.main:main (console script `kitt`)",
+      "import_cli_main": {
+        "importtime_cumulative_ms": 74.2,
+        "kitt_modules": 10
+      },
+      "cli_help": {
+        "wall_ms_median": 88.7,
+        "wall_ms_runs": [
+          86.4,
+          103.0,
+          88.7
+        ],
+        "kitt_modules": 10,
+        "help_chars": 4018,
+        "note": "in-process main(['--help']) after interpreter start; excludes interpreter boot"
+      },
+      "console_script_help": {
+        "wall_ms_median": 147.4,
+        "wall_ms_runs": [
+          146.0,
+          163.1,
+          147.4
+        ],
+        "note": "full `kitt --help` subprocess incl. interpreter boot; null when the console script is not installed next to the interpreter"
+      },
+      "benchmark_process_kitt_modules": 197
+    }
+  }
+}

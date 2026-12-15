@@ -1,0 +1,246 @@
+{
+  "before": {
+    "kitt.composition.runtime": {
+      "samples": [
+        {
+          "import_ms": 639.6649670000443,
+          "kitt_modules": 299,
+          "interface_modules": 3
+        },
+        {
+          "import_ms": 585.5286249998244,
+          "kitt_modules": 299,
+          "interface_modules": 3
+        },
+        {
+          "import_ms": 602.0259700003407,
+          "kitt_modules": 299,
+          "interface_modules": 3
+        },
+        {
+          "import_ms": 584.524631000022,
+          "kitt_modules": 299,
+          "interface_modules": 3
+        },
+        {
+          "import_ms": 603.2721370002037,
+          "kitt_modules": 299,
+          "interface_modules": 3
+        }
+      ],
+      "median": {
+        "import_ms": 602.0,
+        "kitt_modules": 299,
+        "interface_modules": 3
+      }
+    },
+    "kitt.core.turn_processor": {
+      "samples": [
+        {
+          "import_ms": 355.438509999658,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 350.03648400015663,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 358.36851100020795,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 360.77243299996553,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 351.9528060000994,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        }
+      ],
+      "median": {
+        "import_ms": 355.4,
+        "kitt_modules": 125,
+        "interface_modules": 0
+      }
+    },
+    "build": {
+      "samples": [
+        {
+          "import_ms": 589.4796970001153,
+          "build_ms": 52.33172699990973,
+          "kitt_modules": 333,
+          "interface_modules": 3,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        },
+        {
+          "import_ms": 587.5471109998216,
+          "build_ms": 47.26969100011047,
+          "kitt_modules": 333,
+          "interface_modules": 3,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        },
+        {
+          "import_ms": 632.2871310003393,
+          "build_ms": 49.1563479999968,
+          "kitt_modules": 333,
+          "interface_modules": 3,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        },
+        {
+          "import_ms": 574.7994459998154,
+          "build_ms": 46.6343890002463,
+          "kitt_modules": 333,
+          "interface_modules": 3,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        },
+        {
+          "import_ms": 606.5335550001691,
+          "build_ms": 50.22693299997627,
+          "kitt_modules": 333,
+          "interface_modules": 3,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        }
+      ],
+      "median": {
+        "import_ms": 589.5,
+        "build_ms": 49.2,
+        "kitt_modules": 333,
+        "interface_modules": 3,
+        "dreaming_modules": 0,
+        "extension_modules": 0
+      }
+    }
+  },
+  "after": {
+    "kitt.composition.runtime": {
+      "samples": [
+        {
+          "import_ms": 78.37802100038971,
+          "kitt_modules": 3,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 77.34781799990742,
+          "kitt_modules": 3,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 78.33719099971859,
+          "kitt_modules": 3,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 77.2535969999808,
+          "kitt_modules": 3,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 78.43495700035419,
+          "kitt_modules": 3,
+          "interface_modules": 0
+        }
+      ],
+      "median": {
+        "import_ms": 78.3,
+        "kitt_modules": 3,
+        "interface_modules": 0
+      }
+    },
+    "kitt.core.turn_processor": {
+      "samples": [
+        {
+          "import_ms": 365.02603899998576,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 356.1234459998559,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 379.7322179998446,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 361.9373589999668,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        },
+        {
+          "import_ms": 356.9934499996634,
+          "kitt_modules": 125,
+          "interface_modules": 0
+        }
+      ],
+      "median": {
+        "import_ms": 361.9,
+        "kitt_modules": 125,
+        "interface_modules": 0
+      }
+    },
+    "build": {
+      "samples": [
+        {
+          "import_ms": 101.35078999974212,
+          "build_ms": 444.74540000010165,
+          "kitt_modules": 297,
+          "interface_modules": 0,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        },
+        {
+          "import_ms": 98.33269699993252,
+          "build_ms": 452.10536000013235,
+          "kitt_modules": 297,
+          "interface_modules": 0,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        },
+        {
+          "import_ms": 100.54597299995294,
+          "build_ms": 432.34423500007324,
+          "kitt_modules": 297,
+          "interface_modules": 0,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        },
+        {
+          "import_ms": 101.53712900000755,
+          "build_ms": 462.1264180000253,
+          "kitt_modules": 297,
+          "interface_modules": 0,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        },
+        {
+          "import_ms": 100.31704099992567,
+          "build_ms": 462.22088900003655,
+          "kitt_modules": 297,
+          "interface_modules": 0,
+          "dreaming_modules": 0,
+          "extension_modules": 0
+        }
+      ],
+      "median": {
+        "import_ms": 100.5,
+        "build_ms": 452.1,
+        "kitt_modules": 297,
+        "interface_modules": 0,
+        "dreaming_modules": 0,
+        "extension_modules": 0
+      }
+    }
+  }
+}

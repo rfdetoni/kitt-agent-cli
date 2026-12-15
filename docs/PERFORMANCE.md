@@ -826,3 +826,333 @@ records the correction. The append-only control starts its own conversation usin
 the actual KITT contract; it is not an end-to-end counterfactual of KITT eviction.
 Only 8K client cache control is covered here; the server remained at 65,536.
 Architectural migration and the remaining broader Lean acceptance cases are open.
+
+## v1.1 local-first — final results (F0 baseline vs F6)
+
+Consolidated definition-of-done table for the v1.1 local-first mission.
+Benchmark numbers are `benchmarks/local_turn.py` deterministic
+pseudo-tokenizer mock accounting (no live server): the F0 baseline is
+the originally recorded `local_turn_baseline.json` (text route,
+`kitt-prompts/3`, source commit `e1de445`); the final column is the
+re-recorded baseline at F6 (`kitt-prompts/6`) plus the restricted-route
+run of the same script. The benchmark itself evolved with the mission
+(the packed scenario now packs four real `repo.read` actions instead of
+one `repo.batch_read` counterfactual, and tool instructions got leaner),
+so input-token deltas mix production and fixture changes; rounds,
+malformed frames and prefill comparisons within one script version are
+the strict signals. Main-turn prefill does not fall: receipt rewrites
+of consumed tool results still invalidate KV reuse past the rewrite
+point, by design (bounded context over cache hits).
+
+| Measurement | F0 baseline | Final (F6) |
+| --- | ---: | ---: |
+| Main turn, text route | 10 rounds, 45,793 input, 7,806 prefill, 2 malformed | 10 rounds, 24,886 input, 8,492 prefill, 2 malformed |
+| Main turn, restricted route (F1) | — (route did not exist) | 8 rounds, 18,254 input, 8,153 prefill, 0 malformed |
+| Packed discovery, text route | 5 rounds, 23,005 input, 7,251 prefill | 5 rounds, 10,340 input, 4,648 prefill |
+| Packed discovery, restricted route | — | 5 rounds, 10,171 input, 4,627 prefill, 0 malformed |
+| Alternating conversations prefill, 1 → 2 slots (F2) | — | 11,746 → 7,580 restricted (11,968 → 7,638 text) |
+| llama.cpp pinned append-only prefill, 1 → 2 slots (F2) | — | 2,160 → 840 |
+| num_ctx sent, packed turn, 16,384 window (F4) | 16,384 every round | 4,096–6,144 (KV proxy −62.5% at max) |
+| Held-out estimate error, new session (F4) | 25.87% | 0.0% (persisted median 1.3476, true 1.35) |
+| Thinking tokens on action rounds, mock (F4) | 268 counterfactual | 0 |
+| deepcopy calls per 5 round paths (F5) | 20 | 0 |
+| Import `kitt.composition.runtime` (F5) | 602.0 ms / 299 modules | 78.3 ms / 3 modules |
+| Runtime import + build modules (F5) | 333 | 297 (289 by the F6 gate probe) |
+| `kitt --help` in-process (F5/F6) | 89.3 ms / 10 modules (F0 record) | 88.7 ms / 10 modules |
+| Tiny-tier guidance tokens, structured (F6) | 172 (small-tier prose) | 106 (schema + 1 example, −38%) |
+| Tiny-tier guidance tokens, text (F6) | 145 | 120 (−17%) |
+| Tiny 4k mock malformed frames (F6) | — | restricted 0; text 2 injected, 2 recovery rounds |
+
+Regression gates for these numbers run locally in ~2 s and exit
+non-zero on failure (prefix-hash stability incl. tight budget,
+packed input/prefill ceilings on both routes, startup module/time
+budgets, restricted malformed frames = 0):
+
+```bash
+.venv/bin/python -m kitt.metrics.gain_report          # or --json
+.venv/bin/python benchmarks/local_turn.py --no-startup --check
+```
+
+CI note: no workflow file was edited for F6 (the GitHub App may not
+have workflow-write permission); add the two commands above as a step
+in `pr-checks.yml` to enforce the gates in CI. Until then they are a
+local gate, also reachable in-session as `/gain gates`.
+
+## v1.1 local-first — F2 llama.cpp server
+
+llama.cpp is a first-class local provider (`llamacpp`, default
+`http://localhost:8080`). Discovery uses the same descriptor interface as
+Ollama's `/api/show`: `GET /props` is parsed defensively
+(`default_generation_settings.n_ctx` is the per-slot context actually
+allocated, `total_slots`, model/template/modalities when present) and
+merged over `/v1/models`. A generic local backend that turns out to be
+llama.cpp is promoted only when `/props` answers in the expected shape;
+any failure (absent endpoint, timeout, garbled shape) keeps the previous
+behaviour with no error surfaced. LM Studio discovery additionally reads
+the native `/api/v0/models` `loaded_context_length` (the runtime
+allocation, preferred over `max_context_length`) with the same fail-safe.
+vLLM needs no special code: its automatic prefix caching (APC) reuses the
+byte-stable frozen prefix across requests, so the stable-prefix work is
+the whole integration there; no slot or grammar fields are sent to it.
+
+Route decision: on positively identified llama.cpp, grammar-constrained
+decoding (GBNF generated from the action-envelope schema) is preferred
+over `response_format` JSON Schema. llama.cpp converts schema to grammar
+server-side anyway, so the schema route only adds a build-dependent
+converter; the generated grammar is deterministic and host validation of
+the decoded envelope is identical. Ollama/LM Studio/vLLM keep the schema
+route; native tool calling still wins wherever discovery certifies it
+(`/props` alone does not certify tool calling, so it stays off there).
+
+Requests to a proven llama.cpp server carry `cache_prompt=true` and a
+pinned `id_slot`: the slot is chosen by conversation hash modulo the
+discovered slot count, probing past slots owned by pinned/held
+conversations so two alternating conversations keep distinct slots
+whenever capacity allows. A slot stays reserved while a request is in
+flight and for a bounded hold afterwards (tool execution, pending
+approval; explicit hold/release is available on the client), then
+becomes evictable under pressure from other conversations. With one
+slot, conversations share it and the server re-prefills on switch —
+degraded cost, never an error. With an unknown slot count, no `id_slot`
+is sent and the server picks the slot; `cache_prompt` still reuses the
+longest matching prefix. Exact input counting uses `POST /tokenize`
+once per distinct whole-request text the token ledger estimates (hash
+cached, never per message), replacing the character-ratio heuristic for
+that backend; the count covers request content, not chat-template
+markers, and any failure falls back silently to the calibrated
+heuristic.
+
+Server tuning trade-offs (operator-side; KITT does not start or
+reconfigure the server):
+
+- `--parallel N` / slots: each slot is an independent KV cache. More
+  slots keep alternating conversations resident but split the context
+  budget and memory; size `--ctx-size` as slots × per-conversation
+  context you actually need, since discovered `n_ctx` is per slot.
+- KV cache quantization (`--cache-type-k q8_0 --cache-type-v q8_0`)
+  roughly halves KV memory versus f16 at a small quality cost, which is
+  usually what makes a second slot or a larger context fit; it does not
+  change prefill token counts, only residency.
+- `--ctx-shift` lets a full slot roll its window instead of erroring;
+  it silently drops the oldest tokens, which breaks prefix identity and
+  can drop the frozen contract from the model's view. Prefer KITT's
+  budgeted compaction/receipts and leave ctx-shift off for agent turns,
+  or treat it as a last-resort safety net only.
+- A byte-stable prefix is what makes any of this pay: history rewrites
+  (consumed-result receipts) invalidate KV reuse past the rewrite point
+  regardless of pinning, as the benchmark below shows.
+
+Measured (`benchmarks/local_turn.py --mode restricted --no-startup`,
+deterministic pseudo-tokenizer; mock slot accounting, no live server):
+
+| Scenario | Input | Prefill charged | Evictions |
+| --- | ---: | ---: | ---: |
+| Main turn, 8 rounds (receipts rewrite history) | 17,726 | 8,087 | 0 |
+| Alternating conversations, 1 slot | 11,350 | 11,350 | 5 |
+| Alternating conversations, 2 slots | 11,350 | 7,448 | 0 |
+| llama.cpp pinned, append-only, 1 slot | 2,160 | 2,160 | 5 |
+| llama.cpp pinned, append-only, 2 slots | 2,160 | 840 | 0 |
+
+In the pinned append-only scenario, round 2+ prefill is exactly the new
+delta (60 tokens/round in the fixture); the main turn's prefill stays
+dominated by receipt rewrites, unchanged by F2. These are mock-accounting
+numbers proving slot assignment and reuse logic, not live-server
+latency or KV measurements. (Historical F2 measurement; later phases
+moved the main/alternating totals — see the final table above.)
+
+## v1.1 local-first — F4 calibration, on-demand num_ctx, think-off
+
+Persisted calibration: every real usage observation still feeds
+`TokenLedger.observe_request`/`configure()` in-session, and the observed
+factor is also recorded in the existing private-state JSON mechanism
+(`$KITT_HOME/calibration/token-calibration.json`, locked atomic update,
+no new database) keyed by a digest of backend + endpoint + model +
+quantization (quantization from Ollama `/api/show` details, or parsed
+from the llama.cpp `/props` GGUF file name; absent either, the key
+degrades to model-only). Only factor samples (bounded rolling window
+of 16), their count and a timestamp are stored — never prompt content.
+Samples outside the sane 0.5–2.0 range are discarded and the rolling
+median is trusted only after 3 samples, so one outlier cannot poison
+later sessions; a new session/conversation starts from that median
+(the per-conversation calibration event remains the fallback until the
+store earns trust). Exact `/tokenize` counting (F2) still replaces the
+heuristic where available.
+
+On-demand `num_ctx` (Ollama, the only backend taking a per-request
+context size on the wire; llama.cpp `n_ctx` is server-allocated, so
+there is no equivalent field): the turn passes its own input projection
+(the calibrated ledger estimate it already computes for budgeting — no
+second estimate) and the client sends
+`num_ctx = min(effective window, ceil((projection + output reserve) / 2048) * 2048)`,
+floored at 2048 and never below projection + reserve unless the window
+itself is smaller. Calls without a projection (auxiliary calls) keep
+the full window. Trade-off: Ollama allocates KV cache for `num_ctx`, so
+a smaller value frees VRAM for more GPU layers (or a second resident
+model) on small turns; the cost is that changing `num_ctx` can make
+Ollama reload the model / drop KV reuse. The sent value is therefore
+stabilized grow-only within a turn (rounds never shrink it; growth past
+a 2k step can still reload once), and a new turn may shrink again —
+one possible reload at turn start in exchange for reclaiming VRAM.
+Sizing from the first round's projection plus the output reserve and
+2k rounding keeps most turns on a single allocation.
+
+Think-off: for discovered hybrid reasoning models (`thinking`
+capability, e.g. qwen3) in tiny/small tiers (window ≤ 8192), action
+rounds (tool definitions present) default to `think=false`; the final
+no-tool synthesis keeps the historical small-local `think=false`, and
+an explicit caller value or profile `think` config always wins over
+both defaults. Consumed `<think>` blocks are stripped at the client
+wire boundary for local profiles on every route (native-tool
+normalization already stripped them; the text route and recovery
+appends could previously re-send them), so reasoning never re-enters
+history.
+
+Measured (`benchmarks/local_turn.py --mode restricted --no-startup`,
+deterministic pseudo-tokenizer; mock accounting, no live server). All
+pre-F4 deterministic metrics are unchanged (packed discovery: 5 rounds,
+10,171 input, 4,627 prefill); the new `f4` block reports:
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| num_ctx sent, packed turn (window 16,384, reserve 1,536) | 16,384 every round | 4,096, 4,096, 6,144, 6,144, 6,144 |
+| KV allocation proxy at max sent | 16,384 | 6,144 (−62.5%) |
+| Held-out estimate error, new session (true factor 1.35, 4 samples) | 25.87% (factor 1.0) | 0.0% (trusted median 1.3476) |
+| Thinking tokens on 4 action rounds (mock) | 268 counterfactual | 0 |
+| Thinking tokens re-entering history after strip | — | 0 |
+
+These are mock-accounting numbers proving sizing, persistence and
+think-default logic, not live-server VRAM, reload or latency
+measurements; the num_ctx value is a VRAM proxy, since the mock's token
+counts do not change with it.
+
+## v1.1 local-first — F5 deepcopy, lazy startup, frozen prefix
+
+Task plan (B2): the coordinator now caches one immutable plan snapshot
+keyed by ledger event sequence. Round paths (`context`, `host_state`,
+verification projection) read the snapshot with zero copies and reattach
+the host-state segment only when its digest changes; writers copy-on-write
+(JSON structural copy of the bounded plan contract) and public returns
+(`inspect`/`next`/submit/patch) hand out isolated copies. The snapshot is
+the ledger's stored (redacted) payload, never the raw pre-append plan.
+Measured with a counting `copy.deepcopy` monkeypatch over 5 rounds of
+`context` + `host_state` with an active plan: **20 → 0 deepcopy calls**
+(4 per round before). No deepcopy remains on the round path; a fallback
+copy exists only for non-JSON foreign ledger payloads at the isolation
+boundary.
+
+Startup lazy: importing `kitt.composition.runtime` no longer loads the
+turn processor, registry, TUI, RE/VM, dreaming, extensions or learn
+subsystems (PEP 562 lazy exports; build-time imports inside `build()`).
+Optional subsystems — surfaces, backend IR, harness refiner, goal and
+wake schedulers — are constructed by factories at first use (registry
+lazy proxy for tool handlers, `start()` for schedulers), mirroring
+dreaming/extensions; shutdown never constructs a service just to stop
+it. Package `__init__` exports for harness/children/goals/queueing/
+compaction/surfaces/backend_ir/scheduling are lazy, and `SkillManager`
+imports the TUI prompt only for interactive configuration, so
+`prompt_toolkit` and `kitt.interface.*` are absent from the first-turn
+path. The provider circuit pool is built only when failover is enabled
+(`runtime.provider_pool` is `None` otherwise).
+
+Measured with `benchmarks/local_startup.py` (5 fresh processes per
+revision, median; raw samples in `benchmarks/runtime_lazy_f5.json`).
+Filesystem caches uncontrolled; module counts are exact, timings
+indicative:
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Import `kitt.composition.runtime` | 602.0 ms / 299 kitt modules | 78.3 ms / 3 modules |
+| Import `kitt.core.turn_processor` | 355.4 ms / 125 modules | 361.9 ms / 125 modules |
+| Runtime import + build (persistence off) | 589.5 + 49.2 ms / 333 modules | 100.5 + 452.1 ms / 297 modules |
+| Interface modules after build | 3 | 0 |
+
+Build time rises because imports deferred from module load now happen
+inside `build()`; import+build total falls 638.7 → 552.6 ms median and
+the first-turn module count falls 333 → 297 (−10.8%). The remaining
+modules are the turn core itself (adapters, tools/registry, context,
+security, children, compaction, native) that the first local turn
+actually uses; deferring those would require splitting the tool
+registry/turn processor, which F5 does not attempt. Schedulers and the
+goals executor subtree load at `start()`/first goal use instead.
+
+Frozen prefix (A6): audit of `turn_context.py` found only the constant
+execution contract and loadout-dependent tool definitions/instructions
+in `FROZEN_PREFIX` (capability snapshot is forced empty there; execution/
+planning/mandatory constraints, formatting, weak-model guidance and pack
+guidance live in live/session segments). The builder now never truncates
+or drops frozen-prefix segments to fit `max_tokens`, which varies with
+prompt length; the live zone absorbs the variance and a required live
+segment that no longer fits raises explicitly instead of the prefix
+being silently shrunk. Measured `sha256(system+tools)` for the benchmark
+loadout: before, `max_tokens` 700/500/300 each produced a different hash
+(`bf41a7de…`, `4faae072…`, `4c35f1d4…`) versus unbounded `3748bf5c…`;
+after, all budgets and 4k/8k windows with short vs long prompts produce
+the unbounded hash. The former strict-xfail in
+`tests/test_prefix_stability.py` is now a plain assert. Intentional
+break: on windows too small for the whole frozen prefix plus required
+live contract, the turn fails explicitly rather than dispatching with a
+truncated tool schema.
+
+Benchmark regression check (`benchmarks/local_turn.py --mode restricted
+--no-startup`): packed discovery unchanged at 5 rounds, 10,171 input,
+4,627 prefill.
+
+## v1.1 local-first — F6 tiny contract, economic warm, gates
+
+Tiny tier (window ≤ 4k): weak-model guidance is now rendered by one
+tier-parameterized renderer (`render_weak_model_guidance`). Non-tiny
+tiers keep the numbered-steps guidance byte-identical; tiny gets the
+action schema plus one canonical few-shot example and the never-invent
+rule, with no numbered prose (`kitt-prompts/6`). Measured guidance
+cost (benchmark pseudo-tokenizer): structured 172 → 106 tokens
+(−38%, 607 → 271 chars), text 145 → 120 (−17%, 513 → 304 chars). Mock
+format errors at a 4k window (`tiny` block of the benchmark):
+restricted packed 5 rounds, 9,171 input, 3,890 prefill, **0 malformed
+frames** (constrained decoding cannot emit a malformed frame; the
+shorter contract does not change that); text main 10 rounds, 19,347
+input, 4,938 prefill, 2 injected malformed frames / 2 recovery rounds
+— the same injected rate as the 16k text route, i.e. the shorter
+contract did not measurably raise format errors in the mock. A live
+tiny model could still behave differently; that needs a real-model
+eval, not this mock.
+
+Economic warm: a session preload (one minimal call to the loopback
+local backend) fires in the background while the first turn assembles
+context, only when the documented token-equivalent economics pay:
+`expected_miss = miss_probability × prefix_tokens` must beat
+`warm_cost = 32 + (1 − use_probability) × prefix_tokens`
+(`warm_decision` in `domain/local_model.py`; cold session defaults
+0.8/0.9, so a ~600-token prefix warms at 480 > 92, a 40-token prefix
+or a known-resident model at miss 0.05 does not). At most once per
+session per 25-minute residency window; a model warmed recently by
+another session lowers the miss probability to 0.05. Ollama receives
+the documented empty-prompt model load with extended
+`keep_alive=30m` (regular turns keep 10m); OpenAI-compatible local
+servers receive a 1-token ping carrying only the host frozen prefix
+(if supplied) as system content, with `cache_prompt` and the pinned
+`id_slot` when the server is proven llama.cpp. No user content is ever
+sent, the timeout is 2 s, the call runs on a daemon thread, and every
+failure is silent — the first turn simply pays the miss it would have
+paid anyway. Honest limit: the turn-path trigger passes no prefix
+text (the frozen prefix is assembled after the trigger point), so on
+llama.cpp the warm allocates/loads and pins the slot but does not
+prefill the exact frozen prefix; callers that already hold the prefix
+can pass `prefix_text`/`prefix_tokens` to `warm_session_cache`.
+
+Approval pinning: the F2 client hold/release is now wired in the core.
+Creating a pending approval (both the tool-approval and the
+apply-patch finalization paths) pins the conversation's cache slot;
+consumption, cancellation, invalidation and authority-change paths
+release it. Holds are tracked per turn on the processor, so a double
+hold or unpaired release cannot unbalance the slot refcount, and a
+missing/failing client never breaks approval. Grant-mismatch resumes
+keep the hold, since the pending action still exists.
+
+Gates: `kitt/metrics/gain_report.py` now carries the executable
+ceilings (see the final-results section above for the command and the
+CI note). `benchmarks/local_turn_baseline.json` was re-recorded at F6
+(text route, for comparability with the F0 record; source commit is
+the pre-F6 HEAD since F6 itself is uncommitted at recording time) and
+`--check` is green. The stale F0 `known_gaps` entry (frozen-prefix
+truncation under tight budget, fixed in F5) was removed from the
+benchmark output.

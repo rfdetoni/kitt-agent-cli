@@ -1,59 +1,154 @@
+"""Composition root: wiring only, subsystem imports stay lazy.
+
+Importing this module must not load the turn processor, tool registry,
+TUI, RE/VM, dreaming, extensions or learn subsystems. Heavy names resolve
+through module ``__getattr__`` (PEP 562) at first use; ``KittRuntime.build``
+imports the services it actually constructs, and optional subsystems
+(surfaces, backend IR, harness refiner, goal/wake schedulers) are built by
+factories at their point of use, mirroring dreaming/extensions.
+"""
 from __future__ import annotations
-from kitt.composition.turn import build_turn_processor
 
 import asyncio
 import threading
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Optional
-
-from kitt.artifacts.store import ArtifactStore
-from kitt.children.manager import ChildAgentManager
-from kitt.children.repository import ChildRepository
-from kitt.compaction.service import CompactionService
-from kitt.context.working_set import ConversationWorkingSetStore
-from kitt.domain.tokens import TokenCounter
-from kitt.context_engine.engine import ContextEngine
-from kitt.core.autonomy_store import AutonomyStore
-from kitt.core.event_bus import EventBus
-from kitt.core.runtime_config import RuntimeConfig
-from kitt.core.turn_processor import TurnProcessor
-from kitt.goals.scheduler import GoalScheduler
-from kitt.goals.service import GoalService
-from kitt.harness.repository import HarnessRepository
-from kitt.harness.refiner import HarnessRefiner
-from kitt.harness.service import HarnessService
-from kitt.history.database import HistoryDatabase
-from kitt.history.repository import HistoryRepository, resolve_workspace_identity
-from kitt.history.service import HistoryService
-from kitt.history.session_tree import SessionTreeRepository
-from kitt.index.repository import RepositoryIndex
-from kitt.adapters.providers.client import LLMClient
-from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
-from kitt.adapters.providers.failover import ProviderCircuitPool
-from kitt.memory.memory_manager import MemoryManager
-from kitt.memory.shared_client import KittMemoryClient
-from kitt.prompts import COMPACTION_SUMMARY_SYSTEM, COMPACTION_SUMMARY_USER_TEMPLATE
-from kitt.metrics.collector import MetricsCollector
-from kitt.queueing.repository import InputQueueRepository
-from kitt.queueing.service import InputQueueService
-from kitt.router.router import TaskRouter
-from kitt.security.egress import EgressPolicy
-from kitt.security.network_policy import NetworkPolicy
-from kitt.security.path_policy import PathPolicy
-from kitt.domain.sensitive_data import SensitiveDataScanner
-from kitt.skills.skill_manager import SkillManager
-from kitt.scheduling.service import PersistentWakeScheduler
-from kitt.surfaces.service import SurfaceService
-from kitt.backend_ir.service import BackendService
-from kitt.tools.approval import ApprovalManager
-from kitt.tools.policy_engine import PolicyEngine
-from kitt.tools.registry import ToolRegistry
+from dataclasses import dataclass, field, replace
+from importlib import import_module as _import_module
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 if TYPE_CHECKING:
+    from kitt.artifacts.store import ArtifactStore
+    from kitt.children.manager import ChildAgentManager
+    from kitt.compaction.service import CompactionService
+    from kitt.context.working_set import ConversationWorkingSetStore
+    from kitt.context_engine.engine import ContextEngine
+    from kitt.core.autonomy_store import AutonomyStore
+    from kitt.core.event_bus import EventBus
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.core.turn_processor import TurnProcessor
     from kitt.dreaming.repository import MemoryRepository
     from kitt.dreaming.scheduler import DreamScheduler
     from kitt.dreaming.service import DreamingService
     from kitt.extensions.manager import ExtensionManager
+    from kitt.goals.scheduler import GoalScheduler
+    from kitt.goals.service import GoalService
+    from kitt.harness.service import HarnessService
+    from kitt.history.database import HistoryDatabase
+    from kitt.history.service import HistoryService
+    from kitt.history.session_tree import SessionTreeRepository
+    from kitt.index.repository import RepositoryIndex
+    from kitt.memory.memory_manager import MemoryManager
+    from kitt.metrics.collector import MetricsCollector
+    from kitt.queueing.service import InputQueueService
+    from kitt.router.router import TaskRouter
+    from kitt.security.egress import EgressPolicy
+    from kitt.security.network_policy import NetworkPolicy
+    from kitt.security.path_policy import PathPolicy
+    from kitt.domain.sensitive_data import SensitiveDataScanner
+    from kitt.skills.skill_manager import SkillManager
+    from kitt.tools.approval import ApprovalManager
+    from kitt.tools.policy_engine import PolicyEngine
+    from kitt.tools.registry import ToolRegistry
+    from kitt.adapters.providers.client import LLMClient
+
+# Names historically importable from this module, resolved on first access
+# so `from kitt.composition.runtime import X` keeps working without paying
+# the import cost up front (and test monkeypatching still intercepts).
+_LAZY_EXPORTS = {
+    "build_turn_processor": "kitt.composition.turn",
+    "ArtifactStore": "kitt.artifacts.store",
+    "ChildAgentManager": "kitt.children.manager",
+    "ChildRepository": "kitt.children.repository",
+    "CompactionService": "kitt.compaction.service",
+    "ConversationWorkingSetStore": "kitt.context.working_set",
+    "TokenCounter": "kitt.domain.tokens",
+    "ContextEngine": "kitt.context_engine.engine",
+    "AutonomyStore": "kitt.core.autonomy_store",
+    "EventBus": "kitt.core.event_bus",
+    "RuntimeConfig": "kitt.core.runtime_config",
+    "TurnProcessor": "kitt.core.turn_processor",
+    "GoalScheduler": "kitt.goals.scheduler",
+    "GoalService": "kitt.goals.service",
+    "HarnessRepository": "kitt.harness.repository",
+    "HarnessRefiner": "kitt.harness.refiner",
+    "HarnessService": "kitt.harness.service",
+    "HistoryDatabase": "kitt.history.database",
+    "HistoryService": "kitt.history.service",
+    "HistoryRepository": "kitt.history.repository",
+    "resolve_workspace_identity": "kitt.history.repository",
+    "SessionTreeRepository": "kitt.history.session_tree",
+    "RepositoryIndex": "kitt.index.repository",
+    "LLMClient": "kitt.adapters.providers.client",
+    "RetryConfig": "kitt.adapters.providers.retry",
+    "RetryPolicy": "kitt.adapters.providers.retry",
+    "ProviderCircuitPool": "kitt.adapters.providers.failover",
+    "MemoryManager": "kitt.memory.memory_manager",
+    "KittMemoryClient": "kitt.memory.shared_client",
+    "COMPACTION_SUMMARY_SYSTEM": "kitt.prompts",
+    "COMPACTION_SUMMARY_USER_TEMPLATE": "kitt.prompts",
+    "MetricsCollector": "kitt.metrics.collector",
+    "InputQueueRepository": "kitt.queueing.repository",
+    "InputQueueService": "kitt.queueing.service",
+    "TaskRouter": "kitt.router.router",
+    "EgressPolicy": "kitt.security.egress",
+    "NetworkPolicy": "kitt.security.network_policy",
+    "PathPolicy": "kitt.security.path_policy",
+    "SensitiveDataScanner": "kitt.domain.sensitive_data",
+    "SkillManager": "kitt.skills.skill_manager",
+    "PersistentWakeScheduler": "kitt.scheduling.service",
+    "SurfaceService": "kitt.surfaces.service",
+    "BackendService": "kitt.backend_ir.service",
+    "ApprovalManager": "kitt.tools.approval",
+    "PolicyEngine": "kitt.tools.policy_engine",
+    "ToolRegistry": "kitt.tools.registry",
+}
+
+
+def __getattr__(name):
+    module = _LAZY_EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(_import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
+
+
+def _lazy_attr(name):
+    """Resolve a lazy export, honoring monkeypatched module attributes."""
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
+
+
+class _LazyService:
+    """Transparent stand-in wired into the registry before construction.
+
+    Tool handlers read ``registry.surface_service`` etc. directly; the
+    proxy materializes the real service on first attribute access and the
+    runtime then swaps the registry attribute for the real object.
+    """
+
+    def __init__(self, name: str, resolve: Callable[[], Any]):
+        object.__setattr__(self, "_lazy_name", name)
+        object.__setattr__(self, "_lazy_resolve", resolve)
+
+    def _materialize(self):
+        return object.__getattribute__(self, "_lazy_resolve")()
+
+    def __getattr__(self, item):
+        return getattr(self._materialize(), item)
+
+    def __setattr__(self, item, value):
+        setattr(self._materialize(), item, value)
+
+    def __bool__(self):
+        return True
+
+    def __repr__(self):
+        return f"<lazy {object.__getattribute__(self, '_lazy_name')} (not constructed)>"
 
 
 _REVERSE_PROXY_BACKENDS = {"kitt-reverse-proxy", "kitt-proxy"}
@@ -79,6 +174,11 @@ def _build_compaction_summarizer(router: TaskRouter):
     execution_identity = _profile_identity(execution_profile)
 
     def summarize(history: str) -> str:
+        CompactionService = _lazy_attr("CompactionService")
+        TokenCounter = _lazy_attr("TokenCounter")
+        COMPACTION_SUMMARY_SYSTEM = _lazy_attr("COMPACTION_SUMMARY_SYSTEM")
+        COMPACTION_SUMMARY_USER_TEMPLATE = _lazy_attr(
+            "COMPACTION_SUMMARY_USER_TEMPLATE")
         fallback = CompactionService._deterministic_summary(history)
         user_prompt = COMPACTION_SUMMARY_USER_TEMPLATE.format(history=history)
         _, profile = router.resolve_profile_for_task("summarize")
@@ -108,21 +208,21 @@ def _build_compaction_summarizer(router: TaskRouter):
             ),
         )
         try:
-            policy = RetryPolicy(
-                RetryConfig(
+            policy = _lazy_attr("RetryPolicy")(
+                _lazy_attr("RetryConfig")(
                     max_retries=1,
                     base_delay_ms=250,
                     max_delay_ms=1000,
                     retry_timeouts=False,
                 )
             )
-            with LLMClient(maintenance_profile, retry_policy=policy) as client:
+            with _lazy_attr("LLMClient")(maintenance_profile, retry_policy=policy) as client:
                 result = client.chat(
                     [{"role": "user", "content": user_prompt}],
                     system_prompt=COMPACTION_SUMMARY_SYSTEM,
                     reasoning_effort=None,
                 )
-            visible = TurnProcessor._without_thinking(result).strip()
+            visible = _lazy_attr("TurnProcessor")._without_thinking(result).strip()
             if visible:
                 return visible
         except Exception:
@@ -165,16 +265,16 @@ class KittRuntime:
     memory_repo: Optional[MemoryRepository] = None
     dream_service: Optional[DreamingService] = None
     dream_scheduler: Optional[DreamScheduler] = None
-    goal_scheduler: Optional[GoalScheduler] = None
+    _goal_scheduler: Optional[Any] = field(default=None, repr=False, compare=False)
     extensions: Optional[ExtensionManager] = None
     native: Optional[Any] = None
-    surface_service: Optional[Any] = None
-    backend_service: Optional[Any] = None
+    _surface_service: Optional[Any] = field(default=None, repr=False, compare=False)
+    _backend_service: Optional[Any] = field(default=None, repr=False, compare=False)
     event_ledger: Optional[Any] = None
     run_coordinator: Optional[Any] = None
     workspace_snapshots: Optional[Any] = None
-    refiner: Optional[Any] = None
-    wake_scheduler: Optional[Any] = None
+    _refiner: Optional[Any] = field(default=None, repr=False, compare=False)
+    _wake_scheduler: Optional[Any] = field(default=None, repr=False, compare=False)
     provider_pool: Optional[Any] = None
     rpc: Optional[Any] = None
 
@@ -184,14 +284,130 @@ class KittRuntime:
         self._started = False
         self._close_lock = threading.RLock()
         self._lifecycle_loop: Optional[asyncio.AbstractEventLoop] = None
-        self._dream_client: Optional[LLMClient] = None
+        self._dream_client: Optional[Any] = None
         self.agent_registry = None
+        self._lazy_factories: dict[str, Callable[[], Any]] = {}
+        self._lazy_lock = threading.RLock()
+
+    # Optional subsystems (surfaces, backend IR, refiner, schedulers) are
+    # constructed by build()-registered factories at first access, not at
+    # build time, so the first local turn does not import them. Lifecycle
+    # code below reads the private fields so shutdown never constructs a
+    # service just to stop it.
+    def _materialize(self, name: str):
+        private = f"_{name}"
+        value = getattr(self, private, None)
+        if value is not None:
+            return value
+        with self._lazy_lock:
+            value = getattr(self, private, None)
+            if value is not None:
+                return value
+            factory = self._lazy_factories.get(name)
+            if factory is None:
+                return None
+            # Pop only on success: a failed construction stays retryable
+            # instead of silently degrading to a missing subsystem.
+            value = factory()
+            self._lazy_factories.pop(name, None)
+            setattr(self, private, value)
+            registry = getattr(self, "registry", None)
+            registry_attr = {
+                "surface_service": "surface_service",
+                "backend_service": "backend_service",
+                "wake_scheduler": "wake_scheduler",
+                "refiner": "harness_refiner",
+            }.get(name)
+            if registry is not None and registry_attr:
+                setattr(registry, registry_attr, value)
+            return value
+
+    def _set_lazy(self, name: str, value) -> None:
+        with self._lazy_lock:
+            self._lazy_factories.pop(name, None)
+            setattr(self, f"_{name}", value)
+
+    @property
+    def goal_scheduler(self):
+        return self._materialize("goal_scheduler")
+
+    @goal_scheduler.setter
+    def goal_scheduler(self, value):
+        self._set_lazy("goal_scheduler", value)
+
+    @property
+    def wake_scheduler(self):
+        return self._materialize("wake_scheduler")
+
+    @wake_scheduler.setter
+    def wake_scheduler(self, value):
+        self._set_lazy("wake_scheduler", value)
+
+    @property
+    def surface_service(self):
+        return self._materialize("surface_service")
+
+    @surface_service.setter
+    def surface_service(self, value):
+        self._set_lazy("surface_service", value)
+
+    @property
+    def backend_service(self):
+        return self._materialize("backend_service")
+
+    @backend_service.setter
+    def backend_service(self, value):
+        self._set_lazy("backend_service", value)
+
+    @property
+    def refiner(self):
+        return self._materialize("refiner")
+
+    @refiner.setter
+    def refiner(self, value):
+        self._set_lazy("refiner", value)
 
     @classmethod
     def build(
         cls, root_dir: str, config: Optional[RuntimeConfig] = None, state_root_dir: Optional[str] = None
     ) -> KittRuntime:
-        from kitt.history.repository import canonical_workspace_path
+        # Build-time imports: only services constructed for the first turn.
+        # Optional subsystems stay behind factories (see _materialize).
+        from kitt.artifacts.store import ArtifactStore
+        from kitt.children.manager import ChildAgentManager
+        from kitt.children.repository import ChildRepository
+        from kitt.compaction.service import CompactionService
+        from kitt.composition.turn import build_turn_processor
+        from kitt.context.working_set import ConversationWorkingSetStore
+        from kitt.context_engine.engine import ContextEngine
+        from kitt.core.autonomy_store import AutonomyStore
+        from kitt.core.event_bus import EventBus
+        from kitt.core.runtime_config import RuntimeConfig
+        from kitt.goals.service import GoalService
+        from kitt.harness.repository import HarnessRepository
+        from kitt.harness.service import HarnessService
+        from kitt.history.database import HistoryDatabase
+        from kitt.history.repository import (
+            canonical_workspace_path, resolve_workspace_identity,
+        )
+        from kitt.history.repository import HistoryRepository
+        from kitt.history.service import HistoryService
+        from kitt.history.session_tree import SessionTreeRepository
+        from kitt.index.repository import RepositoryIndex
+        from kitt.memory.memory_manager import MemoryManager
+        from kitt.memory.shared_client import KittMemoryClient
+        from kitt.metrics.collector import MetricsCollector
+        from kitt.queueing.repository import InputQueueRepository
+        from kitt.queueing.service import InputQueueService
+        from kitt.router.router import TaskRouter
+        from kitt.security.egress import EgressPolicy
+        from kitt.security.network_policy import NetworkPolicy
+        from kitt.security.path_policy import PathPolicy
+        from kitt.domain.sensitive_data import SensitiveDataScanner
+        from kitt.skills.skill_manager import SkillManager
+        from kitt.tools.approval import ApprovalManager
+        from kitt.tools.policy_engine import PolicyEngine
+        from kitt.tools.registry import ToolRegistry
 
         config = config or RuntimeConfig.from_env()
         canonical_root = canonical_workspace_path(root_dir)
@@ -265,7 +481,6 @@ class KittRuntime:
         metrics = MetricsCollector(history.repo)
         registry.metrics_collector = metrics
         harness = HarnessService(HarnessRepository(database))
-        refiner = HarnessRefiner(harness.repo)
         goals = GoalService(database)
         queue = InputQueueService(InputQueueRepository(database))
         task_router = TaskRouter(root_dir=canonical_root)
@@ -281,10 +496,17 @@ class KittRuntime:
             event_ledger=event_ledger,
         )
         events = EventBus()
-        surface_service = SurfaceService(
-            event_callback=lambda name, payload: events.publish(name, payload)
+        # Surfaces/backend IR are optional tool subsystems: registry gets a
+        # lazy proxy, the real service is built at first tool use.
+        runtime_holder: dict[str, Any] = {}
+        surface_service = _LazyService(
+            "surface_service",
+            lambda: runtime_holder["runtime"].surface_service,
         )
-        backend_service = BackendService()
+        backend_service = _LazyService(
+            "backend_service",
+            lambda: runtime_holder["runtime"].backend_service,
+        )
 
         from kitt.metrics.prime import PrimeMetrics
 
@@ -437,32 +659,12 @@ class KittRuntime:
             ),
         )
 
-        runtime_holder = {}
-        from kitt.goals.executor import GoalStepExecutor
 
-        goal_scheduler = GoalScheduler(
-            db=database,
-            goal_service=goals,
-            runtime_step_executor=GoalStepExecutor(lambda: runtime_holder["runtime"]),
-            token_budget_enforced=lambda: not processor._provider_manages_tokens(),
-            event_callback=lambda name, payload: events.publish(name, payload),
-        )
-        wake_scheduler = PersistentWakeScheduler(
-            database,
-            lambda conversation_id, prompt, metadata: (
-                queue.follow_up(conversation_id, prompt),
-                events.publish(
-                    "ScheduledWakeQueued",
-                    {**metadata, "conversation_id": conversation_id},
-                ),
-            ),
-            event_callback=lambda name, payload: events.publish(name, payload),
-            workspace_id=identity.id,
-        )
-        registry.wake_scheduler = wake_scheduler
-        registry.harness_refiner = refiner
-        provider_pool = ProviderCircuitPool(config.provider_park_seconds)
+        provider_pool = None
         if config.provider_failover_enabled:
+            from kitt.adapters.providers.failover import ProviderCircuitPool
+
+            provider_pool = ProviderCircuitPool(config.provider_park_seconds)
             processor.provider_client_factory = lambda primary: provider_pool.wrap(
                 primary,
                 [
@@ -471,6 +673,62 @@ class KittRuntime:
                     if _profile_identity(profile) != _profile_identity(primary)
                 ],
             )
+
+        def build_goal_scheduler():
+            from kitt.goals.executor import GoalStepExecutor
+            from kitt.goals.scheduler import GoalScheduler
+
+            return GoalScheduler(
+                db=database,
+                goal_service=goals,
+                runtime_step_executor=GoalStepExecutor(
+                    lambda: runtime_holder["runtime"]),
+                token_budget_enforced=lambda: not processor._provider_manages_tokens(),
+                event_callback=lambda name, payload: events.publish(name, payload),
+            )
+
+        def build_wake_scheduler():
+            from kitt.scheduling.service import PersistentWakeScheduler
+
+            scheduler = PersistentWakeScheduler(
+                database,
+                lambda conversation_id, prompt, metadata: (
+                    queue.follow_up(conversation_id, prompt),
+                    events.publish(
+                        "ScheduledWakeQueued",
+                        {**metadata, "conversation_id": conversation_id},
+                    ),
+                ),
+                event_callback=lambda name, payload: events.publish(name, payload),
+                workspace_id=identity.id,
+            )
+            runtime = runtime_holder.get("runtime")
+            conversation_runtimes = getattr(runtime, "conversation_runtimes", None)
+            if conversation_runtimes is not None:
+                scheduler.set_maintenance(conversation_runtimes.hibernate_idle)
+            return scheduler
+
+        def build_surface_service():
+            from kitt.surfaces.service import SurfaceService
+
+            return SurfaceService(
+                event_callback=lambda name, payload: events.publish(name, payload)
+            )
+
+        def build_backend_service():
+            from kitt.backend_ir.service import BackendService
+
+            return BackendService()
+
+        def build_refiner():
+            from kitt.harness.refiner import HarnessRefiner
+
+            return HarnessRefiner(harness.repo)
+
+        registry.wake_scheduler = _LazyService(
+            "wake_scheduler", lambda: runtime_holder["runtime"].wake_scheduler)
+        registry.harness_refiner = _LazyService(
+            "refiner", lambda: runtime_holder["runtime"].refiner)
 
         runtime = cls(
             config,
@@ -499,20 +757,22 @@ class KittRuntime:
             sensitive_scanner,
             path_policy,
             network_policy,
-            goal_scheduler=goal_scheduler,
             native=native,
-            surface_service=surface_service,
-            backend_service=backend_service,
             event_ledger=event_ledger,
             run_coordinator=run_coordinator,
             workspace_snapshots=workspace_snapshots,
-            refiner=refiner,
-            wake_scheduler=wake_scheduler,
             provider_pool=provider_pool,
         )
         from kitt.runtime.conversation_runtime import ConversationRuntimeRegistry
 
         runtime_holder["runtime"] = runtime
+        runtime._lazy_factories = {
+            "goal_scheduler": build_goal_scheduler,
+            "wake_scheduler": build_wake_scheduler,
+            "surface_service": build_surface_service,
+            "backend_service": build_backend_service,
+            "refiner": build_refiner,
+        }
         registry.runtime_config = config
         runtime.prime_metrics = prime_metrics
         runtime.conversation_runtimes = ConversationRuntimeRegistry(
@@ -523,7 +783,6 @@ class KittRuntime:
         )
         processor.conversation_runtimes = runtime.conversation_runtimes
         registry.conversation_runtimes = runtime.conversation_runtimes
-        wake_scheduler.set_maintenance(runtime.conversation_runtimes.hibernate_idle)
         from kitt.runtime.rpc import RuntimeRPC
         runtime.rpc = RuntimeRPC(runtime)
         return runtime
@@ -562,7 +821,7 @@ class KittRuntime:
 
             repo = self.memory_repo or MemoryRepository(client=self.memory.client)
             _, profile = self.processor.router.resolve_profile_for_task("context-gather")
-            client = LLMClient(profile)
+            client = _lazy_attr("LLMClient")(profile)
             try:
                 service = DreamingService(
                     db=self.database,
@@ -814,24 +1073,26 @@ class KittRuntime:
             except Exception:
                 # Runtime evidence is diagnostic and must never prevent startup.
                 pass
+            # Schedulers materialize here, at their lifecycle point of
+            # use; a runtime that only serves turns never imports them.
             if self.config.scheduler_enabled and self.goal_scheduler is not None:
-                self.goal_scheduler.start(interval_seconds=1.0)
+                self._goal_scheduler.start(interval_seconds=1.0)
                 started_goal_scheduler = True
             if self.config.wake_scheduler_enabled and self.wake_scheduler is not None:
-                self.wake_scheduler.start()
+                self._wake_scheduler.start()
                 started_wake_scheduler = True
             with self._close_lock:
                 self._started = True
         except Exception as startup_exc:
             errors = []
-            if started_wake_scheduler and self.wake_scheduler is not None:
+            if started_wake_scheduler and self._wake_scheduler is not None:
                 try:
-                    self.wake_scheduler.stop()
+                    self._wake_scheduler.stop()
                 except Exception as exc:
                     errors.append(f"wake_scheduler: {exc}")
-            if started_goal_scheduler and self.goal_scheduler is not None:
+            if started_goal_scheduler and self._goal_scheduler is not None:
                 try:
-                    self.goal_scheduler.stop()
+                    self._goal_scheduler.stop()
                 except Exception as exc:
                     errors.append(f"goal_scheduler: {exc}")
             if self.extensions is not None:
@@ -897,8 +1158,8 @@ class KittRuntime:
                     None,
                 ),
             ),
-            ("wake_scheduler", None, getattr(self.wake_scheduler, "stop", None)),
-            ("goal_scheduler", None, getattr(self.goal_scheduler, "stop", None)),
+            ("wake_scheduler", None, getattr(self._wake_scheduler, "stop", None)),
+            ("goal_scheduler", None, getattr(self._goal_scheduler, "stop", None)),
             ("dream_scheduler", None, getattr(self.dream_scheduler, "close", None)),
             ("dream_client", None, getattr(self._dream_client, "close", None)),
             ("extensions", getattr(self.extensions, "stop", None), None),
@@ -949,8 +1210,8 @@ class KittRuntime:
                     None,
                 ),
             ),
-            ("wake_scheduler", getattr(self.wake_scheduler, "stop", None)),
-            ("goal_scheduler", getattr(self.goal_scheduler, "stop", None)),
+            ("wake_scheduler", getattr(self._wake_scheduler, "stop", None)),
+            ("goal_scheduler", getattr(self._goal_scheduler, "stop", None)),
             ("dream_scheduler", getattr(self.dream_scheduler, "close", None)),
             ("dream_client", getattr(self._dream_client, "close", None)),
             ("children", getattr(self.children, "close", None)),

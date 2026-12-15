@@ -688,7 +688,7 @@ class TurnProcessor(
     def _tool_instructions(
         self, enabled_tools, planned_tools=None, *,
         agent_envelope: bool = False, capability_snapshot: str = "",
-        native_tools: bool = True,
+        native_tools: bool = True, structured_action: bool = False,
     ) -> str:
         if not enabled_tools:
             return "No host tools are enabled. Answer directly."
@@ -708,7 +708,18 @@ class TurnProcessor(
                 "Use native calls when offered."
             )
         if native_tools:
-            return guidance + " Use the declared native function call."
+            return guidance + (
+                " Use the declared native function call; group independent "
+                "read-only calls in one response (max 4), send mutations alone."
+            )
+        if structured_action:
+            # The server enforces the action-object shape; repeating the
+            # tool schema / XML example would only burn the small window.
+            from kitt.adapters.providers.constrained import (
+                STRUCTURED_ACTION_GUIDANCE,
+            )
+
+            return guidance + " " + STRUCTURED_ACTION_GUIDANCE
         definitions = self._tool_definitions(enabled_tools)
         return guidance + "\nTool schema: " + json.dumps(definitions, ensure_ascii=False, separators=(",", ":")) + (
             '\nEmit only <kitt-tool>{"name":"kitt_runtime","arguments":{"operation":"...","arguments":{}}}</kitt-tool>.'
@@ -1025,6 +1036,22 @@ class TurnProcessor(
                 if client_factory is not None
                 else self.model_client_factory(exe_profile)
             )
+            # F6 economic warm: preload the local backend in the
+            # background while prompt budgeting/context assembly runs,
+            # once per session and only when the economics decision
+            # pays. Fire-and-forget and fail-safe: never blocks or
+            # breaks the turn, never carries user content.
+            # Approval holds (tool_approval) reach the provider through
+            # this client; clients are rebuilt per turn but the slot
+            # registry behind hold/release is process-global.
+            self._last_execution_client = exe_client
+            _warm = getattr(exe_client, "warm_session_cache", None)
+            if callable(_warm):
+                try:
+                    _warm(session_key=self._provider_session_key(
+                        exe_profile, cmd.conversation_id))
+                except Exception:
+                    pass
             edit_context = infer_edit_strategy_context(
                 workspace_id=workspace_id,
                 provider=str(getattr(exe_profile, "backend", "") or ""),
@@ -1266,6 +1293,9 @@ class TurnProcessor(
             if pa and hist_svc:
                 hist_svc.repo.cancel_pending_action(pa.id)
             self.pending_actions.pop(turn_id, None)
+            from kitt.core.tool_approval import release_pending_cache
+
+            release_pending_cache(self, turn_id)
             yield TurnFailed(error="No valid pending action; tool requires explicit user confirmation (ASK policy).")
             return
 
@@ -1340,6 +1370,9 @@ class TurnProcessor(
             if hist_svc:
                 hist_svc.repo.cancel_pending_action(pa.id)
             self.pending_actions.pop(turn_id, None)
+            from kitt.core.tool_approval import release_pending_cache
+
+            release_pending_cache(self, turn_id)
             self.registry.approval_manager.deny(
                 pa.approval_request_id, f"Execution authority changed: {exc}"
             )
@@ -1410,6 +1443,9 @@ class TurnProcessor(
         )
 
         if consume_failed:
+            from kitt.core.tool_approval import release_pending_cache
+
+            release_pending_cache(self, turn_id)
             yield TurnFailed(error="Pending action was already consumed or cancelled.")
             return
 
@@ -1433,6 +1469,9 @@ class TurnProcessor(
             yield TurnFailed(error=f"Execution failed: {res.error or res.output}")
 
         self.pending_actions.pop(turn_id, None)
+        from kitt.core.tool_approval import release_pending_cache
+
+        release_pending_cache(self, turn_id)
 
     def resume_turn(
         self,
@@ -1462,6 +1501,10 @@ class TurnProcessor(
             if had_inflight
             else self.pending_actions.pop(turn_id, None)
         )
+        if pa and not had_inflight:
+            from kitt.core.tool_approval import release_pending_cache
+
+            release_pending_cache(self, turn_id)
         if (
             pa
             and not had_inflight

@@ -19,6 +19,7 @@ from kitt.validation.orchestrator import VerificationOrchestrator
 
 
 class TaskPlanCoordinator:
+    _UNSET = object()
     MAX_TASKS = 12
     MAX_BYTES = 32768
 
@@ -29,6 +30,12 @@ class TaskPlanCoordinator:
         self.children = children
         self.max_iterations = max(1, min(3, int(max_iterations)))
         self._lock = threading.RLock()
+        # Single-entry immutable plan snapshot, keyed by ledger sequence.
+        # Round paths (context/host_state/verification) read it without
+        # copying; writers copy-on-write via _plan_for_write/_save. The
+        # snapshot object must never be mutated in place.
+        self._plan_cache_key = None
+        self._plan_cache = None
 
     def _events(self, conversation_id, turn_id):
         if self.ledger is None:
@@ -43,12 +50,56 @@ class TaskPlanCoordinator:
             yield from batch
             cursor = batch[-1].sequence
 
+    @staticmethod
+    def _copy_plan(plan):
+        # Plans are a bounded JSON wire contract (MAX_BYTES); a structural
+        # JSON copy is the isolation boundary for external/mutating callers.
+        # It runs on writes and public returns, never on the round path.
+        if plan is None:
+            return None
+        try:
+            return json.loads(json.dumps(plan))
+        except (TypeError, ValueError):
+            # Non-JSON values can only arrive via a foreign ledger payload;
+            # isolation still wins over the no-copy round path here.
+            return copy.deepcopy(plan)
+
+    def _plan_snapshot(self, conversation_id, turn_id):
+        """Latest plan as an immutable snapshot (never mutate the result).
+
+        The real ledger deserializes payloads fresh from SQLite, so the
+        payload is already caller-owned; caching it by event sequence lets
+        every round reuse one object with zero copies. A newer event (this
+        or another writer) changes the sequence and replaces the snapshot.
+        """
+        with self._lock:
+            latest = getattr(self.ledger, "latest_event", None)
+            if callable(latest):
+                event = latest(
+                    conversation_id, "TaskPlanUpdated", turn_id=turn_id
+                )
+            else:
+                event = None
+                for candidate in self._events(conversation_id, turn_id):
+                    if candidate.event_type == "TaskPlanUpdated":
+                        event = candidate
+            if event is None:
+                self._plan_cache_key = None
+                self._plan_cache = None
+                return None
+            key = (conversation_id, turn_id, event.sequence)
+            if key != self._plan_cache_key:
+                self._plan_cache_key = key
+                self._plan_cache = event.payload
+            return self._plan_cache
+
+    def _plan_for_write(self, conversation_id, turn_id):
+        """Copy-on-write plan for a mutating path; snapshot stays intact."""
+        return self._copy_plan(self._plan_snapshot(conversation_id, turn_id))
+
     def inspect(self, conversation_id, turn_id):
-        plan = None
-        for event in self._events(conversation_id, turn_id):
-            if event.event_type == "TaskPlanUpdated":
-                plan = copy.deepcopy(event.payload)
-        return plan
+        # Public boundary: callers may mutate the result, so hand out a copy.
+        return self._copy_plan(self._plan_snapshot(conversation_id, turn_id))
 
     def _save(self, conversation_id, turn_id, plan):
         plan["revision"] += 1
@@ -57,11 +108,24 @@ class TaskPlanCoordinator:
         event_key = hashlib.sha256(
             f"{conversation_id}:{turn_id}:{plan['plan_id']}".encode("utf-8")
         ).hexdigest()[:32]
-        self.ledger.append_event(
+        record = self.ledger.append_event(
             conversation_id, "TaskPlanUpdated", plan, turn_id=turn_id,
             source="task-plan", event_id=f"task-plan-{event_key}-r{plan['revision']}",
         )
-        return copy.deepcopy(plan)
+        # Cache/return the ledger's stored payload, not the raw plan: the
+        # ledger redacts sensitive values on append, and the snapshot must
+        # never resurrect the unredacted form into later context.
+        stored = getattr(record, "payload", None)
+        with self._lock:
+            sequence = getattr(record, "sequence", None)
+            if sequence is not None and isinstance(stored, dict):
+                self._plan_cache_key = (conversation_id, turn_id, sequence)
+                self._plan_cache = stored
+            else:
+                self._plan_cache_key = None
+                self._plan_cache = None
+        # The cached snapshot stays host-owned; external callers get a copy.
+        return self._copy_plan(stored if isinstance(stored, dict) else plan)
 
     @staticmethod
     def _strings(value, name, maximum=64):
@@ -77,7 +141,7 @@ class TaskPlanCoordinator:
 
     def submit(self, conversation_id, turn_id, proposal, security_context):
         with self._lock:
-            if self.inspect(conversation_id, turn_id) is not None:
+            if self._plan_snapshot(conversation_id, turn_id) is not None:
                 raise ValueError("A plan already exists for this turn; inspect and continue it")
             if (
                 not isinstance(proposal, dict)
@@ -173,7 +237,7 @@ class TaskPlanCoordinator:
     def patch(self, conversation_id, turn_id, expected_revision, changes, security_context):
         """Apply bounded field deltas to pending tasks, never reset execution evidence."""
         with self._lock:
-            plan = self.inspect(conversation_id, turn_id)
+            plan = self._plan_for_write(conversation_id, turn_id)
             if not plan:
                 raise ValueError("No task plan for this turn")
             if type(expected_revision) is not int or expected_revision != plan["revision"]:
@@ -260,55 +324,75 @@ class TaskPlanCoordinator:
                 return task
         raise ValueError("Task does not belong to this turn")
 
-    def next(self, conversation_id, turn_id):
+    def _next_snapshot(self, conversation_id, turn_id):
+        """Ready view over the immutable snapshot; copy-on-write on change.
+
+        Transitions are first simulated read-only against the snapshot, so
+        an unchanged round performs no copy and no save. Only a real
+        transition materializes a writable plan and persists it.
+        """
         with self._lock:
-            plan = self.inspect(conversation_id, turn_id)
+            plan = self._plan_snapshot(conversation_id, turn_id)
             if not plan:
                 return {"plan": None, "ready": []}
-            changed = False
+            updates = {}
+            reports = []
+            status = {t["local_id"]: t["status"] for t in plan["tasks"]}
             for task in plan["tasks"]:
                 if task["status"] == "VERIFIED" and task["verified_digest"] != self._digest(
                     task["paths"]
                 ):
-                    task.update(status="PENDING", checks={}, verified_digest=None)
-                    changed = True
+                    updates[task["task_id"]] = {
+                        "status": "PENDING", "checks": {}, "verified_digest": None,
+                    }
+                    status[task["local_id"]] = "PENDING"
                 if task["child_id"] and self.children is not None and task["status"] == "RUNNING":
                     child = self.children.repo.get(task["child_id"])
                     if child and child.state in {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"}:
-                        task["status"] = "EXECUTED" if child.state == "COMPLETED" else "BLOCKED"
-                        report = SubagentReport(
-                            task["task_id"],
-                            child.id,
-                            child.state,
-                            artifacts=(child.result_artifact_id,)
-                            if child.result_artifact_id
-                            else (),
-                            blockers=(str(child.error),) if child.error else (),
-                        )
-                        self.ledger.append_event(
-                            conversation_id,
-                            "SubagentReport",
-                            report.to_mapping(),
-                            turn_id=turn_id,
-                            source="task-plan",
-                            event_id=f"task-report:{task['task_id']}:{child.id}",
-                        )
-                        changed = True
+                        new_status = "EXECUTED" if child.state == "COMPLETED" else "BLOCKED"
+                        updates.setdefault(task["task_id"], {})["status"] = new_status
+                        status[task["local_id"]] = new_status
+                        reports.append((task, child))
             # Invalid evidence also invalidates already-verified dependants.
             for _ in range(len(plan["tasks"])):
-                valid = {t["local_id"] for t in plan["tasks"] if t["status"] == "VERIFIED"}
+                valid = {label for label, value in status.items() if value == "VERIFIED"}
                 stale = [
-                    t
-                    for t in plan["tasks"]
-                    if t["status"] == "VERIFIED" and not set(t["depends_on"]) <= valid
+                    t for t in plan["tasks"]
+                    if status[t["local_id"]] == "VERIFIED"
+                    and not set(t["depends_on"]) <= valid
                 ]
                 if not stale:
                     break
                 for task in stale:
-                    task.update(status="PENDING", checks={}, verified_digest=None)
-                changed = True
-            if changed:
-                self._save(conversation_id, turn_id, plan)
+                    updates[task["task_id"]] = {
+                        "status": "PENDING", "checks": {}, "verified_digest": None,
+                    }
+                    status[task["local_id"]] = "PENDING"
+            if updates:
+                writable = self._copy_plan(plan)
+                for task in writable["tasks"]:
+                    if task["task_id"] in updates:
+                        task.update(updates[task["task_id"]])
+                for task, child in reports:
+                    report = SubagentReport(
+                        task["task_id"],
+                        child.id,
+                        child.state,
+                        artifacts=(child.result_artifact_id,)
+                        if child.result_artifact_id
+                        else (),
+                        blockers=(str(child.error),) if child.error else (),
+                    )
+                    self.ledger.append_event(
+                        conversation_id,
+                        "SubagentReport",
+                        report.to_mapping(),
+                        turn_id=turn_id,
+                        source="task-plan",
+                        event_id=f"task-report:{task['task_id']}:{child.id}",
+                    )
+                self._save(conversation_id, turn_id, writable)
+                plan = self._plan_snapshot(conversation_id, turn_id)
             done = {t["local_id"] for t in plan["tasks"] if t["status"] == "VERIFIED"}
             ready = [
                 t["task_id"]
@@ -317,8 +401,13 @@ class TaskPlanCoordinator:
             ]
             return {"plan": plan, "ready": ready}
 
+    def next(self, conversation_id, turn_id):
+        view = self._next_snapshot(conversation_id, turn_id)
+        # Public boundary: hand out a copy, keep the snapshot host-owned.
+        return {"plan": self._copy_plan(view["plan"]), "ready": view["ready"]}
+
     def prepare_dispatch(self, conversation_id, turn_id, args, security_context):
-        view = self.next(conversation_id, turn_id)
+        view = self._next_snapshot(conversation_id, turn_id)
         task = self._task(view["plan"], args.get("task_id"))
         if task["task_id"] not in view["ready"] or task["status"] != "PENDING":
             raise ValueError("Task is not ready for delegation")
@@ -330,7 +419,7 @@ class TaskPlanCoordinator:
         return {
             "name": task["local_id"],
             "task": task["title"],
-            "allowed_paths": task["paths"],
+            "allowed_paths": list(task["paths"]),
             "enabled_tools": tools,
             "token_budget": args.get("token_budget", 2048),
             "timeout_seconds": args.get("timeout_seconds", 120),
@@ -340,7 +429,7 @@ class TaskPlanCoordinator:
 
     def bind_child(self, conversation_id, turn_id, task_id, child_id):
         with self._lock:
-            plan = self.inspect(conversation_id, turn_id)
+            plan = self._plan_for_write(conversation_id, turn_id)
             task = self._task(plan, task_id)
             child = self.children.repo.get(child_id) if self.children is not None else None
             if (
@@ -358,7 +447,7 @@ class TaskPlanCoordinator:
         """Match exact host-registered argv, never command-name heuristics."""
         if name != "run_command" or args.get("cwd") not in {None, "", ".", str(self.root)}:
             return []
-        plan = self.inspect(conversation_id, turn_id)
+        plan = self._plan_snapshot(conversation_id, turn_id)
         bindings = []
         for task in (plan or {}).get("tasks", []):
             available = VerificationOrchestrator(self.root)._plan(task["paths"], True)
@@ -371,7 +460,7 @@ class TaskPlanCoordinator:
         if result.requires_approval or not bindings:
             return
         with self._lock:
-            plan = self.inspect(conversation_id, turn_id)
+            plan = self._plan_for_write(conversation_id, turn_id)
             metadata = result.metadata or {}
             ok = bool(
                 result.success
@@ -389,7 +478,7 @@ class TaskPlanCoordinator:
             self._save(conversation_id, turn_id, plan)
 
     def verification_steps(self, conversation_id, turn_id, task_id, security_context):
-        view = self.next(conversation_id, turn_id)
+        view = self._next_snapshot(conversation_id, turn_id)
         task = self._task(view["plan"], task_id)
         if task_id not in view["ready"]:
             raise ValueError("Task dependencies or child execution are pending")
@@ -406,7 +495,7 @@ class TaskPlanCoordinator:
 
     def record_verification(self, conversation_id, turn_id, task_id, digest, checks, ok):
         with self._lock:
-            plan = self.inspect(conversation_id, turn_id)
+            plan = self._plan_for_write(conversation_id, turn_id)
             task = self._task(plan, task_id)
             fresh = digest == self._digest(task["paths"])
             ok = ok and all(
@@ -469,7 +558,7 @@ class TaskPlanCoordinator:
         )
         if mutating and not metadata.get("post_edit_rolled_back"):
             with self._lock:
-                plan = self.inspect(conversation_id, turn_id)
+                plan = self._plan_for_write(conversation_id, turn_id)
                 if plan:
                     for task in plan["tasks"]:
                         if task["status"] == "VERIFIED":
@@ -500,7 +589,7 @@ class TaskPlanCoordinator:
                     opaque_effects = False
                 if not pending_paths and not opaque_effects:
                     verified = mutations
-        view = self.next(conversation_id, turn_id)
+        view = self._next_snapshot(conversation_id, turn_id)
         complete = verified == mutations
         if view["plan"]:
             complete &= all(t["status"] == "VERIFIED" for t in view["plan"]["tasks"])
@@ -521,10 +610,10 @@ class TaskPlanCoordinator:
             bool(complete),
         ).to_mapping()
 
-    def verification_snapshot(self, conversation_id, turn_id, *, host_execution=None):
+    def verification_snapshot(self, conversation_id, turn_id, *, host_execution=None, _plan=_UNSET):
         """Project verification obligations from existing host-owned execution facts."""
         host = dict(host_execution or self.host_state(conversation_id, turn_id))
-        plan = self.inspect(conversation_id, turn_id)
+        plan = self._plan_snapshot(conversation_id, turn_id) if _plan is self._UNSET else _plan
         obligations = []
 
         mutation_count = int(host.get("mutation_count") or 0)
@@ -651,13 +740,17 @@ class TaskPlanCoordinator:
             s for s in result["segments"] if s.get("id") != "host-execution-state"
         ]
         host_execution = self.host_state(conversation_id, turn_id)
+        # One immutable snapshot per round: reattached only when the digest
+        # of host state + plan + verification changes (checked below).
+        plan = self._plan_snapshot(conversation_id, turn_id)
         body = {
             "host_execution": host_execution,
-            "task_plan": self.inspect(conversation_id, turn_id),
+            "task_plan": plan,
             "verification": self.verification_snapshot(
                 conversation_id,
                 turn_id,
                 host_execution=host_execution,
+                _plan=plan,
             ),
         }
         digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()

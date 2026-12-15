@@ -117,6 +117,9 @@ class TurnFinalizationMixin:
                     cmd.turn_id, cmd.conversation_id, pa_ws, action_hash, approval_id, "apply_patch", f"Apply patch to {affected_paths}"
                 )
                 self.pending_actions[cmd.turn_id] = pa
+                from kitt.core.tool_approval import hold_pending_cache
+
+                hold_pending_cache(self, cmd.turn_id, cmd.conversation_id)
                 yield ApprovalRequired(
                     turn_id=cmd.turn_id,
                     conversation_id=cmd.conversation_id,

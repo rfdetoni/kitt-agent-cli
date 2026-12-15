@@ -7,9 +7,10 @@ correctness when message dictionaries are mutated in place.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from kitt.domain.token_estimator import CalibratedTokenEstimator
 
@@ -24,8 +25,18 @@ class _MessageEntry:
 class TokenLedger:
     """Cache token estimates for one evolving execution transcript."""
 
-    def __init__(self, estimator: CalibratedTokenEstimator | None = None):
+    def __init__(
+        self,
+        estimator: CalibratedTokenEstimator | None = None,
+        exact_counter: Optional[Callable[[str], Optional[int]]] = None,
+    ):
         self.estimator = estimator or CalibratedTokenEstimator()
+        # Optional server-exact counter (neutral callable injected by the
+        # adapter layer). Used once per distinct whole-request text in
+        # estimate_request -- never per message -- with a bounded hash
+        # cache; None/exception falls back to the calibrated heuristic.
+        self._exact_counter = exact_counter
+        self._exact_cache: dict[str, int] = {}
         self.calibration_factor = 1.0
         self._observed = None
         self._system_text = ""
@@ -33,6 +44,16 @@ class TokenLedger:
         self._messages: dict[int, _MessageEntry] = {}
         self.reused_entries = 0
         self.recomputed_entries = 0
+
+    def set_exact_counter(
+        self, counter: Optional[Callable[[str], Optional[int]]],
+    ) -> None:
+        self._exact_counter = counter
+        self._exact_cache.clear()
+
+    @property
+    def has_exact_counter(self) -> bool:
+        return self._exact_counter is not None
 
     def reset(self) -> None:
         self._observed = None
@@ -92,7 +113,39 @@ class TokenLedger:
         self.reset()
         self.calibration_factor = factor
 
+    def _exact_request_tokens(
+        self, system: str, messages: Sequence[dict[str, Any]], schema: str,
+    ) -> Optional[int]:
+        if self._exact_counter is None:
+            return None
+        if any(not isinstance(m.get("content"), (str, type(None)))
+               for m in messages):
+            return None  # attachments/multimodal parts: heuristic path
+        text = "\n".join(
+            [system or "", schema or ""]
+            + [f"{m.get('role', '')}: {m.get('content') or ''}" for m in messages]
+        )
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        cached = self._exact_cache.get(digest)
+        if cached is not None:
+            return cached
+        try:
+            count = self._exact_counter(text)
+        except Exception:
+            return None  # exact counting is best-effort, never fatal
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            return None
+        # Same per-message framing allowance the heuristic path uses.
+        total = count + 4 * len(messages)
+        if len(self._exact_cache) >= 32:
+            self._exact_cache.pop(next(iter(self._exact_cache)))
+        self._exact_cache[digest] = total
+        return total
+
     def estimate_request(self, system: str, messages: Sequence[dict[str, Any]], schema: str = "") -> int:
+        exact = self._exact_request_tokens(system, messages, schema)
+        if exact is not None:
+            return exact
         costs = self.message_costs(messages)
         observed = self._observed
         if observed is not None:

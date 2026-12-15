@@ -51,6 +51,7 @@ class ModelDescriptor:
     supports_reasoning: bool = False
     supports_thinking: bool = False
     supports_json: bool = False
+    supports_grammar: bool = False
     family: Optional[str] = None
     quantization: Optional[str] = None
     capabilities: Tuple[str, ...] = ()
@@ -162,9 +163,17 @@ class LLMRequest:
     timeout_seconds: int = 300
     extra_headers: Dict[str, str] = field(default_factory=dict)
     prompt_cache_key: Optional[str] = None
+    # Opaque stable conversation identity (digest, never the raw id).
+    # Adapters may use it to keep server-side prompt-cache state for one
+    # conversation together; how is an adapter detail.
+    conversation_key: Optional[str] = None
     # Structured output: JSON Schema dict when the caller has one.
     response_schema: Optional[Dict[str, Any]] = None
     # Native function calling was negotiated for this request.
     native_tools: bool = False
+    # Caller wants exactly one structured action object back instead of
+    # free text. How a provider enforces that is an adapter detail;
+    # with response_schema set the schema describes the action.
+    structured_action: bool = False
     think: Optional[bool] = None
     sampling: Dict[str, Any] = field(default_factory=dict)

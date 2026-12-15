@@ -41,7 +41,7 @@ from kitt.adapters.providers.http_security import TransportCancelled
 from kitt.domain.providers import ProviderContextOverflowError, ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
 from kitt.security.context import ExecutionSecurityContext
 from kitt.security.capabilities import CAP_REPO_WRITE
-from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_call
+from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_calls
 from kitt.tools.models import ToolResult
 from kitt.tools.safe_python import parse_python_compute_call
 from kitt.prompts import host_message
@@ -68,6 +68,7 @@ from kitt.core.turn_tool_helpers import (
     _browser_trace_call,
     _browser_trace_result,
     _tool_feedback_suffix,
+    is_read_only_tool_call,
 )
 
 
@@ -420,9 +421,11 @@ class TurnToolLoopMixin:
                 continue
 
             general_call = None
+            general_calls = None
             if python_args is None:
                 try:
-                    general_call = parse_tool_call(full_response, explicit_only=bool(request.tool_definitions) or effective_agent_route == "agent-loop")
+                    general_calls = parse_tool_calls(full_response, explicit_only=bool(request.tool_definitions) or effective_agent_route == "agent-loop")
+                    general_call = general_calls[0] if general_calls else None
                 except (ValueError, TypeError) as exc:
                     malformed_calls += 1
                     if malformed_calls > self.config.max_malformed_tool_recoveries:
@@ -530,6 +533,35 @@ class TurnToolLoopMixin:
                                 ])
                                 continue
                     break
+
+            if python_args is None and general_calls and len(general_calls) > 1:
+                # F3 packed response: 2..4 calls in one model round. Only
+                # an all-read-only pack executes (parallel, per-action
+                # policy/approval/receipt); anything else is rejected
+                # whole as recoverable -- never partially executed.
+                packed_state = {
+                    "tool_calls": tool_calls,
+                    "malformed_calls": malformed_calls,
+                    "policy_denials": policy_denials,
+                    "discovery_streak": discovery_streak,
+                    "discovery_total": discovery_total,
+                    "recent_action_outcomes": recent_action_outcomes,
+                }
+                packed_outcome = yield from self._execute_packed_calls(
+                    cmd, request, exe_profile, workspace_id, security_context,
+                    effective_agent_route, full_response, general_calls,
+                    execution_messages, host_results, denied_calls,
+                    blocked_environment_calls, snapshots, packed_state,
+                )
+                tool_calls = packed_state["tool_calls"]
+                malformed_calls = packed_state["malformed_calls"]
+                policy_denials = packed_state["policy_denials"]
+                discovery_streak = packed_state["discovery_streak"]
+                discovery_total = packed_state["discovery_total"]
+                recent_action_outcomes = packed_state["recent_action_outcomes"]
+                if packed_outcome == "return":
+                    return
+                continue
 
             enforce_limits = getattr(exe_profile, "enforce_local_limits", True)
             if enforce_limits:
@@ -1160,3 +1192,397 @@ class TurnToolLoopMixin:
             execution_messages=summarize_trace_messages(execution_messages),
         )
         yield None, full_response, execution_messages
+
+    def _execute_packed_calls(
+        self, cmd, request, exe_profile, workspace_id, security_context,
+        effective_agent_route, full_response, calls, execution_messages,
+        host_results, denied_calls, blocked_environment_calls, snapshots,
+        state,
+    ):
+        """Execute one packed response (2..4 calls) or reject it whole.
+
+        Fail-closed contract (F3): a pack executes only when every call
+        is a known independent read-only operation. A pack containing a
+        mutation, an unknown operation, or anything not provably
+        read-only is rejected as recoverable with no host action
+        executed -- mutations stay serial, one per response, under the
+        ordinary single-call approval path. Read-only packs run in
+        parallel (the same independent-step pattern as the
+        ``flow.execute`` DAG: no dependencies, bounded workers), each
+        action through ``registry.execute_tool`` so policy, capability
+        and approval checks stay per action -- an approval for one
+        action never covers another, and an action that turns out to
+        require approval is recorded as not executed (re-issue it alone
+        to enter the single-use approval flow) instead of surfacing a
+        mid-pack approval. History order is pack order regardless of
+        completion order; every action gets its own journal receipt and
+        host-result message. Output caps: the aggregate pack budget is
+        the single-action window cap, split evenly per action, then each
+        message is fitted against the remaining context like a single
+        result. Returns ``"continue"`` (next model round) or
+        ``"return"`` (turn ended; terminal event already yielded).
+        """
+        import concurrent.futures
+
+        from kitt.domain.local_model import (
+            effective_context_window as _tool_window,
+            strip_thinking as _strip_thinking,
+            tool_output_token_cap as _tool_cap,
+        )
+
+        def reject(reason: str):
+            state["malformed_calls"] += 1
+            if state["malformed_calls"] > self.config.max_malformed_tool_recoveries:
+                return ("return", TurnFailed(error=reason))
+            execution_messages.extend([
+                {"role": "assistant", "content": full_response},
+                {"role": "user", "content": host_message(reason)},
+            ])
+            return ("continue", None)
+
+        non_read_only = [
+            _runtime_operation_name(name, args)
+            for name, args in calls
+            if not is_read_only_tool_call(name, args)
+        ]
+        if non_read_only:
+            outcome, event = reject(
+                "The packed response was rejected; no host action was "
+                "executed. Packs may contain only independent read-only "
+                "operations (max 4); "
+                + ", ".join(non_read_only)
+                + " is not read-only. Send mutations and other actions "
+                "alone, one per response."
+            )
+            if event is not None:
+                yield event, None, None
+            return outcome
+
+        enforce_limits = getattr(exe_profile, "enforce_local_limits", True)
+        limit = (
+            self.config.max_tool_calls_per_turn if enforce_limits else 1000
+        )
+        if state["tool_calls"] + len(calls) > limit:
+            if enforce_limits and effective_agent_route == "agent-loop":
+                yield TurnBlocked(reason=(
+                    "Execution budget checkpoint: host tool call limit reached. "
+                    "Continue the pending contract item in the next budgeted turn."
+                )), None, None
+            elif enforce_limits:
+                yield TurnFailed(
+                    error="Host tool call limit exceeded for this turn."), None, None
+            else:
+                yield TurnFailed(
+                    error="Safety ceiling reached (1000 tool calls)."), None, None
+            return "return"
+
+        identities = [
+            _canonical_tool_args({"name": name, "arguments": args})
+            for name, args in calls
+        ]
+        for identity in identities:
+            if identity in denied_calls:
+                yield TurnBlocked(
+                    reason="Host policy already denied this exact tool action."
+                ), None, None
+                return "return"
+            if identity in blocked_environment_calls:
+                yield TurnBlocked(
+                    reason="Repeated host operation cannot run in the current sandbox: "
+                    + blocked_environment_calls[identity]
+                ), None, None
+                return "return"
+
+        compacted_receipts = self._compact_consumed_tool_results(
+            execution_messages, exe_profile,
+            conversation_id=cmd.conversation_id, turn_id=cmd.turn_id,
+            host_results=host_results,
+        )
+        if compacted_receipts:
+            trace_event(
+                logger, "tool_loop.receipts_compacted",
+                turn_id=cmd.turn_id, count=compacted_receipts,
+                call=state["tool_calls"],
+            )
+
+        ledger: ToolExecutionJournal | None = getattr(self, "event_ledger", None)
+        prepared = []
+        for name, args in calls:
+            state["tool_calls"] += 1
+            execution_id, call_id, arguments_digest = _tool_execution_identity(
+                cmd.conversation_id, cmd.turn_id, state["tool_calls"], name, args,
+            )
+            execution_state = None
+            if ledger is not None:
+                try:
+                    execution_state = ledger.reserve_tool_execution(
+                        cmd.conversation_id, cmd.turn_id,
+                        execution_id=execution_id, tool_call_id=call_id,
+                        tool_name=name, arguments_digest=arguments_digest,
+                        side_effecting=False,
+                    )
+                except ExecutionJournalUnavailable:
+                    logger.warning(
+                        "tool execution journal unavailable turn=%s tool=%s",
+                        cmd.turn_id, name,
+                    )
+                    yield TurnBlocked(reason=(
+                        "Host execution journal is unavailable "
+                        "No tool action ran. "
+                        "Check ownership, free space and SQLite locks under "
+                        "the workspace .kitt state before retrying."
+                    )), None, None
+                    return "return"
+            prepared.append({
+                "name": name, "args": args, "execution_id": execution_id,
+                "call_id": call_id, "arguments_digest": arguments_digest,
+                "execution_state": execution_state,
+                "attempt_id": (
+                    str(execution_state.get("attempt_id") or "")
+                    if execution_state is not None else ""
+                ),
+            })
+            yield ToolStarted(tool_name=name, args=args, call_id=call_id), None, None
+
+        def run_one(item):
+            execution_state = item["execution_state"]
+            if execution_state is not None and execution_state.get("state") == "COMPLETED":
+                payload = dict(execution_state["event"].payload)
+                return ToolResult(
+                    success=bool(payload.get("success")),
+                    output=str(payload.get("output") or ""),
+                    error=payload.get("error"),
+                    metadata={
+                        **dict(payload.get("metadata") or {}),
+                        "replayed_execution": True,
+                        "execution_id": item["execution_id"],
+                        "operation_id": item["execution_id"],
+                        "attempt_id": item["attempt_id"],
+                    },
+                )
+            return self.registry.execute_tool(
+                item["name"], item["args"],
+                turn_id=cmd.turn_id,
+                conversation_id=cmd.conversation_id,
+                workspace_id=workspace_id,
+                enabled_tools=request.enabled_tools,
+                security_context=security_context,
+            )
+
+        started_at = time.perf_counter()
+        if not self.turn_guard.begin(cmd.turn_id):
+            return "return"
+        try:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=len(prepared), thread_name_prefix="kitt-packed",
+            ) as pool:
+                futures = [pool.submit(run_one, item) for item in prepared]
+                results = [future.result() for future in futures]
+        finally:
+            self.turn_guard.end(cmd.turn_id)
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        trace_event(
+            logger, "tool_loop.packed_executed",
+            turn_id=cmd.turn_id, route=effective_agent_route,
+            calls=len(prepared),
+            operations=[
+                _runtime_operation_name(item["name"], item["args"])
+                for item in prepared
+            ],
+            duration_ms=round(duration_ms, 2),
+        )
+
+        aggregate_char_limit = min(
+            int(self.config.max_tool_output_chars),
+            _tool_cap(_tool_window(exe_profile) or exe_profile.context_window) * 4,
+        )
+        per_action_char_limit = max(256, aggregate_char_limit // len(prepared))
+        execution_messages.append(
+            {"role": "assistant", "content": _strip_thinking(full_response)})
+        plans = getattr(self, "task_plans", None)
+        for item, tool_result, identity in zip(prepared, results, identities):
+            name, args = item["name"], item["args"]
+            replayed = bool(
+                item["execution_state"] is not None
+                and item["execution_state"].get("state") == "COMPLETED"
+            )
+            if (
+                ledger is not None and not replayed
+                and not tool_result.requires_approval
+            ):
+                try:
+                    receipt = ledger.complete_tool_execution(
+                        cmd.conversation_id, cmd.turn_id,
+                        execution_id=item["execution_id"],
+                        attempt_id=item["attempt_id"],
+                        tool_call_id=item["call_id"],
+                        tool_name=name,
+                        arguments_digest=item["arguments_digest"],
+                        success=bool(tool_result.success),
+                        output=str(tool_result.output or ""),
+                        error=tool_result.error,
+                        metadata=dict(tool_result.metadata or {}),
+                    )
+                except ExecutionJournalUnavailable:
+                    logger.warning(
+                        "tool execution receipt unavailable turn=%s tool=%s",
+                        cmd.turn_id, name,
+                    )
+                    yield TurnBlocked(reason=(
+                        "Host action finished, but its execution receipt could not be persisted. "
+                        "Inspect the reserved execution before retrying; the action was not replayed."
+                    )), None, None
+                    return "return"
+                tool_result.metadata = {
+                    **dict(tool_result.metadata or {}),
+                    "execution_id": item["execution_id"],
+                    "operation_id": item["execution_id"],
+                    "attempt_id": item["attempt_id"],
+                    "execution_event_id": receipt.id,
+                }
+            if plans is not None and effective_agent_route in {
+                "agent-loop", "code-generation", "code-edit", "validate-diff",
+            }:
+                from kitt.core.agent_runtime import _is_mutating
+
+                operation = str(args.get("operation", name)) \
+                    if isinstance(args, dict) else name
+                plans.observe_tool(
+                    cmd.conversation_id, cmd.turn_id, item["execution_id"],
+                    name, args, tool_result, _is_mutating(name, args),
+                    operation in {
+                        "repo.read", "repo.list", "repo.search",
+                        "repo.inspect_symbol", "repo.read_symbol",
+                        "read_file", "list_files", "search", "repository_map",
+                    })
+            if effective_agent_route in {
+                "agent-loop", "code-generation", "code-edit", "validate-diff",
+            } and not tool_result.requires_approval:
+                fingerprint = _tool_stall_fingerprint(
+                    name, args, success=bool(tool_result.success),
+                    output=tool_result.output, error=tool_result.error,
+                )
+                if fingerprint is None:
+                    state["recent_action_outcomes"] = []
+                else:
+                    state["recent_action_outcomes"] = (
+                        state["recent_action_outcomes"] + [fingerprint])[-4:]
+                    if _stuck_sequence(state["recent_action_outcomes"]):
+                        yield TurnBlocked(reason=(
+                            "No progress: repeated unchanged host outcomes; "
+                            "change the approach, validate new evidence or report the blocker"
+                        )), None, None
+                        return "return"
+            output_content = str(
+                tool_result.output if tool_result.success
+                else (tool_result.error or ""))
+            yield ToolCompleted(
+                tool_name=name,
+                success=tool_result.success,
+                output=tool_result.output,
+                error=tool_result.error,
+                call_id=item["call_id"],
+                tokens=TokenCounter.count_tokens(output_content),
+                metadata=dict(getattr(tool_result, "metadata", {}) or {}),
+            ), None, None
+
+            if tool_result.requires_approval:
+                # Never surface a mid-pack approval and never let one
+                # action's approval cover another: record not-executed
+                # and let the model re-issue it alone.
+                host_status, output_str = "error", (
+                    "This packed action requires explicit user approval "
+                    "and was not executed. Re-issue it alone in its own "
+                    "response to enter the approval flow; the other "
+                    "packed results above/below remain valid."
+                )
+            else:
+                host_status, output_str = _format_host_tool_result(
+                    success=tool_result.success,
+                    output=tool_result.output,
+                    error=tool_result.error,
+                )
+            if (
+                not tool_result.success and tool_result.error
+                and "Execution denied by PolicyEngine" in tool_result.error
+            ):
+                denied_calls.add(identity)
+                state["policy_denials"] += 1
+                if state["policy_denials"] > self.config.max_policy_denial_recoveries:
+                    yield TurnBlocked(reason=tool_result.error), None, None
+                    return "return"
+            environment_blocked = (
+                not tool_result.success
+                and _nonretryable_host_environment_failure(
+                    name, args, tool_result.error)
+            )
+            if environment_blocked:
+                blocked_environment_calls[identity] = str(tool_result.error)
+            touched_paths = self._paths_from_tool(name, args, tool_result)
+            if touched_paths and hasattr(self, "working_set"):
+                if not self.turn_guard.begin(cmd.turn_id):
+                    return "return"
+                try:
+                    self.working_set.touch_paths(
+                        cmd.conversation_id, touched_paths, cmd.turn_id,
+                        weight=1.0, kind=name,
+                        content_hash=str(
+                            tool_result.metadata.get("content_hash", "")),
+                    )
+                finally:
+                    self.turn_guard.end(cmd.turn_id)
+            operation = _runtime_operation_name(name, args)
+            if len(output_str) > per_action_char_limit:
+                artifact_tools = getattr(self.registry, "artifact_tools", None)
+                if artifact_tools:
+                    if not self.turn_guard.begin(cmd.turn_id):
+                        return "return"
+                    try:
+                        retained = retain_tool_output(
+                            output_str,
+                            threshold_chars=per_action_char_limit,
+                            artifact_tools=artifact_tools,
+                            workspace_id=workspace_id,
+                            conversation_id=cmd.conversation_id,
+                            turn_id=cmd.turn_id,
+                            tool_name=name,
+                        )
+                    finally:
+                        self.turn_guard.end(cmd.turn_id)
+                    output_str = retained.preview
+                else:
+                    output_str = output_str[:per_action_char_limit] + (
+                        "\n[Packed result truncated to its share of the "
+                        "aggregate output budget; re-read alone for more.]"
+                    )
+            if _is_environment_discovery(operation, args):
+                state["discovery_streak"] += 1
+                state["discovery_total"] += 1
+            else:
+                state["discovery_streak"] = 0
+            tool_prefix = _host_tool_prefix(name, host_status)
+            tool_suffix = _tool_feedback_suffix(
+                state["discovery_streak"], state["tool_calls"], operation)
+            output_str = self._fit_tool_output(
+                request.system_prompt, execution_messages, output_str,
+                exe_profile, wrapper_prefix=tool_prefix,
+                wrapper_suffix=tool_suffix,
+            )
+            host_result_message = {
+                "role": "user",
+                "content": tool_prefix + output_str + tool_suffix,
+            }
+            execution_messages.append(host_result_message)
+            host_results.append(host_result_message)
+        if _reverse_proxy_identity(exe_profile) is None:
+            compact_executed_tool_calls(
+                execution_messages, host_results=host_results,
+                store=getattr(self, "artifact_store", None),
+                workspace_id=workspace_id,
+                conversation_id=cmd.conversation_id,
+                turn_id=cmd.turn_id,
+                min_tokens=self.config.tool_receipt_min_tokens,
+                max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
+            )
+        snapshots[cmd.turn_id] = list(execution_messages)
+        return "continue"

@@ -229,6 +229,9 @@ class ModelProfile:
     temperature: float = 0.0
     supports_tools: bool = False
     supports_json: bool = False
+    # Server-side grammar-constrained decoding (discovered, neutral:
+    # which wire field carries it is an adapter detail).
+    supports_grammar: bool = False
     supports_prompt_cache: bool = False
     keep_alive: Optional[str] = None
     request_timeout_seconds: int = 300
@@ -239,6 +242,11 @@ class ModelProfile:
     seed: Optional[int] = None
     think: Optional[bool] = None
     discovered_context_window: Optional[int] = None
+    # Discovered model facts (neutral): hybrid reasoning capability and
+    # quantization level, when discovery reported them. They key the
+    # persisted token calibration and the think-off action-round default.
+    supports_thinking: bool = False
+    quantization: Optional[str] = None
 
 
 @dataclass

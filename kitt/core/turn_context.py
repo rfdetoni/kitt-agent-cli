@@ -34,13 +34,14 @@ from kitt.context.recovery import recoverable_text_body
 from kitt.context.reconcile import reconcile_context_envelope
 from kitt_protocol import CacheRegion, ContextKind, ContextStability, ContextTrust, RecoveryMode
 from kitt.adapters.providers.client import LLMClient
+from kitt.adapters.providers.constrained import select_action_route
 from kitt.memory.shared_client import KittMemoryUnavailable
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.prompts import (
     CONTEXT_SUMMARY_SYSTEM as CONTEXT_SUMMARY_PROMPT,
     CONTEXT_SUMMARY_USER_TEMPLATE,
     EXECUTION_CONTRACT,
-    WEAK_MODEL_GUIDANCE,
+    render_weak_model_guidance,
 )
 from kitt.domain.local_model import (
     auxiliaries_allowed, effective_context_window, effective_max_output_tokens,
@@ -702,6 +703,12 @@ class TurnContextMixin:
             capability_snapshot = capability_snapshot_for_prompt(
                 cmd.prompt, self.root_path
             )
+        # Same route decision the provider client makes at dispatch, so
+        # guidance matches the enforcement the server will apply.
+        _structured_action = bool(
+            plan.enabled_tools and not llm_first_proxy
+            and select_action_route(exe_profile, tool_definitions).structured
+        )
         tool_instructions = (
             self._tool_instructions(
                 tools_for_contract,
@@ -709,6 +716,7 @@ class TurnContextMixin:
                 agent_envelope=llm_first_proxy,
                 capability_snapshot="",
                 native_tools=native_tools_supported(exe_profile),
+                structured_action=_structured_action,
             )
             if plan.enabled_tools
             else ""
@@ -1012,7 +1020,8 @@ class TurnContextMixin:
         if _small_local and live_context:
             live_context = (
                 live_context
-                + "\n\n" + WEAK_MODEL_GUIDANCE
+                + "\n\n" + render_weak_model_guidance(
+                    _tier.name, structured=_structured_action)
                 + "\nObjective (repeat): " + principal_task_prompt.strip()[:500]
             )
         request_messages = []

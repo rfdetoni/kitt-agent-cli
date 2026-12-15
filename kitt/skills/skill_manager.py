@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from kitt.skills.requirements import requirements_met
 
-from kitt.interface.cli.ui import prompt_dropdown
 from kitt.security.private_state import (
     secure_read_json,
     secure_write_json,
@@ -388,6 +387,10 @@ class SkillManager:
             trust = "" if skill.trusted else " [UNTRUSTED]"
             print(f"[{idx}] [{marker}] {skill.name}{trust} - {skill.description}")
         options = ["all", "none"] + [str(i) for i in range(1, len(skills) + 1)]
+        # Interface import stays at the interactive point of use so the
+        # turn path never loads TUI/prompt_toolkit modules.
+        from kitt.interface.cli.ui import prompt_dropdown
+
         user_input = prompt_dropdown("kitt-config> ", options).lower()
         if not user_input:
             return

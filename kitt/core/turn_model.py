@@ -3,7 +3,6 @@ from __future__ import annotations
 from kitt.adapters.providers.call_contract import call_contract
 
 import base64
-import hashlib
 import threading
 import json
 import re
@@ -15,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional
 from kitt.domain.tokens import TokenCounter
 from kitt.application.project_budget import PromptBudget
 from kitt.application.token_ledger import TokenLedger
+from kitt.core.calibration_store import CalibrationStore, calibration_key
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_helpers import _reverse_proxy_identity
 from kitt.core.turn_events import (
@@ -38,9 +38,38 @@ class TurnModelMixin:
     """Execution-model routing, streaming and visible-response phase."""
 
     @staticmethod
-    def _calibration_event_type(profile) -> str:
-        identity = (str(getattr(profile, "backend", "")), str(getattr(profile, "base_url", "")), str(getattr(profile, "model", "")))
-        return "ModelCalibration:" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
+    def _calibration_key(profile) -> str:
+        # Model + quantization when discovery reported it; degrades to
+        # model-only. Same identity keys the event type and the
+        # persisted cross-session store.
+        return calibration_key(
+            getattr(profile, "backend", ""),
+            getattr(profile, "base_url", ""),
+            getattr(profile, "model", ""),
+            getattr(profile, "quantization", None),
+        )
+
+    @classmethod
+    def _calibration_event_type(cls, profile) -> str:
+        return "ModelCalibration:" + cls._calibration_key(profile)[:24]
+
+    def _calibration_store(self) -> CalibrationStore:
+        store = self.__dict__.get("_calibration_store_instance")
+        if store is None:
+            explicit_path = getattr(self, "_calibration_store_path", None)
+            store = CalibrationStore(
+                explicit_path,
+                persistence_enabled=bool(
+                    explicit_path
+                    or getattr(
+                        getattr(self, "config", None),
+                        "persistence_enabled",
+                        True,
+                    )
+                ),
+            )
+            self.__dict__["_calibration_store_instance"] = store
+        return store
 
     def _calibrated_token_ledger(self, profile, conversation_id: str | None) -> TokenLedger:
         # Conversations have independent transcripts; never share measured anchors.
@@ -50,10 +79,29 @@ class TurnModelMixin:
         with lock:
             ledgers = self.__dict__.setdefault("_calibration_ledgers", {})
             if scope not in ledgers:
-                persisted = getattr(self, "event_ledger", None)
-                previous = persisted.latest_event(conversation_id, event_type) if persisted is not None and conversation_id else None
+                # A new session/conversation starts from the persisted
+                # rolling median for this model+quantization; the
+                # per-conversation event remains the fallback for
+                # stores that have not earned trust yet.
+                factor = self._calibration_store().trusted_factor(
+                    self._calibration_key(profile)
+                )
+                if factor is None:
+                    persisted = getattr(self, "event_ledger", None)
+                    previous = persisted.latest_event(conversation_id, event_type) if persisted is not None and conversation_id else None
+                    try:
+                        factor = float(previous.payload.get("factor", 1.0)) if previous else 1.0
+                    except (TypeError, ValueError):
+                        factor = 1.0
                 ledger = TokenLedger()
-                ledger.configure(float(previous.payload.get("factor", 1.0)) if previous else 1.0)
+                try:
+                    ledger.configure(factor)
+                except ValueError:
+                    ledger.configure(1.0)
+                # Server-exact counting when the adapter layer offers it
+                # for this profile (neutral callable; details stay in
+                # the backend). Absent/failing -> calibrated heuristic.
+                ledger.set_exact_counter(LLMClient.exact_token_counter(profile))
                 if len(ledgers) >= 16:
                     ledgers.pop(next(iter(ledgers)))
                 ledgers[scope] = ledger
@@ -246,12 +294,20 @@ class TurnModelMixin:
             if not is_proxy and not calibration_recorded and isinstance(measured, int) and not isinstance(measured, bool) and 0 < measured <= 1_000_000_000:
                 calibration_recorded = True
                 factor = token_ledger.observe_request(system_prompt or "", wire_messages, schema_text, measured)
+                # Persist only the factor sample (median-bounded in the
+                # store); never prompt content.
+                self._calibration_store().record(
+                    self._calibration_key(profile), factor
+                )
                 ledger = getattr(self, "event_ledger", None)
                 if ledger is not None:
                     ledger.append_event(conversation_id, self._calibration_event_type(profile), {
                         "factor": factor, "measured_input": measured,
                         "provider": str(getattr(profile, "backend", "")),
                         "model": str(getattr(profile, "model", "")),
+                        "quantization": str(
+                            getattr(profile, "quantization", "") or ""
+                        ),
                     }, turn_id=turn_id, source="model-usage")
             provider_usage.clear()
             provider_usage.update(dict(usage))
@@ -307,11 +363,17 @@ class TurnModelMixin:
         estimated_input = 0
         estimated_input_cost = 0.0
         budget_stage = str(route or "execution")
-        if execution_budget is not None:
-            estimated_input = (
-                TokenCounter.count_tokens(system_prompt or "") + sum(TokenCounter.count_tokens(str(m.get("content") or "")) for m in wire_messages)
-                if is_proxy else token_ledger.estimate_request(system_prompt or "", wire_messages, schema_text)
+        if not is_proxy:
+            # The turn's own input projection (calibrated ledger / exact
+            # tokenize). It reserves budget when a wallet exists and is
+            # passed to the client so Ollama num_ctx can be sized on
+            # demand from this same estimate, not a second one.
+            estimated_input = token_ledger.estimate_request(
+                system_prompt or "", wire_messages, schema_text
             )
+        if execution_budget is not None:
+            if is_proxy:
+                estimated_input = TokenCounter.count_tokens(system_prompt or "") + sum(TokenCounter.count_tokens(str(m.get("content") or "")) for m in wire_messages)
             if is_proxy:
                 execution_budget.delegate_token_limits_to_provider()
             estimated_input_cost = estimate_execution_cost(
@@ -361,6 +423,7 @@ class TurnModelMixin:
                     agent_role=str(getattr(getattr(self, "_agent_role_policies", {}).get(turn_id), "role", "IMPLEMENT")),
                 ).to_mapping(),
                 "usage_callback": _observe_usage,
+                "projected_input_tokens": estimated_input or None,
                 "attempt_callback": _reserve_retry_attempt,
             }
             if is_proxy:
