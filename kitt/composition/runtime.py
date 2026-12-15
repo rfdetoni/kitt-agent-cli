@@ -29,7 +29,6 @@ if TYPE_CHECKING:
     from kitt.dreaming.scheduler import DreamScheduler
     from kitt.dreaming.service import DreamingService
     from kitt.extensions.manager import ExtensionManager
-    from kitt.goals.scheduler import GoalScheduler
     from kitt.goals.service import GoalService
     from kitt.harness.service import HarnessService
     from kitt.history.database import HistoryDatabase
@@ -48,7 +47,6 @@ if TYPE_CHECKING:
     from kitt.tools.approval import ApprovalManager
     from kitt.tools.policy_engine import PolicyEngine
     from kitt.tools.registry import ToolRegistry
-    from kitt.adapters.providers.client import LLMClient
 
 # Names historically importable from this module, resolved on first access
 # so `from kitt.composition.runtime import X` keeps working without paying

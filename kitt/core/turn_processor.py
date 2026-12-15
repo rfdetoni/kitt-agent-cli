@@ -7,7 +7,6 @@ import logging
 import re
 import threading
 import time
-from kitt.adapters.providers.privacy import profile_processing_is_local
 
 from dataclasses import replace
 from pathlib import Path
