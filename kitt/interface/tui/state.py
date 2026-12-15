@@ -224,12 +224,23 @@ class UIState:
         self.active_overlay = self.overlay_stack[-1] if self.overlay_stack else None
         return closed
 
-    def toggle_last_tool_collapse(self) -> None:
-        """Ctrl+O — alterna colapso do último bloco tool/thought no transcript."""
+    def collapse_toggle_target(self) -> TranscriptBlock | None:
+        """Block Ctrl+O acts on: latest thought with content, else last tool."""
+        for block in reversed(self.transcript):
+            if block.kind == "thought" and str(
+                block.metadata.get("thinking_text") or ""
+            ).strip():
+                return block
         for block in reversed(self.transcript):
             if block.kind in {"tool", "thought"}:
-                block.collapsed = not block.collapsed
-                return
+                return block
+        return None
+
+    def toggle_last_tool_collapse(self) -> None:
+        """Ctrl+O — expande/recolhe o pensamento mais recente (ou última tool)."""
+        block = self.collapse_toggle_target()
+        if block is not None:
+            block.collapsed = not block.collapsed
 
     def find_running_tool_block(self, call_id: str) -> TranscriptBlock | None:
         return next((b for b in self.transcript if b.call_id == call_id and b.status == "running"), None)

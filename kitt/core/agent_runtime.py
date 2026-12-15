@@ -483,6 +483,9 @@ def _affected_paths(processor, name: str, args: dict[str, Any], result: Any) -> 
 
 
 def _durable_event_payload(event: Any) -> dict[str, Any]:
+    if type(event).__name__ == "ThinkingDelta":
+        # Display-only reasoning: never persisted in the durable journal.
+        return {}
     if is_dataclass(event):
         data = {
             item.name: _jsonable(getattr(event, item.name))
@@ -802,6 +805,9 @@ class DurableTurnJournal:
         state = EVENT_STATE.get(name)
         event_record = None
         episode_id = self._episode_for_turn(cmd.turn_id)
+        if name == "ThinkingDelta":
+            # Ephemeral UI chunk: no ledger row, no episode, no memory.
+            return
         if self.ledger is not None and _turn(self.processor, cmd.turn_id):
             try:
                 event_record = self.ledger.append(

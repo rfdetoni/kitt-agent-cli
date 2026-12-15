@@ -12,7 +12,7 @@ _EVENT_TYPES = {
     for name in (
         "TurnStarted", "FilterCompleted", "ContextResolved", "ContextBuildCompleted",
         "BudgetApplied", "ModelSelected", "TextDelta", "ContractProgress", "ThinkingStarted",
-        "ThinkingCompleted", "ToolCallProposed", "ApprovalRequired", "ToolStarted",
+        "ThinkingDelta", "ThinkingCompleted", "ToolCallProposed", "ApprovalRequired", "ToolStarted",
         "ToolCompleted", "EditApplied", "MetricsRecorded", "TurnCompleted",
         "TurnFailed", "TurnCancelled", "TurnBlocked", "ChildAgentSpawned",
         "ChildAgentProgress", "ChildAgentFinished",
