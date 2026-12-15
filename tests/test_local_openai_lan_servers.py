@@ -120,7 +120,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             model="qwen2.5-coder",
             messages=[{"role": "user", "content": "lista"}],
             base_url="http://192.168.1.50:1234/v1",
-            tool_definitions=[{"name": "list_files", "args": {"path": "string"}}],
+            tool_definitions=[{"name": "list_files", "args": {"path": "string"}}], native_tools=True,
         )
         with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
             out = "".join(OpenAIChatAdapter().stream(req))
@@ -167,7 +167,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             model="local-model",
             messages=[{"role": "user", "content": "hi"}],
             base_url="http://192.168.1.50:1234/v1",
-            tool_definitions=[{"name": "read_file", "args": {"path": "string"}}],
+            tool_definitions=[{"name": "read_file", "args": {"path": "string"}}], native_tools=True,
             usage_callback=lambda _u: None,
         )
         with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", side_effect=fake_open):
@@ -442,7 +442,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             model="qwen4",
             messages=[{"role": "user", "content": "create html"}],
             base_url="http://127.0.0.1:8080/v1",
-            tool_definitions=[{"name": "write_file", "args": {"path": "string"}}],
+            tool_definitions=[{"name": "write_file", "args": {"path": "string"}}], native_tools=True,
         )
         with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(tool_raw)):
             tool_out = "".join(OpenAIChatAdapter().stream(tool_req))

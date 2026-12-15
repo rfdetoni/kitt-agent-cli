@@ -12,10 +12,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
-LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "local", "localai", "vllm"})
+LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "local", "localai", "vllm"})
 # Backends whose adapter can emit native function calls today.
 NATIVE_TOOL_BACKENDS = frozenset({
-    "ollama", "lmstudio", "local", "localai", "vllm",
+    "ollama", "lmstudio", "llamacpp", "llama.cpp", "local", "localai", "vllm",
     "openai", "openrouter", "deepseek", "groq", "together", "mistral",
 })
 DEFAULT_MAX_OUTPUT_TOKENS = 1200  # historical ModelProfile default
@@ -32,7 +32,8 @@ def is_local_profile(profile: Any) -> bool:
         return False
     endpoint = str(getattr(profile, "base_url", "") or "").strip()
     if not endpoint:
-        return backend == "ollama" and protocol in {"", "ollama-chat", "ollama-generate"}
+        return (backend == "ollama" and protocol in {"", "ollama-chat", "ollama-generate"}) or (
+            backend in {"llamacpp", "llama.cpp"} and protocol in {"", "llamacpp"})
     # Manual host extraction: domain layer may not import urllib.
     match = re.match(r"^(https?)://([^/:?#\[\]]+|\[[^\]]+\])", endpoint)
     if not match:
@@ -219,3 +220,127 @@ def capabilities_for_profile(profile: Any, *, profile_name: str = ""):
         is_local=local,
         privacy_class="local" if local else "cloud",
     )
+
+
+# --- F4: on-demand context window + think-off action rounds -----------------
+#
+# Ollama allocates the KV cache for the ``num_ctx`` it is sent: asking for
+# the full discovered window on a small turn wastes VRAM that could keep
+# more layers on GPU (or a second model resident). The turn already
+# estimates its input (calibrated ledger / exact tokenize); the request
+# window only needs that projection plus the output reserve, rounded up
+# in coarse steps so consecutive rounds usually reuse the same allocation
+# (changing num_ctx can make Ollama reload the model / drop KV reuse, so
+# the client additionally stabilizes the value grow-only within a turn).
+
+NUM_CTX_STEP = 2048
+NUM_CTX_FLOOR = 2048
+
+
+def on_demand_context_window(
+    window: int,
+    projected_input_tokens: Optional[int],
+    output_reserve_tokens: int,
+) -> int:
+    """Smallest stepped window covering projection + output reserve.
+
+    Never above the effective (configured/discovered) window, never
+    below the projection + reserve unless the window itself is smaller,
+    and never below a sane floor. Without a projection (callers that do
+    not estimate, e.g. auxiliary calls) the full window is kept: no
+    second, divergent estimate is invented here.
+    """
+    window = int(window or 0)
+    if window <= 0:
+        return window
+    if not isinstance(projected_input_tokens, int) or isinstance(
+        projected_input_tokens, bool
+    ) or projected_input_tokens <= 0:
+        return window
+    need = projected_input_tokens + max(0, int(output_reserve_tokens or 0))
+    stepped = -(-need // NUM_CTX_STEP) * NUM_CTX_STEP
+    return min(window, max(min(NUM_CTX_FLOOR, window), stepped))
+
+
+def default_think(profile: Any, *, action_round: bool) -> Optional[bool]:
+    """Default ``think`` when neither caller nor profile config set it.
+
+    Hybrid reasoning models (discovered ``thinking`` capability, e.g.
+    qwen3) burn the small window on reasoning before emitting an action;
+    in tiny/small tiers action rounds therefore default to think=False.
+    The final synthesis (a no-tool call) and larger tiers keep the
+    server default, and an explicit caller/profile value always wins
+    over this default. Simple no-tool calls on small local models keep
+    the historical think=False.
+    """
+    if not is_local_profile(profile):
+        return None
+    if action_round:
+        if (
+            getattr(profile, "supports_thinking", False)
+            and tier_for_window(effective_context_window(profile) or 32768).name
+            in {"tiny", "small"}
+        ):
+            return False
+        return None
+    if is_small_local(profile):
+        return False
+    return None
+
+
+# --- F6: economic session warm (preload) ------------------------------------
+#
+# Preloading a local model / prefilling the frozen prefix during idle
+# time moves that cost off the first turn's critical path, but the call
+# itself is not free: it burns compute that is wasted if the session
+# never sends a turn, and pointless if the model is already resident.
+# Token-equivalent accounting (prefill tokens are the unit; a model
+# load is folded into the prefix size by the caller when it dominates):
+#
+#   expected_miss_cost = miss_probability * prefix_tokens
+#   warm_cost          = fixed_call_cost
+#                        + (1 - use_probability) * prefix_tokens
+#   warm  <=>  expected_miss_cost > warm_cost
+#
+# ``miss_probability`` is the chance the first turn would pay the full
+# load/prefill itself (cold session ~0.8; known-resident ~0.05).
+# ``use_probability`` is the chance the session actually sends a turn
+# while the preload is still resident. The fixed cost covers the extra
+# HTTP round trip + one decode token, in the same token-equivalents.
+
+WARM_FIXED_CALL_COST_TOKENS = 32
+WARM_KEEP_ALIVE = "30m"  # extended residency for a preload (vs 10m turns)
+WARM_TIMEOUT_SECONDS = 2.0  # a warm must never stall the first turn
+
+
+@dataclass(frozen=True)
+class WarmDecision:
+    should_warm: bool
+    expected_miss_cost: float
+    warm_cost: float
+    reason: str
+
+
+def warm_decision(
+    *,
+    prefix_tokens: int,
+    miss_probability: float = 0.8,
+    use_probability: float = 0.9,
+    fixed_call_cost_tokens: int = WARM_FIXED_CALL_COST_TOKENS,
+) -> WarmDecision:
+    """Decide whether a session preload pays for itself (see above)."""
+    prefix = max(0, int(prefix_tokens or 0))
+    miss_p = min(1.0, max(0.0, float(miss_probability)))
+    use_p = min(1.0, max(0.0, float(use_probability)))
+    expected_miss = miss_p * prefix
+    warm_cost = max(0, int(fixed_call_cost_tokens)) + (1.0 - use_p) * prefix
+    if prefix <= 0:
+        return WarmDecision(False, expected_miss, warm_cost,
+                            "no prefix to preload")
+    if expected_miss > warm_cost:
+        return WarmDecision(
+            True, expected_miss, warm_cost,
+            f"expected miss {expected_miss:.0f} > warm cost {warm_cost:.0f}")
+    return WarmDecision(
+        False, expected_miss, warm_cost,
+        f"expected miss {expected_miss:.0f} <= warm cost {warm_cost:.0f}")

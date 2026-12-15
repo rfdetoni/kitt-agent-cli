@@ -3,7 +3,7 @@ from __future__ import annotations
 import ipaddress
 from urllib.parse import urlparse
 
-LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "local", "localai", "vllm"})
+LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "local", "localai", "vllm"})
 
 def profile_processing_is_local(profile) -> bool:
     backend = str(getattr(profile, "backend", "") or "").strip().lower()
@@ -16,7 +16,8 @@ def profile_processing_is_local(profile) -> bool:
     if not endpoint:
         # Only Ollama's protocol has a known implicit loopback endpoint.
         # OpenAI-compatible adapters otherwise default to a cloud URL.
-        return backend == "ollama" and protocol in {"", "ollama-chat", "ollama-generate"}
+        return (backend == "ollama" and protocol in {"", "ollama-chat", "ollama-generate"}) or (
+            backend in {"llamacpp", "llama.cpp"} and protocol in {"", "llamacpp"})
     try:
         parsed = urlparse(endpoint)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:

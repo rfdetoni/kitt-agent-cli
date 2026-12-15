@@ -96,7 +96,7 @@ class ModelSelectionService:
             candidate_url = f"http://{candidate_url}"
         is_local_endpoint = (
             provider.local
-            or pid in ("ollama", "lmstudio", "kitt-reverse-proxy", "kitt-proxy")
+            or pid in ("ollama", "lmstudio", "llamacpp", "llama.cpp", "kitt-reverse-proxy", "kitt-proxy")
             or (
                 bool(candidate_url)
                 and self.registry._is_local_discovery_endpoint(pid, candidate_url, local=provider.local)
@@ -192,10 +192,13 @@ class ModelSelectionService:
                 "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy",
             }
             discovered = None
-            if pid == "ollama":
+            if pid in {"ollama", "llamacpp", "llama.cpp", "lmstudio"}:
+                # Same discovery interface for every local server
+                # (Ollama /api/show, llama.cpp /props, LM Studio native):
+                # descriptor carries real window + capabilities.
                 try:
-                    _adapter = self.registry.get_adapter_for_protocol("ollama-chat")
-                    _result = _adapter.list_models(resolved_base_url, timeout=5.0)
+                    _result = self.registry.discover_runtime_models(
+                        pid, base_url=resolved_base_url, timeout=5.0)
                     discovered = next(
                         (m for m in _result.models if m.id == mid), None
                     )
@@ -208,7 +211,14 @@ class ModelSelectionService:
                 protocol=resolved_protocol,
                 credential_ref=f"auth:{pid}" if not is_local_endpoint else None,
                 context_window=(
-                    min(current_profile.context_window, discovered.context_window)
+                    # llama.cpp n_ctx / LM Studio loaded length are the
+                    # runtime allocation: authoritative, may raise or
+                    # lower the configured guess. Ollama keeps the
+                    # historical cap at the configured window.
+                    discovered.context_window
+                    if discovered is not None and discovered.context_window
+                    and pid in {"llamacpp", "llama.cpp", "lmstudio"}
+                    else min(current_profile.context_window, discovered.context_window)
                     if discovered is not None and discovered.context_window
                     else openai_defaults.get("context_window", current_profile.context_window)
                 ),
@@ -225,6 +235,17 @@ class ModelSelectionService:
                     discovered.supports_json
                     if discovered is not None
                     else openai_defaults.get("supports_json", default_supports_json)
+                ),
+                supports_grammar=(
+                    discovered.supports_grammar
+                    if discovered is not None
+                    else bool(openai_defaults.get("supports_grammar", False))
+                ),
+                supports_thinking=(
+                    discovered.supports_thinking if discovered is not None else False
+                ),
+                quantization=(
+                    discovered.quantization if discovered is not None else None
                 ),
                 keep_alive=current_profile.keep_alive or ("10m" if pid == "ollama" else None),
                 request_timeout_seconds=openai_defaults.get(

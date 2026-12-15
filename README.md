@@ -184,6 +184,15 @@ provider request; query-specific memory, skills, formatting, harness state,
 repository evidence and conversation history are appended afterwards so
 provider prefix caches can reuse the stable portion.
 
+Local models are first-class (v1.1 local-first): restricted decoding
+(JSON Schema / GBNF) for models without native tools, llama.cpp slot
+pinning with `cache_prompt`, persisted token calibration, on-demand
+Ollama `num_ctx`, think-off action rounds on small tiers, a schema +
+one-example contract for tiny (≤4k) windows, an economically gated
+session preload, and cache pinning while an approval is pending.
+Measured before/after numbers and the regression-gate command are in
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
 After a stateless/local model consumes a sufficiently large host-tool result and
 proposes its next action, KITT replaces that old payload with a deterministic
 receipt containing provenance, digest and a bounded excerpt. Browser-backed

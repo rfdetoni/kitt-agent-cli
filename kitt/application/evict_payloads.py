@@ -9,7 +9,7 @@ from typing import Any
 from kitt.domain.tokens import TokenCounter
 from kitt.domain.redaction import redact as redact_secret_text, redact_value
 from kitt.domain.tool_effects import is_file_mutation
-from kitt.domain.tool_protocol import parse_tool_call
+from kitt.domain.tool_protocol import HOST_MESSAGE_MARKER, parse_tool_call
 from kitt.domain.ports import ArtifactStore
 
 
@@ -127,13 +127,20 @@ def compact_consumed_tool_results(
         original_tokens = TokenCounter.count_tokens(content)
         if original_tokens < threshold:
             continue
-        first_line, _, _ = content.partition("\n")
-        marker_at = first_line.casefold().find(_HOST_RESULT_MARKER)
-        if marker_at <= 0:
+        # Host framing is "<tool> result from the host." optionally preceded
+        # by the synthetic-host marker line (``_host_tool_prefix``). Accept
+        # exactly those two shapes; anything else stays verbatim.
+        framing, _, rest = content.partition("\n")
+        if framing == HOST_MESSAGE_MARKER:
+            framing, _, rest = rest.partition("\n")
+        marker_at = framing.casefold().find(_HOST_RESULT_MARKER)
+        if marker_at <= 0 or framing[marker_at + len(_HOST_RESULT_MARKER):].strip():
             continue
-        tool_name = first_line[:marker_at].strip() or "host_tool"
+        tool_name = framing[:marker_at].strip()
+        if not tool_name or any(char.isspace() for char in tool_name):
+            continue
         redacted_content = redact_secret_text(content)
-        payload = redacted_content.partition("\n")[2].split(_SUFFIX_MARKER, 1)[0].strip()
+        payload = redact_secret_text(rest).split(_SUFFIX_MARKER, 1)[0].strip()
         digest = hashlib.sha256(redacted_content.encode("utf-8", errors="replace")).hexdigest()
         preview = _excerpt(payload, excerpt_chars)
         identity = (tool_name, digest, preview)

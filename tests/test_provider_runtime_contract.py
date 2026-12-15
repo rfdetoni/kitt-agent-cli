@@ -134,7 +134,7 @@ class TestProviderRuntimeContract(unittest.TestCase):
         usage = []
         request = LLMRequest(
             model="free-model", messages=[{"role": "user", "content": "Read README.md"}],
-            tool_definitions=[{"name": "read_file", "args": {"path": "string"}}],
+            tool_definitions=[{"name": "read_file", "args": {"path": "string"}}], native_tools=True,
             usage_callback=usage.append,
         )
         with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", side_effect=respond):
@@ -146,7 +146,7 @@ class TestProviderRuntimeContract(unittest.TestCase):
             list(OpenAIChatAdapter().stream(request))
         self.assertIn('"name": "read_file"', bridge)
         self.assertEqual(sent[0]["tools"][0]["function"]["name"], "read_file")
-        self.assertFalse(sent[0]["parallel_tool_calls"])
+        self.assertTrue(sent[0]["parallel_tool_calls"])
         self.assertEqual(sent[1]["messages"][-2]["tool_calls"][0]["id"], "call_1")
         self.assertEqual(sent[1]["messages"][-1]["tool_call_id"], "call_1")
         self.assertEqual(sent[1]["messages"][-1]["role"], "tool")
@@ -168,16 +168,26 @@ class TestProviderRuntimeContract(unittest.TestCase):
             with self.subTest(function=function):
                 event = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": function}]}, "finish_reason": "tool_calls"}]}
                 raw = b"data: " + json.dumps(event).encode() + b"\n\ndata: [DONE]\n\n"
-                request = LLMRequest(model="auto", messages=[], tool_definitions=[{"name": "read_file", "args": {"path": "string"}}])
+                request = LLMRequest(model="auto", messages=[], native_tools=True, tool_definitions=[{"name": "read_file", "args": {"path": "string"}}])
                 with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
                     with self.assertRaises(ProviderProtocolError):
                         next(OpenAIChatAdapter().stream(request))
 
-    def test_parallel_native_calls_are_rejected_without_emitting_an_action(self):
+    def test_parallel_native_calls_bridge_as_pack_and_over_bound_rejected(self):
+        # F3: up to 4 parallel native calls bridge as a pack (the loop
+        # executes only all-read-only packs); more is recoverable.
         from kitt.domain.providers import ProviderRecoverableError
+        from kitt.domain.tool_protocol import parse_tool_calls
+        request = LLMRequest(model="auto", messages=[], native_tools=True, tool_definitions=[{"name": "read_file", "args": {"path": "string"}}])
         parts = [{"index": index, "id": "call_" + str(index), "function": {"name": "read_file", "arguments": '{"path":"README.md"}'}} for index in (0, 1)]
         raw = b"data: " + json.dumps({"choices": [{"delta": {"tool_calls": parts}}]}).encode() + b"\n\ndata: [DONE]\n\n"
-        request = LLMRequest(model="auto", messages=[], tool_definitions=[{"name": "read_file", "args": {"path": "string"}}])
+        with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
+            bridge = "".join(OpenAIChatAdapter().stream(request))
+        self.assertEqual(
+            parse_tool_calls(bridge, explicit_only=True),
+            [("read_file", {"path": "README.md"})] * 2)
+        parts = [{"index": index, "id": "call_" + str(index), "function": {"name": "read_file", "arguments": '{"path":"README.md"}'}} for index in range(5)]
+        raw = b"data: " + json.dumps({"choices": [{"delta": {"tool_calls": parts}}]}).encode() + b"\n\ndata: [DONE]\n\n"
         with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
             with self.assertRaises(ProviderRecoverableError) as caught:
                 next(OpenAIChatAdapter().stream(request))

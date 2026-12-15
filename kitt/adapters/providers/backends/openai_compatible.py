@@ -1,11 +1,18 @@
 """Generic OpenAI-compatible protocol adapter."""
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Iterator, Optional
 
-from kitt.domain.providers import ModelDescriptor, ModelDiscoveryResult, ProviderHealth
+from kitt.domain.providers import ModelDiscoveryResult, ProviderHealth
 from kitt.domain.providers import LLMRequest
 from kitt.adapters.providers.backends.openai_chat import OpenAIChatAdapter
+
+# Provider ids whose endpoint is a local server worth probing for native
+# discovery details. Cloud compatible endpoints are never probed.
+_LOCAL_PROVIDER_IDS = frozenset({
+    "lmstudio", "local", "localai", "vllm", "llamacpp", "llama.cpp",
+})
 
 
 class OpenAICompatibleAdapter(OpenAIChatAdapter):
@@ -32,20 +39,41 @@ class OpenAICompatibleAdapter(OpenAIChatAdapter):
     ) -> ModelDiscoveryResult:
         base = base_url or self.default_base_url
         result = super().list_models(base, api_key, timeout)
-        for idx, model in enumerate(result.models):
-            result.models[idx] = ModelDescriptor(
-                provider_id=self.provider_id,
-                id=model.id,
-                name=model.name,
-                context_window=model.context_window,
-                max_output_tokens=model.max_output_tokens,
-                supports_tools=model.supports_tools,
-                supports_reasoning=model.supports_reasoning,
-                supports_temperature=model.supports_temperature,
-                supports_attachments=model.supports_attachments,
-                raw_metadata=model.raw_metadata,
-            )
+        result.models = [
+            replace(model, provider_id=self.provider_id)
+            for model in result.models
+        ]
+        if result.models and self.provider_id in _LOCAL_PROVIDER_IDS:
+            result.models = self._enrich_local(result.models, base, api_key, timeout)
         return result
+
+    def _enrich_local(self, models, base, api_key, timeout):
+        """Native local discovery, fail-safe: llama.cpp /props first
+        (promotes grammar + real n_ctx for a generic local backend that
+        turns out to be llama.cpp), then LM Studio /api/v0/models
+        loaded context lengths. No answer -> descriptors unchanged."""
+        from kitt.adapters.providers.backends.local_server import (
+            enrich_descriptor_with_props,
+            fetch_lmstudio_contexts,
+            probe_llamacpp,
+        )
+
+        props = probe_llamacpp(base, api_key, timeout=min(timeout, 1.0))
+        if props is not None:
+            return [enrich_descriptor_with_props(m, props) for m in models]
+        if self.provider_id == "lmstudio":
+            contexts = fetch_lmstudio_contexts(
+                base, api_key, timeout=min(timeout, 1.0))
+            if contexts:
+                # LM Studio serves structured output (response_format
+                # json_schema) protocol-level, like Ollama's format.
+                return [
+                    replace(m, context_window=contexts[m.id],
+                            supports_json=True)
+                    if m.id in contexts else m
+                    for m in models
+                ]
+        return models
 
     def health(
         self,

@@ -21,6 +21,24 @@ def host_message(content: str) -> str:
 TOOL_CALL_OPEN = "<kitt-tool>"
 TOOL_CALL_CLOSE = "</kitt-tool>"
 
+# F3 action packing bound: one model response may carry at most this many
+# tool calls, and the loop only executes a pack when every call is an
+# independent read-only operation. Single source for the constrained
+# schema/grammar, the native adapters and the explicit-envelope parser.
+MAX_PACKED_ACTIONS = 4
+
+
+def format_tool_call_bridge(name: str, arguments: Dict[str, Any],
+                            call_id: str) -> str:
+    """One internal ``<kitt-tool>`` envelope; a pack concatenates these."""
+    bridge = {"id": call_id, "name": name, "arguments": arguments}
+    return (
+        TOOL_CALL_OPEN
+        + json.dumps(bridge, ensure_ascii=False)
+        .replace("<", "\\u003c").replace(">", "\\u003e")
+        + TOOL_CALL_CLOSE
+    )
+
 CANONICAL_TOOLS = {
     "kitt_runtime": "kitt_runtime",
     "write_file": "write_file",
@@ -180,6 +198,73 @@ def extract_tool_reasoning_summary(text: str) -> str:
     return " ".join(summary.split())[:400]
 
 
+def _parse_explicit_envelopes(
+    canonical: str,
+) -> list[Tuple[str, Dict[str, Any]]]:
+    """Parse 1..MAX_PACKED_ACTIONS consecutive explicit envelopes.
+
+    Agent-loop is an execution boundary: model prose and quoted code never
+    grant host tool authority, so the whole response must be envelopes
+    (whitespace between them) and nothing else. Anything malformed, mixed
+    with prose, or over the packing bound raises ``ValueError`` -- the
+    caller turns that into a recovery round, never a partial execution.
+    """
+    for opening, closing in (
+        (TOOL_CALL_OPEN, TOOL_CALL_CLOSE),
+        ("<tool_call>", "</tool_call>"),
+    ):
+        if not canonical.startswith(opening):
+            continue
+        calls: list[Tuple[str, Dict[str, Any]]] = []
+        rest = canonical
+        while rest:
+            if not rest.startswith(opening):
+                raise ValueError("Incomplete explicit host tool envelope")
+            end = rest.find(closing)
+            if end == -1:
+                raise ValueError("Incomplete explicit host tool envelope")
+            frame = decode_json_object(rest[len(opening):end].strip())
+            if set(frame) - {"id", "name", "arguments", "reasoning_summary"}:
+                raise ValueError("Unexpected explicit host tool fields")
+            name, arguments = frame.get("name"), frame.get("arguments")
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", name):
+                raise ValueError("Invalid explicit host tool name")
+            if not isinstance(arguments, dict):
+                raise ValueError("Explicit host tool arguments must be an object")
+            if len(json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
+                raise ValueError("Explicit host tool arguments exceed 64 KiB")
+            calls.append((CANONICAL_TOOLS.get(name.lower(), name), arguments))
+            if len(calls) > MAX_PACKED_ACTIONS:
+                raise ValueError(
+                    f"Packed response exceeds {MAX_PACKED_ACTIONS} tool calls")
+            rest = rest[end + len(closing):].strip()
+        return calls
+    return []
+
+
+def parse_tool_calls(
+    text: str, *, explicit_only: bool = False,
+) -> Optional[list[Tuple[str, Dict[str, Any]]]]:
+    """All tool calls in one model response, in emission order.
+
+    ``explicit_only`` accepts a pack of 1..MAX_PACKED_ACTIONS consecutive
+    envelopes (native parallel calls and constrained ``{"actions":[...]}``
+    both bridge to that frame); the free-text route keeps the historical
+    single-call heuristics, so it can never produce a pack. Returns
+    ``None`` when the response carries no tool call.
+    """
+    if not text:
+        return None
+    if explicit_only:
+        canonical = _strip_markdown_fences(_strip_leading_think_blocks(text))
+        if not canonical.startswith("{"):
+            calls = _parse_explicit_envelopes(canonical)
+            if calls:
+                return calls
+    call = parse_tool_call(text, explicit_only=explicit_only)
+    return [call] if call is not None else None
+
+
 def parse_tool_call(text: str, *, explicit_only: bool = False) -> Optional[Tuple[str, Dict[str, Any]]]:
     if not text:
         return None
@@ -207,28 +292,15 @@ def parse_tool_call(text: str, *, explicit_only: bool = False) -> Optional[Tuple
                 raise ValueError("JSON host tool arguments exceed 64 KiB")
             return CANONICAL_TOOLS.get(name.lower(), name), arguments
     if explicit_only:
-        # Agent-loop is an execution boundary: model prose and quoted code
-        # never grant host tool authority.
-        for opening, closing in (
-            (TOOL_CALL_OPEN, TOOL_CALL_CLOSE),
-            ("<tool_call>", "</tool_call>"),
-        ):
-            if not canonical.startswith(opening):
-                continue
-            if not canonical.endswith(closing):
-                raise ValueError("Incomplete explicit host tool envelope")
-            frame = decode_json_object(canonical[len(opening):-len(closing)].strip())
-            if set(frame) - {"id", "name", "arguments", "reasoning_summary"}:
-                raise ValueError("Unexpected explicit host tool fields")
-            name, arguments = frame.get("name"), frame.get("arguments")
-            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", name):
-                raise ValueError("Invalid explicit host tool name")
-            if not isinstance(arguments, dict):
-                raise ValueError("Explicit host tool arguments must be an object")
-            if len(json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
-                raise ValueError("Explicit host tool arguments exceed 64 KiB")
-            return CANONICAL_TOOLS.get(name.lower(), name), arguments
-        return None
+        calls = _parse_explicit_envelopes(canonical)
+        if not calls:
+            return None
+        if len(calls) > 1:
+            # Single-call callers must never silently drop packed actions.
+            raise ValueError(
+                f"Packed response carries {len(calls)} tool calls; "
+                "parse_tool_calls is required")
+        return calls[0]
 
     if canonical.startswith(TOOL_CALL_OPEN):
         if not canonical.endswith(TOOL_CALL_CLOSE):

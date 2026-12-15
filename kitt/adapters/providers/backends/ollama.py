@@ -32,6 +32,7 @@ from kitt.domain.providers import (
 from kitt.adapters.providers.http_security import secure_urlopen
 from kitt.adapters.providers.backends.base import handle_http_error
 from kitt.domain.providers import LLMRequest
+from kitt.domain.tool_protocol import MAX_PACKED_ACTIONS, format_tool_call_bridge
 
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
@@ -95,47 +96,54 @@ def parse_ollama_show(name: str, show: Any, tag: Optional[Dict[str, Any]] = None
 
 
 def _bridge_from_tool_calls(tool_calls: Any, allowed_names: set) -> str:
-    """Validate Ollama message.tool_calls and render the internal bridge."""
+    """Validate Ollama message.tool_calls and render the internal bridge.
+
+    Up to ``MAX_PACKED_ACTIONS`` calls bridge as concatenated envelopes
+    in emission order; the loop executes a pack only when every call is
+    independent read-only. More than that is recoverable, never a
+    silent truncation to the first calls.
+    """
     if not isinstance(tool_calls, list) or not tool_calls:
         raise ProviderProtocolError("Ollama returned an invalid tool call")
-    if len(tool_calls) > 1:
+    if len(tool_calls) > MAX_PACKED_ACTIONS:
         raise ProviderRecoverableError(
-            "Multiple native tool calls were rejected; no host action was executed. "
-            "Return exactly one tool call.",
+            f"More than {MAX_PACKED_ACTIONS} native tool calls were "
+            "rejected; no host action was executed. Group at most "
+            f"{MAX_PACKED_ACTIONS} independent read-only calls, and send "
+            "mutations alone.",
             code="native_tool_call_invalid",
         )
-    part = tool_calls[0]
-    function = part.get("function") if isinstance(part, dict) else None
-    if not isinstance(function, dict):
-        raise ProviderProtocolError("Ollama returned an invalid tool function")
-    name = function.get("name", "")
-    if not isinstance(name, str) or name not in allowed_names:
-        raise ProviderProtocolError("Ollama returned a tool outside the request allowlist")
-    raw_args = function.get("arguments", {})
-    if isinstance(raw_args, str):
-        if len(raw_args.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
+    bridges = []
+    for index, part in enumerate(tool_calls):
+        function = part.get("function") if isinstance(part, dict) else None
+        if not isinstance(function, dict):
+            raise ProviderProtocolError("Ollama returned an invalid tool function")
+        name = function.get("name", "")
+        if not isinstance(name, str) or name not in allowed_names:
+            raise ProviderProtocolError("Ollama returned a tool outside the request allowlist")
+        raw_args = function.get("arguments", {})
+        if isinstance(raw_args, str):
+            if len(raw_args.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
+                raise ProviderProtocolError("Ollama tool call exceeds protocol limits")
+            try:
+                arguments = json.loads(raw_args) if raw_args.strip() else {}
+            except (ValueError, RecursionError) as exc:
+                raise ProviderProtocolError("Ollama returned invalid tool arguments") from exc
+        elif isinstance(raw_args, dict):
+            arguments = raw_args
+        else:
+            raise ProviderProtocolError("Ollama returned invalid tool arguments")
+        if not isinstance(arguments, dict):
+            raise ProviderProtocolError("Ollama returned non-object tool arguments")
+        if len(json.dumps(arguments, ensure_ascii=False).encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
             raise ProviderProtocolError("Ollama tool call exceeds protocol limits")
-        try:
-            arguments = json.loads(raw_args) if raw_args.strip() else {}
-        except (ValueError, RecursionError) as exc:
-            raise ProviderProtocolError("Ollama returned invalid tool arguments") from exc
-    elif isinstance(raw_args, dict):
-        arguments = raw_args
-    else:
-        raise ProviderProtocolError("Ollama returned invalid tool arguments")
-    if not isinstance(arguments, dict):
-        raise ProviderProtocolError("Ollama returned non-object tool arguments")
-    if len(json.dumps(arguments, ensure_ascii=False).encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
-        raise ProviderProtocolError("Ollama tool call exceeds protocol limits")
-    digest = hashlib.sha256(
-        json.dumps({"name": name, "arguments": arguments}, sort_keys=True).encode()
-    ).hexdigest()[:12]
-    bridge = {"id": f"call_ollama_{digest}", "name": name, "arguments": arguments}
-    return (
-        "<kitt-tool>"
-        + json.dumps(bridge, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
-        + "</kitt-tool>"
-    )
+        digest = hashlib.sha256(
+            json.dumps({"name": name, "arguments": arguments,
+                        "index": index}, sort_keys=True).encode()
+        ).hexdigest()[:12]
+        bridges.append(format_tool_call_bridge(
+            name, arguments, f"call_ollama_{digest}"))
+    return "".join(bridges)
 
 
 class OllamaAdapter:
@@ -195,6 +203,10 @@ class OllamaAdapter:
         allowed_names = {tool["function"]["name"] for tool in tools}
         in_thinking = False
         pending_tool_calls: Any = None
+        # Structured-action responses are one constrained JSON object;
+        # buffer it and convert to the internal bridge at the end
+        # instead of streaming raw envelope fragments to the loop.
+        structured_parts: List[str] = []
         try:
             with secure_urlopen(req, timeout=request.timeout_seconds) as resp:
                 for line in resp:
@@ -215,7 +227,9 @@ class OllamaAdapter:
                         if in_thinking:
                             in_thinking = False
                             yield "</think>\n"
-                        if content:
+                        if content and request.structured_action:
+                            structured_parts.append(content)
+                        elif content:
                             yield content
                     if data.get("done"):
                         if request.usage_callback is not None:
@@ -232,6 +246,12 @@ class OllamaAdapter:
                     yield "</think>\n"
                 if pending_tool_calls:
                     yield _bridge_from_tool_calls(pending_tool_calls, allowed_names)
+                elif request.structured_action:
+                    from kitt.adapters.providers.constrained import (
+                        bridge_from_action_envelope,
+                    )
+
+                    yield bridge_from_action_envelope("".join(structured_parts))
         except socket.timeout as exc:
             raise ProviderTimeoutError(f"Ollama request timed out after {request.timeout_seconds}s") from exc
         except urllib.error.HTTPError as e:

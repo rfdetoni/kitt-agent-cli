@@ -138,6 +138,12 @@ async def _set_model_role(ui, role: str, model: str, provider: str | None = None
         max_output_tokens=openai_defaults.get("max_output_tokens", default_max_output),
         supports_tools=openai_defaults.get("supports_tools", fallback.supports_tools),
         supports_json=openai_defaults.get("supports_json", default_supports_json),
+        supports_grammar=bool(openai_defaults.get("supports_grammar", False)),
+        discovered_context_window=openai_defaults.get(
+            "discovered_context_window",
+            getattr(fallback, "discovered_context_window", None) if same_provider else None),
+        supports_thinking=bool(openai_defaults.get("supports_thinking", False)),
+        quantization=openai_defaults.get("quantization"),
         request_timeout_seconds=openai_defaults.get(
             "request_timeout_seconds",
             getattr(fallback, "request_timeout_seconds", 300),

@@ -59,6 +59,18 @@ BUILTIN_PROVIDERS: List[ProviderDescriptor] = [
         source="builtin",
     ),
     ProviderDescriptor(
+        id="llamacpp",
+        name="llama.cpp",
+        protocol="llamacpp",
+        base_url="http://localhost:8080",
+        env_vars=("LLAMA_CPP_HOST",),
+        auth_methods=("api_key",),
+        local=True,
+        supports_model_discovery=True,
+        supports_custom_base_url=True,
+        source="builtin",
+    ),
+    ProviderDescriptor(
         id="kitt-reverse-proxy",
         name="KITT Reverse Proxy",
         protocol="kitt-reverse-proxy",

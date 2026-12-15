@@ -78,7 +78,48 @@ def _pending_action(processor, cmd, workspace_id, tool_name, tool_args,
     return pending, action, payload
 
 
+def hold_pending_cache(processor, turn_id, conversation_id):
+    """Pin the conversation's local prompt cache while approval waits.
+
+    F6 wiring of the F2 client hold/release: while a human decision is
+    pending, another conversation must not evict this one's KV slot.
+    Idempotent per turn (the processor tracks held turns, so a double
+    hold or an unpaired release can never unbalance the client's
+    refcount) and fail-safe: cache pinning never breaks approval.
+    """
+    try:
+        held = getattr(processor, "_cache_held_turns", None)
+        if held is None:
+            held = processor._cache_held_turns = {}
+        if turn_id in held:
+            return
+        client = (getattr(processor, "execution_client", None)
+                  or getattr(processor, "_last_execution_client", None))
+        hold = getattr(client, "hold_conversation_cache", None)
+        if callable(hold) and hold(conversation_id):
+            held[turn_id] = conversation_id
+    except Exception:
+        pass
+
+
+def release_pending_cache(processor, turn_id):
+    """Release a hold taken by ``hold_pending_cache`` (paired, once)."""
+    try:
+        held = getattr(processor, "_cache_held_turns", None) or {}
+        conversation_id = held.pop(turn_id, None)
+        if conversation_id is None:
+            return
+        client = (getattr(processor, "execution_client", None)
+                  or getattr(processor, "_last_execution_client", None))
+        release = getattr(client, "release_conversation_cache", None)
+        if callable(release):
+            release(conversation_id)
+    except Exception:
+        pass
+
+
 def _retire_cancelled(processor, pending, history):
+    release_pending_cache(processor, pending.turn_id)
     processor.pending_actions.pop(pending.turn_id, None)
     if history is not None:
         try:
@@ -111,6 +152,7 @@ def require_tool_approval(processor, cmd, workspace_id, tool_name, tool_args,
             pending.action_hash, pending.approval_request_id, tool_name=action,
         )
         processor.pending_actions[cmd.turn_id] = pending
+        hold_pending_cache(processor, cmd.turn_id, cmd.conversation_id)
     except (ValueError, sqlite3.IntegrityError) as exc:
         if saved:
             history.repo.cancel_pending_action(pending.id)

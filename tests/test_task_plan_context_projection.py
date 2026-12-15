@@ -11,7 +11,7 @@ def test_task_plan_context_uses_copy_on_write_and_reuses_unchanged_host_state():
     coordinator = TaskPlanCoordinator.__new__(TaskPlanCoordinator)
     coordinator.ledger = object()
     coordinator.host_state = lambda *_: {"state": "ready"}
-    coordinator.inspect = lambda *_: None
+    coordinator._plan_snapshot = lambda *_: None
     coordinator.verification_snapshot = lambda *_, **__: {"status": "unobserved"}
     evidence = NoDeepcopy(id="file-evidence", body_ref={"text": "contents"})
     envelope = {"segments": [evidence]}

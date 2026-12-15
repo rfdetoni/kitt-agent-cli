@@ -28,6 +28,7 @@ from kitt.adapters.providers.http_security import read_error_body, secure_urlope
 from kitt.adapters.providers.backends.base import handle_http_error
 from kitt.domain.providers import LLMRequest
 from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES
+from kitt.domain.tool_protocol import MAX_PACKED_ACTIONS, format_tool_call_bridge
 
 DEFAULT_OPENAI_URL = "https://api.openai.com"
 _COMPAT_OPTIONAL_400_HINTS = (
@@ -123,7 +124,7 @@ def resolve_openai_profile_defaults(
 ) -> dict:
     """Resolve context window, output budget, capabilities and timeout for OpenAI-compatible profiles."""
     proto = (protocol or "").strip().lower()
-    if proto not in {"openai-chat-completions", "openai-compatible"}:
+    if proto not in {"openai-chat-completions", "openai-compatible", "llamacpp"}:
         return {}
 
     discovered: Optional[ModelDescriptor] = None
@@ -145,6 +146,22 @@ def resolve_openai_profile_defaults(
                             break
             except Exception:
                 discovered = None
+            if proto == "llamacpp":
+                # Native /props facts without importing the subclass
+                # adapter here (that would cycle the import graph).
+                from kitt.adapters.providers.backends.local_server import (
+                    descriptor_from_props,
+                    enrich_descriptor_with_props,
+                    probe_llamacpp,
+                )
+
+                props = probe_llamacpp(base_url, api_key, timeout=0.5)
+                if props is not None:
+                    discovered = (
+                        enrich_descriptor_with_props(discovered, props)
+                        if discovered is not None
+                        else descriptor_from_props(props, model_id=model_id)
+                    )
 
     context_window = current_context_window or DEFAULT_CONTEXT_WINDOW
     if discovered and discovered.context_window and discovered.context_window > 0:
@@ -167,6 +184,14 @@ def resolve_openai_profile_defaults(
         "max_output_tokens": max_output,
         "supports_tools": supports_tools,
         "supports_json": True,
+        "supports_grammar": bool(
+            discovered is not None and discovered.supports_grammar),
+        "discovered_context_window": (
+            discovered.context_window if discovered is not None else None),
+        "supports_thinking": bool(
+            discovered is not None and discovered.supports_thinking),
+        "quantization": (
+            discovered.quantization if discovered is not None else None),
         "request_timeout_seconds": timeout,
     }
 
@@ -260,49 +285,63 @@ class OpenAIChatAdapter:
         if tool_calls:
             if not isinstance(tool_calls, list):
                 raise ProviderProtocolError("OpenAI returned an invalid tool call")
-            if len(tool_calls) > 1:
+            if len(tool_calls) > MAX_PACKED_ACTIONS:
                 raise ProviderRecoverableError(
-                    "Multiple native tool calls were rejected; no host action was executed. Return exactly one tool call.",
+                    f"More than {MAX_PACKED_ACTIONS} native tool calls were "
+                    "rejected; no host action was executed. Group at most "
+                    f"{MAX_PACKED_ACTIONS} independent read-only calls, and "
+                    "send mutations alone.",
                     code="native_tool_call_invalid",
                 )
-            part = tool_calls[0]
-            if not isinstance(part, dict):
-                raise ProviderProtocolError("OpenAI returned an invalid tool call")
-            raw_id = part.get("id")
-            call_id = raw_id if isinstance(raw_id, str) and raw_id else "call_0"
-            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", call_id):
-                raise ProviderProtocolError("OpenAI returned an invalid tool-call identity")
-            function = part.get("function", {})
-            if not isinstance(function, dict):
-                raise ProviderProtocolError("OpenAI returned an invalid tool function")
-            name = function.get("name", "")
-            raw_args = function.get("arguments", "")
-            if not isinstance(name, str) or name not in {tool["function"]["name"] for tool in tools}:
-                raise ProviderProtocolError("OpenAI returned a tool outside the request allowlist")
-            if isinstance(raw_args, dict):
-                arguments = raw_args
-            elif isinstance(raw_args, str):
-                if len(raw_args.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
+            allowed = {tool["function"]["name"] for tool in tools}
+            bridges = []
+            for index, part in enumerate(tool_calls):
+                if not isinstance(part, dict):
+                    raise ProviderProtocolError("OpenAI returned an invalid tool call")
+                raw_id = part.get("id")
+                call_id = raw_id if isinstance(raw_id, str) and raw_id else f"call_{index}"
+                if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", call_id):
+                    raise ProviderProtocolError("OpenAI returned an invalid tool-call identity")
+                function = part.get("function", {})
+                if not isinstance(function, dict):
+                    raise ProviderProtocolError("OpenAI returned an invalid tool function")
+                name = function.get("name", "")
+                raw_args = function.get("arguments", "")
+                if not isinstance(name, str) or name not in allowed:
+                    raise ProviderProtocolError("OpenAI returned a tool outside the request allowlist")
+                if isinstance(raw_args, dict):
+                    arguments = raw_args
+                elif isinstance(raw_args, str):
+                    if len(raw_args.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
+                        raise ProviderProtocolError("OpenAI tool call exceeds protocol limits")
+                    try:
+                        arguments = json.loads(raw_args) if raw_args.strip() else {}
+                    except (ValueError, RecursionError) as exc:
+                        raise ProviderProtocolError("OpenAI returned invalid tool arguments") from exc
+                else:
+                    raise ProviderProtocolError("OpenAI returned invalid tool arguments")
+                if not isinstance(arguments, dict):
+                    raise ProviderProtocolError("OpenAI returned non-object tool arguments")
+                if len(json.dumps(arguments, ensure_ascii=False).encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
                     raise ProviderProtocolError("OpenAI tool call exceeds protocol limits")
-                try:
-                    arguments = json.loads(raw_args) if raw_args.strip() else {}
-                except (ValueError, RecursionError) as exc:
-                    raise ProviderProtocolError("OpenAI returned invalid tool arguments") from exc
-            else:
-                raise ProviderProtocolError("OpenAI returned invalid tool arguments")
-            if not isinstance(arguments, dict):
-                raise ProviderProtocolError("OpenAI returned non-object tool arguments")
-            bridge = {"id": call_id, "name": name, "arguments": arguments}
+                bridges.append(format_tool_call_bridge(name, arguments, call_id))
             if emit_thinking and isinstance(reasoning, str) and reasoning:
                 yield f"<think>{reasoning}</think>"
-            yield "<kitt-tool>" + json.dumps(bridge, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e") + "</kitt-tool>"
+            yield "".join(bridges)
             return
 
         content = message.get("content", "")
         if isinstance(content, str) and content:
             if emit_thinking and isinstance(reasoning, str) and reasoning:
                 yield f"<think>{reasoning}</think>"
-            yield content
+            if request.structured_action:
+                from kitt.adapters.providers.constrained import (
+                    bridge_from_action_envelope,
+                )
+
+                yield bridge_from_action_envelope(content)
+            else:
+                yield content
 
     def stream(self, request: LLMRequest) -> Iterator[str]:
         from kitt.adapters.providers.tool_messages import (
@@ -314,7 +353,13 @@ class OpenAIChatAdapter:
         formatted_messages = []
         if request.system_prompt:
             formatted_messages.append({"role": "system", "content": request.system_prompt})
-        tools = openai_tools_from_definitions(request.tool_definitions)
+        # Wire tools only when native calling was negotiated; a local
+        # model without tool support must not receive a tools payload it
+        # cannot honor (it gets restricted decoding or the text envelope).
+        tools = (
+            openai_tools_from_definitions(request.tool_definitions)
+            if request.native_tools else []
+        )
         formatted_messages.extend(
             normalize_native_tool_messages(request.messages) if tools else request.messages
         )
@@ -336,11 +381,40 @@ class OpenAIChatAdapter:
             }
         elif request.response_format == "json":
             payload["response_format"] = {"type": "json_object"}
+        elif request.structured_action:
+            # No JSON-schema support advertised: enforce the same action
+            # envelope with a GBNF grammar (llama.cpp-style servers).
+            from kitt.adapters.providers.constrained import (
+                action_envelope_grammar,
+            )
+
+            payload["grammar"] = action_envelope_grammar(
+                max_actions=MAX_PACKED_ACTIONS)
         for _key in ("top_p", "seed"):
             if _key in (request.sampling or {}):
                 payload[_key] = request.sampling[_key]
         if tools:
-            payload.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
+            # Parallel calls are bounded host-side: the loop executes a pack
+            # only when every call is independent read-only (max 4).
+            payload.update(tools=tools, tool_choice="auto", parallel_tool_calls=True)
+        # Local-server prompt-cache pinning: only when the client scoped
+        # this request to a conversation AND /props positively identifies
+        # a llama.cpp server. Unknown slot count -> cache_prompt only,
+        # the server picks the slot. Any probe failure adds nothing.
+        slot_lease = None
+        if request.conversation_key:
+            from kitt.adapters.providers.backends.local_server import (
+                acquire_slot, probe_llamacpp,
+            )
+
+            props = probe_llamacpp(request.base_url, request.api_key)
+            if props is not None:
+                payload["cache_prompt"] = True
+                slot_lease = acquire_slot(
+                    request.base_url, request.conversation_key,
+                    props.total_slots)
+                if slot_lease is not None:
+                    payload["id_slot"] = slot_lease.slot
         if request.usage_callback is not None:
             payload["stream_options"] = {"include_usage": True}
 
@@ -364,9 +438,7 @@ class OpenAIChatAdapter:
         output_limited = False
         in_thinking = False
         emit_thinking = request.response_format != "json"
-        call = {"id": "", "name": "", "arguments": ""}
-        has_call = False
-        call_index = None
+        calls: Dict[int, Dict[str, str]] = {}
         content_parts = []
         try:
             try:
@@ -376,7 +448,19 @@ class OpenAIChatAdapter:
                 has_optional = "stream_options" in payload or "parallel_tool_calls" in payload
                 if e.code == 400 and isinstance(payload.get("response_format"), dict) and payload["response_format"].get("type") == "json_schema":
                     compat_payload = dict(payload)
-                    compat_payload["response_format"] = {"type": "json_object"}
+                    if request.structured_action:
+                        # Degrading a constrained action to free-form
+                        # json_object would silently lose the guarantee;
+                        # retry with the equivalent GBNF grammar instead.
+                        from kitt.adapters.providers.constrained import (
+                            action_envelope_grammar,
+                        )
+
+                        compat_payload.pop("response_format", None)
+                        compat_payload["grammar"] = action_envelope_grammar(
+                            max_actions=MAX_PACKED_ACTIONS)
+                    else:
+                        compat_payload["response_format"] = {"type": "json_object"}
                     resp_cm = _open_stream(compat_payload)
                 elif e.code == 400 and has_optional and any(h in body.lower() for h in _COMPAT_OPTIONAL_400_HINTS):
                     compat_payload = {
@@ -454,7 +538,7 @@ class OpenAIChatAdapter:
                             if in_thinking:
                                 yield "</think>"
                                 in_thinking = False
-                            if tools:
+                            if tools or request.structured_action:
                                 content_parts.append(content)
                             else:
                                 yield content
@@ -468,13 +552,17 @@ class OpenAIChatAdapter:
                             index = part.get("index", 0)
                             if type(index) is not int or not 0 <= index <= 15:
                                 raise ProviderProtocolError("OpenAI returned an invalid tool-call index")
-                            if call_index is not None and call_index != index:
+                            if index not in calls and len(calls) >= MAX_PACKED_ACTIONS:
                                 raise ProviderRecoverableError(
-                                    "Multiple native tool calls were rejected; no host action was executed. Return exactly one tool call.",
+                                    f"More than {MAX_PACKED_ACTIONS} native "
+                                    "tool calls were rejected; no host action "
+                                    "was executed. Group at most "
+                                    f"{MAX_PACKED_ACTIONS} independent "
+                                    "read-only calls, and send mutations alone.",
                                     code="native_tool_call_invalid",
                                 )
-                            call_index = index
-                            has_call = True
+                            call = calls.setdefault(
+                                index, {"id": "", "name": "", "arguments": ""})
                             part_id = part.get("id")
                             if isinstance(part_id, str) and part_id:
                                 if call["id"] and call["id"] != part_id:
@@ -505,21 +593,32 @@ class OpenAIChatAdapter:
                 raise ProviderProtocolError(
                     "OpenAI stream ended before a completion marker"
                 )
-            if has_call:
-                if not call["id"]:
-                    call["id"] = f"call_{call_index or 0}"
-                if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", call["id"]):
-                    raise ProviderProtocolError("OpenAI returned an invalid tool-call identity")
-                if call["name"] not in {tool["function"]["name"] for tool in tools}:
-                    raise ProviderProtocolError("OpenAI returned a tool outside the request allowlist")
-                try:
-                    arguments = json.loads(call["arguments"]) if call["arguments"].strip() else {}
-                except (ValueError, RecursionError) as exc:
-                    raise ProviderProtocolError("OpenAI returned invalid tool arguments") from exc
-                if not isinstance(arguments, dict):
-                    raise ProviderProtocolError("OpenAI returned non-object tool arguments")
-                bridge = {"id": call["id"], "name": call["name"], "arguments": arguments}
-                yield "<kitt-tool>" + json.dumps(bridge, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e") + "</kitt-tool>"
+            if calls:
+                allowed = {tool["function"]["name"] for tool in tools}
+                bridges = []
+                for index in sorted(calls):
+                    call = calls[index]
+                    if not call["id"]:
+                        call["id"] = f"call_{index}"
+                    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", call["id"]):
+                        raise ProviderProtocolError("OpenAI returned an invalid tool-call identity")
+                    if call["name"] not in allowed:
+                        raise ProviderProtocolError("OpenAI returned a tool outside the request allowlist")
+                    try:
+                        arguments = json.loads(call["arguments"]) if call["arguments"].strip() else {}
+                    except (ValueError, RecursionError) as exc:
+                        raise ProviderProtocolError("OpenAI returned invalid tool arguments") from exc
+                    if not isinstance(arguments, dict):
+                        raise ProviderProtocolError("OpenAI returned non-object tool arguments")
+                    bridges.append(format_tool_call_bridge(
+                        call["name"], arguments, call["id"]))
+                yield "".join(bridges)
+            elif request.structured_action:
+                from kitt.adapters.providers.constrained import (
+                    bridge_from_action_envelope,
+                )
+
+                yield bridge_from_action_envelope("".join(content_parts))
             elif tools and content_parts:
                 yield "".join(content_parts)
         except socket.timeout as exc:
@@ -530,6 +629,12 @@ class OpenAIChatAdapter:
             if isinstance(e.reason, socket.timeout):
                 raise ProviderTimeoutError(f"OpenAI request timed out after {request.timeout_seconds}s") from e
             raise ProviderConnectionError(f"Could not connect to endpoint at {url}: {e}") from e
+        finally:
+            if slot_lease is not None:
+                # Release keeps the slot reserved for this conversation
+                # (tool execution / pending approval) before it becomes
+                # evictable under pressure from other conversations.
+                slot_lease.release()
 
     def list_models(
         self, base_url: Optional[str] = None, api_key: Optional[str] = None, timeout: float = 5.0

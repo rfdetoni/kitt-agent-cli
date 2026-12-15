@@ -127,6 +127,33 @@ def _side_effecting_tool_call(tool_name: str, tool_args: object) -> bool:
     }
 
 
+# Legacy (non-kitt_runtime) tools that only observe. Anything not listed
+# here or in the flow allowlist is treated as mutating for packing.
+_READ_ONLY_LEGACY_TOOLS = frozenset({
+    "read_file", "list_files", "search", "repository_map",
+    "git_status", "git_diff", "artifact_list", "artifact_read",
+})
+
+
+def is_read_only_tool_call(tool_name: str, tool_args: object) -> bool:
+    """True only for operations known read-only (F3 packing gate).
+
+    Reuses the ``flow.execute`` allowlist -- the existing explicit
+    read-only operation set -- plus ``repo.batch_read`` (bounded reads,
+    same family). Unknown operations, mutations, process/browser/state
+    writes and every unlisted legacy tool return False, so a pack
+    containing one is rejected whole instead of partially executed.
+    Classification never grants authority: each packed action still goes
+    through policy/approval in ``registry.execute_tool``.
+    """
+    if tool_name == "kitt_runtime" and isinstance(tool_args, dict):
+        from kitt.runtime.programmatic_flow import READ_ONLY_FLOW_OPERATIONS
+
+        operation = str(tool_args.get("operation") or "")
+        return operation in READ_ONLY_FLOW_OPERATIONS or operation == "repo.batch_read"
+    return tool_name in _READ_ONLY_LEGACY_TOOLS
+
+
 def _runtime_operation_name(tool_name: str, tool_args: object) -> str:
     if tool_name == "kitt_runtime" and isinstance(tool_args, dict):
         return str(tool_args.get("operation") or "")

@@ -53,6 +53,52 @@ logger = logging.getLogger(__name__)
 
 _FREE_LLM_API_COOLDOWNS = ProviderCooldowns()
 
+# On-demand num_ctx stabilization: changing num_ctx between rounds of one
+# turn can make Ollama reload the model / drop KV reuse, so within a
+# turn the sent value only grows (clients are rebuilt per turn, hence
+# process-global, bounded). A new turn may shrink again: one possible
+# reload at turn start in exchange for reclaiming VRAM on small turns.
+_NUM_CTX_LOCK = threading.Lock()
+_NUM_CTX_BY_TURN: Dict[str, int] = {}
+_MAX_NUM_CTX_TURNS = 64
+
+
+def _stabilize_num_ctx(key: Optional[str], value: int) -> int:
+    if not key or value <= 0:
+        return value
+    with _NUM_CTX_LOCK:
+        previous = _NUM_CTX_BY_TURN.get(key, 0)
+        stabilized = max(previous, value)
+        if key not in _NUM_CTX_BY_TURN and len(_NUM_CTX_BY_TURN) >= _MAX_NUM_CTX_TURNS:
+            _NUM_CTX_BY_TURN.pop(next(iter(_NUM_CTX_BY_TURN)))
+        _NUM_CTX_BY_TURN[key] = stabilized
+        return stabilized
+
+
+def clear_num_ctx_stabilization() -> None:
+    """Test/operator reset for the per-turn num_ctx registry."""
+    with _NUM_CTX_LOCK:
+        _NUM_CTX_BY_TURN.clear()
+
+
+# F6 economic warm: clients are rebuilt per turn, so "already warmed"
+# state is process-global and bounded, like the slot registry. A session
+# warms at most once per residency window; a model warmed recently by
+# any session is probably still resident, which lowers the miss
+# probability the economics decision uses (see domain.local_model).
+_WARM_LOCK = threading.Lock()
+_WARMED_SESSIONS: Dict[str, float] = {}
+_WARMED_MODELS: Dict[str, float] = {}
+_MAX_WARMED = 64
+_WARM_RESIDENCY_SECONDS = 25 * 60.0
+
+
+def clear_warm_registry() -> None:
+    """Test/operator reset for the session-warm registry."""
+    with _WARM_LOCK:
+        _WARMED_SESSIONS.clear()
+        _WARMED_MODELS.clear()
+
 
 def _wait_for_local_kitt_proxy(
     base_url: str,
@@ -155,7 +201,7 @@ def _with_retry(fn, max_retries: int = 3, base_delay: float = 0.5):
 class LLMClient:
     """Unified client delegating requests to protocol adapters."""
 
-    LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "local", "localai", "vllm"})
+    LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "local", "localai", "vllm"})
 
     def __init__(
         self,
@@ -229,6 +275,269 @@ class LLMClient:
                 f"kitt-reverse-proxy:{session_key}",
             ).hex[:32]
         return self._kitt_session_id
+
+    # Backends already known not to be llama.cpp: no native probe, no
+    # slot scoping (Ollama/LM Studio/vLLM manage their own KV reuse).
+    _NON_LLAMA_LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "vllm"})
+    _CLOUD_BACKENDS = frozenset({
+        "openai", "anthropic", "gemini", "google", "openrouter", "groq",
+        "deepseek", "antigravity", "freellmapi", "kitt-reverse-proxy",
+        "kitt-proxy", "together", "mistral",
+    })
+
+    def _localish_endpoint(self, backend: str, base_url: str) -> bool:
+        """Local(-ish) server endpoint eligible for native discovery.
+
+        Explicit local backends qualify on any endpoint the user
+        configured; unknown/custom backends only on loopback, so a
+        cloud profile can never be probed or slot-scoped by accident.
+        """
+        if backend in self._NON_LLAMA_LOCAL_BACKENDS or backend in self._CLOUD_BACKENDS:
+            return False
+        if backend in {"llamacpp", "llama.cpp", "local", "localai"}:
+            return True
+        try:
+            host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+        except ValueError:
+            return False
+        if host == "localhost":
+            return True
+        import ipaddress
+
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+
+    def _conversation_key(self, session_key, request_metadata=None):
+        scope = session_key or (request_metadata or {}).get("conversation_id")
+        if not scope:
+            return None
+        return hashlib.sha256(
+            (str(scope) + "|" + self.profile.model).encode("utf-8")
+        ).hexdigest()
+
+    def hold_conversation_cache(self, session_key: Optional[str]) -> bool:
+        """Pin this conversation's server-side prompt cache (neutral).
+
+        For a pending approval / active turn: the adapter keeps the
+        conversation's cache slot reserved instead of letting another
+        conversation take it. Best-effort; False when the server has no
+        such mechanism. Pair with release_conversation_cache.
+        """
+        return self._set_conversation_cache_hold(session_key, hold=True)
+
+    def release_conversation_cache(self, session_key: Optional[str]) -> bool:
+        return self._set_conversation_cache_hold(session_key, hold=False)
+
+    def warm_session_cache(
+        self,
+        session_key: Optional[str] = None,
+        *,
+        prefix_text: str = "",
+        prefix_tokens: Optional[int] = None,
+        miss_probability: Optional[float] = None,
+        use_probability: float = 0.9,
+        background: bool = True,
+        transport: Optional[Callable[..., None]] = None,
+    ) -> Dict[str, object]:
+        """Economically preload the local backend for a session (F6).
+
+        One minimal call, only when ``warm_decision`` says the expected
+        first-turn miss cost beats the warm cost, only for loopback
+        local profiles, at most once per session per residency window.
+        Never sends user content: Ollama gets the documented empty-prompt
+        model load with extended ``keep_alive``; OpenAI-compatible local
+        servers get a 1-token ping whose only substantive content is
+        ``prefix_text`` (the caller-supplied host frozen prefix, if any)
+        as the system message, with ``cache_prompt``/pinned ``id_slot``
+        when the server is proven llama.cpp. Runs in a daemon thread by
+        default with a short timeout, so the first turn never blocks on
+        it; every failure is silent. Returns the decision for telemetry.
+        """
+        result: Dict[str, object] = {"warmed": False, "reason": "not local"}
+        try:
+            from kitt.domain.local_model import (
+                WARM_KEEP_ALIVE, WARM_TIMEOUT_SECONDS, is_local_profile,
+                warm_decision,
+            )
+            from kitt.prompts import EXECUTION_CONTRACT
+
+            if self._is_kitt_proxy() or not is_local_profile(self.profile):
+                return result
+            backend = (self.profile.backend or "").strip().lower()
+            base_url = (self.profile.base_url or "").strip()
+            if not base_url and backend:
+                desc = self.registry.get_provider(backend)
+                if desc and desc.base_url:
+                    base_url = desc.base_url.strip()
+            if not base_url:
+                result["reason"] = "no endpoint"
+                return result
+            model_key = f"{backend}|{base_url.rstrip('/')}|{self.profile.model}"
+            session_id = f"{model_key}|{session_key or ''}"
+            now = time.monotonic()
+            with _WARM_LOCK:
+                warmed_at = _WARMED_SESSIONS.get(session_id)
+                model_warmed_at = _WARMED_MODELS.get(model_key)
+            if warmed_at is not None and now - warmed_at < _WARM_RESIDENCY_SECONDS:
+                result["reason"] = "already warmed this session"
+                return result
+            if miss_probability is None:
+                resident = (
+                    model_warmed_at is not None
+                    and now - model_warmed_at < _WARM_RESIDENCY_SECONDS)
+                miss_probability = 0.05 if resident else 0.8
+            if prefix_tokens is None:
+                basis = prefix_text or EXECUTION_CONTRACT
+                prefix_tokens = max(1, (len(basis.encode("utf-8")) + 3) // 4)
+            decision = warm_decision(
+                prefix_tokens=prefix_tokens,
+                miss_probability=miss_probability,
+                use_probability=use_probability)
+            result.update({
+                "reason": decision.reason,
+                "expected_miss_cost": round(decision.expected_miss_cost, 1),
+                "warm_cost": round(decision.warm_cost, 1),
+            })
+            if not decision.should_warm:
+                return result
+            with _WARM_LOCK:
+                for registry, key in ((_WARMED_SESSIONS, session_id),
+                                      (_WARMED_MODELS, model_key)):
+                    if key not in registry and len(registry) >= _MAX_WARMED:
+                        registry.pop(next(iter(registry)))
+                    registry[key] = now
+
+            def _send() -> None:
+                try:
+                    self._send_warm(
+                        backend=backend, base_url=base_url,
+                        session_key=session_key, prefix_text=prefix_text,
+                        keep_alive=WARM_KEEP_ALIVE,
+                        timeout=WARM_TIMEOUT_SECONDS, transport=transport)
+                except Exception:
+                    pass  # warm is best-effort; the turn pays the miss
+
+            if background:
+                threading.Thread(
+                    target=_send, name="kitt-local-warm", daemon=True).start()
+                result["warmed"] = "scheduled"
+            else:
+                _send()
+                result["warmed"] = True
+            return result
+        except Exception:
+            return {"warmed": False, "reason": "warm failed safe"}
+
+    def _send_warm(self, *, backend, base_url, session_key, prefix_text,
+                   keep_alive, timeout, transport) -> None:
+        import json as _json
+
+        from kitt.adapters.providers.backends.local_server import server_root
+
+        api_key = resolve_endpoint_credential(
+            self.auth_service, backend, base_url,
+            credential_ref=self.profile.credential_ref,
+            policy=self.endpoint_policy,
+        )
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        root = server_root(base_url)
+        if backend == "ollama" or (
+                self.profile.protocol or "").strip().lower() == "ollama-chat":
+            # Documented Ollama preload: empty prompt loads the model;
+            # extended keep_alive holds residency through idle time.
+            url = f"{root}/api/generate"
+            payload: Dict[str, object] = {
+                "model": self.profile.model, "prompt": "",
+                "stream": False, "keep_alive": keep_alive,
+            }
+        else:
+            url = f"{root}/v1/chat/completions"
+            messages = []
+            if prefix_text:
+                messages.append({"role": "system", "content": prefix_text})
+            messages.append({"role": "user", "content": "."})
+            payload = {
+                "model": self.profile.model, "messages": messages,
+                "max_tokens": 1, "temperature": 0, "stream": False,
+            }
+            if self._localish_endpoint(backend, base_url):
+                from kitt.adapters.providers.backends.local_server import (
+                    acquire_slot, probe_llamacpp,
+                )
+
+                props = probe_llamacpp(base_url, api_key)
+                if props is not None:
+                    payload["cache_prompt"] = True
+                    lease = acquire_slot(
+                        base_url,
+                        self._conversation_key(session_key) or "",
+                        props.total_slots)
+                    if lease is not None:
+                        payload["id_slot"] = lease.slot
+                        lease.release()
+        if transport is not None:
+            transport(url, payload, headers, timeout)
+            return
+        request = urllib.request.Request(
+            url, data=_json.dumps(payload).encode("utf-8"),
+            headers=headers, method="POST")
+        with secure_urlopen(request, timeout=timeout, local_only=True) as resp:
+            resp.read(65536)
+
+    def _set_conversation_cache_hold(self, session_key, *, hold: bool) -> bool:
+        backend = (self.profile.backend or "").strip().lower()
+        base_url = (self.profile.base_url or "").strip()
+        if not base_url and backend:
+            desc = self.registry.get_provider(backend)
+            if desc and desc.base_url:
+                base_url = desc.base_url.strip()
+        key = self._conversation_key(session_key)
+        if not key or not self._localish_endpoint(backend, base_url):
+            return False
+        try:
+            api_key = resolve_endpoint_credential(
+                self.auth_service, backend, base_url,
+                credential_ref=self.profile.credential_ref,
+                raw_secret=self.profile.api_key, policy=self.endpoint_policy,
+            )
+            from kitt.adapters.providers.backends.local_server import (
+                hold_slot, probe_llamacpp, release_slot,
+            )
+
+            if hold:
+                props = probe_llamacpp(base_url, api_key)
+                if props is None:
+                    return False
+                return hold_slot(base_url, key, props.total_slots) is not None
+            release_slot(base_url, key)
+            return True
+        except Exception:
+            return False  # cache pinning must never break a turn
+
+    @staticmethod
+    def exact_token_counter(profile):
+        """Server-exact token counter for a profile, or None.
+
+        Neutral callable for the token ledger; which local server (if
+        any) provides it is an adapter detail. Fail-safe to None.
+        """
+        backend = str(getattr(profile, "backend", "") or "").strip().lower()
+        if backend not in {"llamacpp", "llama.cpp", "local", "localai"} and not getattr(
+                profile, "supports_grammar", False):
+            return None
+        try:
+            from kitt.adapters.providers.backends.local_server import (
+                exact_token_counter,
+            )
+
+            return exact_token_counter(
+                str(getattr(profile, "base_url", "") or "") or None)
+        except Exception:
+            return None
 
     def create_kitt_proxy_browser_gateway(
         self,
@@ -313,6 +622,7 @@ class LLMClient:
         request_metadata: Optional[Dict[str, object]] = None,
         usage_callback: Optional[Callable[[Dict[str, object]], None]] = None,
         attempt_callback: Optional[Callable[[int], None]] = None,
+        projected_input_tokens: Optional[int] = None,
     ) -> str:
         full_text = "".join(
             self.chat_stream(
@@ -329,6 +639,7 @@ class LLMClient:
                 request_metadata=request_metadata,
                 usage_callback=usage_callback,
                 attempt_callback=attempt_callback,
+                projected_input_tokens=projected_input_tokens,
             )
         )
         if not full_text.strip():
@@ -350,6 +661,7 @@ class LLMClient:
         request_metadata: Optional[Dict[str, object]] = None,
         usage_callback: Optional[Callable[[Dict[str, object]], None]] = None,
         attempt_callback: Optional[Callable[[int], None]] = None,
+        projected_input_tokens: Optional[int] = None,
     ):
         queue: asyncio.Queue = asyncio.Queue(maxsize=128)
         loop = asyncio.get_running_loop()
@@ -385,6 +697,7 @@ class LLMClient:
                     request_metadata=request_metadata,
                     usage_callback=usage_callback,
                     attempt_callback=attempt_callback,
+                    projected_input_tokens=projected_input_tokens,
                     transport_cancellation=cancellation,
                 ):
                     if stop.is_set():
@@ -429,11 +742,14 @@ class LLMClient:
         request_metadata: Optional[Dict[str, object]] = None,
         usage_callback: Optional[Callable[[Dict[str, object]], None]] = None,
         attempt_callback: Optional[Callable[[int], None]] = None,
+        projected_input_tokens: Optional[int] = None,
         transport_cancellation: TransportCancellation | None = None,
     ) -> Generator[str, None, None]:
         cancellation = transport_cancellation or TransportCancellation()
         cancellation.check()
         system_prompt = normalize_execution_system_prompt(system_prompt)
+        _caller_response_format = response_format
+        _caller_response_schema = response_schema
         if not self.profile.supports_json:
             response_format = None
             response_schema = None
@@ -554,16 +870,111 @@ class LLMClient:
             else self.profile.request_timeout_seconds
         )
         from kitt.domain.local_model import (
-            DEFAULT_LOCAL_KEEP_ALIVE, effective_context_window,
+            DEFAULT_LOCAL_KEEP_ALIVE, default_think, effective_context_window,
             effective_max_output_tokens, is_local_profile,
-            is_small_local, native_tools_supported, sampling_for_profile,
+            native_tools_supported, on_demand_context_window,
+            sampling_for_profile, strip_thinking,
         )
-        _native_tools = bool(tool_definitions) and native_tools_supported(self.profile)
+        # Generic local backend that is actually llama.cpp: a validated
+        # native probe promotes grammar/JSON capability for this request
+        # (fail-safe: no answer, no promotion, previous route stands).
+        effective_profile = self.profile
+        if (
+            not is_kitt_proxy
+            and not getattr(self.profile, "supports_grammar", False)
+            and (tool_definitions or _caller_response_schema)
+            and self._localish_endpoint(backend, base_url)
+        ):
+            from dataclasses import replace as _replace_profile
+
+            from kitt.adapters.providers.backends.local_server import (
+                probe_llamacpp,
+            )
+
+            _props = probe_llamacpp(base_url, api_key)
+            if _props is not None:
+                effective_profile = _replace_profile(
+                    self.profile,
+                    supports_grammar=True,
+                    supports_json=True,
+                    discovered_context_window=(
+                        _props.context_window
+                        or getattr(self.profile, "discovered_context_window", None)
+                    ),
+                    quantization=(
+                        _props.quantization
+                        or getattr(self.profile, "quantization", None)
+                    ),
+                )
+                if response_schema is None and _caller_response_schema:
+                    response_schema = _caller_response_schema
+                if response_format is None and _caller_response_format:
+                    response_format = _caller_response_format
+        _native_tools = bool(tool_definitions) and native_tools_supported(effective_profile)
+        # Restricted decoding for local models without native tools: the
+        # adapter layer decides schema vs grammar vs text from discovered
+        # capabilities. A caller-supplied structured-output schema (aux
+        # calls) always wins over the action envelope.
+        from kitt.adapters.providers.constrained import select_action_route
+
+        _action_route = select_action_route(effective_profile, tool_definitions)
+        _structured_action = (
+            _action_route.structured
+            and not response_schema
+            and response_format != "json"
+        )
+        if _structured_action and _action_route.schema is not None:
+            response_schema = _action_route.schema
+        # Explicit caller value wins, then explicit profile config, then
+        # the tier default: think=False on action rounds for discovered
+        # hybrid models in tiny/small tiers (final no-tool synthesis
+        # keeps the server default unless the user configured think).
         _think = think if think is not None else getattr(self.profile, "think", None)
-        if _think is None and is_small_local(self.profile) and not tool_definitions:
-            # Simple local calls (classifier/summary/chat) don't need a
-            # reasoning pass burning the small window.
-            _think = False
+        if _think is None:
+            _think = default_think(
+                effective_profile, action_round=bool(tool_definitions)
+            )
+        if not is_kitt_proxy and is_local_profile(effective_profile):
+            # Consumed reasoning never re-enters history, on any route:
+            # native-tool normalization strips it, the text route and
+            # recovery appends may not. Strip assistant blocks here, at
+            # the single wire boundary (copy; caller history untouched).
+            messages = [
+                (
+                    {**message, "content": strip_thinking(message["content"])}
+                    if isinstance(message, dict)
+                    and message.get("role") == "assistant"
+                    and isinstance(message.get("content"), str)
+                    and "<think>" in message["content"]
+                    else message
+                )
+                for message in messages
+            ]
+        _window = 0 if is_kitt_proxy else effective_context_window(effective_profile)
+        _max_output = 0 if is_kitt_proxy else effective_max_output_tokens(effective_profile)
+        if (
+            _window > 0
+            and is_local_profile(effective_profile)
+            and (backend == "ollama" or (self.profile.protocol or "").strip().lower() == "ollama-chat")
+        ):
+            # num_ctx on demand from the turn's own input projection
+            # (calibrated ledger estimate passed by the caller; absent
+            # projection keeps the full window). Only Ollama takes a
+            # per-request context size on the wire; llama.cpp n_ctx is
+            # server-allocated, so there is no equivalent field to send.
+            _window = on_demand_context_window(
+                _window, projected_input_tokens, _max_output
+            )
+            _turn_key = str(
+                (request_metadata or {}).get("turn_id") or session_key or ""
+            )
+            if _turn_key:
+                _window = _stabilize_num_ctx(
+                    hashlib.sha256(
+                        f"{backend}|{base_url}|{self.profile.model}|{_turn_key}".encode()
+                    ).hexdigest(),
+                    _window,
+                )
         request = LLMRequest(
             model=self.profile.model,
             messages=messages,
@@ -574,9 +985,9 @@ class LLMClient:
             request_metadata=dict(request_metadata) if request_metadata else None,
             usage_callback=usage_callback,
             temperature=self.profile.temperature,
-            context_window=0 if self._is_kitt_proxy() else effective_context_window(self.profile),
-            max_output_tokens=0 if self._is_kitt_proxy() else effective_max_output_tokens(self.profile),
-            keep_alive=self.profile.keep_alive or (DEFAULT_LOCAL_KEEP_ALIVE if is_local_profile(self.profile) else None),
+            context_window=_window,
+            max_output_tokens=_max_output,
+            keep_alive=self.profile.keep_alive or (DEFAULT_LOCAL_KEEP_ALIVE if is_local_profile(effective_profile) else None),
             api_key=api_key,
             base_url=base_url or self.profile.base_url,
             timeout_seconds=transport_timeout_seconds,
@@ -591,10 +1002,22 @@ class LLMClient:
                 and (session_key or (request_metadata or {}).get("conversation_id"))
                 else None
             ),
+            conversation_key=(
+                self._conversation_key(session_key, request_metadata)
+                if not is_kitt_proxy
+                and self._localish_endpoint(backend, base_url)
+                else None
+            ),
             response_schema=dict(response_schema) if response_schema else None,
             native_tools=_native_tools,
+            structured_action=_structured_action,
             think=_think,
-            sampling=sampling_for_profile(self.profile, native_tools=_native_tools),
+            # The text-envelope stop sequence only applies to the text
+            # route; structured actions have no closing tag to stop on.
+            sampling=sampling_for_profile(
+                effective_profile,
+                native_tools=_native_tools or _structured_action,
+            ),
         )
         trace_enabled = logger.isEnabledFor(TRACE_LEVEL)
         trace_summary = _StreamingTraceSummary() if trace_enabled else None

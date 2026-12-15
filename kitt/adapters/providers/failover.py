@@ -145,6 +145,23 @@ class FailoverLLMClient:
             return None
         return factory(session_key, origin_scope=origin_scope)
 
+    def hold_conversation_cache(self, session_key=None):
+        factory = getattr(
+            self._client(self.profile), "hold_conversation_cache", None)
+        return bool(factory(session_key)) if factory is not None else False
+
+    def release_conversation_cache(self, session_key=None):
+        factory = getattr(
+            self._client(self.profile), "release_conversation_cache", None)
+        return bool(factory(session_key)) if factory is not None else False
+
+    def warm_session_cache(self, session_key=None, **kwargs):
+        factory = getattr(
+            self._client(self.profile), "warm_session_cache", None)
+        if factory is None:
+            return {"warmed": False, "reason": "unsupported"}
+        return factory(session_key, **kwargs)
+
     def chat(self, *args, **kwargs):
         last = None
         for profile in self._candidates():

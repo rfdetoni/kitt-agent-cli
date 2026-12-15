@@ -16,7 +16,7 @@ from kitt.domain.providers import (
     ProviderDiscoveryStatus,
     ProviderHealth,
 )
-from kitt.adapters.providers.backends import AnthropicAdapter, GeminiAdapter, OllamaAdapter, OpenAIChatAdapter, OpenAICompatibleAdapter, OpenAIResponsesAdapter, KittReverseProxyAdapter
+from kitt.adapters.providers.backends import AnthropicAdapter, GeminiAdapter, LlamaCppAdapter, OllamaAdapter, OpenAIChatAdapter, OpenAICompatibleAdapter, OpenAIResponsesAdapter, KittReverseProxyAdapter
 from kitt.domain.ports import ModelProvider
 
 
@@ -43,6 +43,7 @@ class ProviderRegistry:
 
         self._adapters_by_protocol: Dict[str, ModelProvider] = {
             "ollama-chat": OllamaAdapter(),
+            "llamacpp": LlamaCppAdapter(),
             "openai-chat-completions": OpenAIChatAdapter(),
             "openai-compatible": OpenAICompatibleAdapter(),
             "openai-responses": OpenAIResponsesAdapter(),
@@ -130,6 +131,13 @@ class ProviderRegistry:
             return self._adapters_by_protocol["kitt-reverse-proxy"]
         if "ollama" in pid:
             return self._adapters_by_protocol["ollama-chat"]
+        if pid in {"llamacpp", "llama.cpp"}:
+            return self._adapters_by_protocol["llamacpp"]
+        if pid in {"lmstudio", "local", "localai", "vllm"}:
+            # Provider-scoped instance so native local discovery
+            # (LM Studio contexts, llama.cpp promotion) knows whose
+            # endpoint it is probing; cloud gateways never get one.
+            return OpenAICompatibleAdapter(provider_id=pid)
         if "anthropic" in pid or "claude" in pid:
             return self._adapters_by_protocol["anthropic-messages"]
         if "gemini" in pid or "google" in pid:
@@ -156,7 +164,12 @@ class ProviderRegistry:
                 message=f"Provider '{provider.id}' has no endpoint",
             )
         try:
-            adapter = self.get_adapter_for_protocol(provider.protocol)
+            adapter = (
+                self.get_adapter_for_provider(provider.id)
+                if provider.id in {"lmstudio", "local", "localai", "vllm",
+                                   "llamacpp", "llama.cpp"}
+                else self.get_adapter_for_protocol(provider.protocol)
+            )
         except UnsupportedProviderProtocol as exc:
             return ModelDiscoveryResult(
                 status=ProviderDiscoveryStatus.UNSUPPORTED,
@@ -224,7 +237,7 @@ class ProviderRegistry:
         if local:
             return True
         pid = (provider_id or "").strip().lower()
-        if pid in {"ollama", "lmstudio", "kitt-reverse-proxy", "kitt-proxy"}:
+        if pid in {"ollama", "lmstudio", "llamacpp", "llama.cpp", "kitt-reverse-proxy", "kitt-proxy"}:
             return True
         try:
             host = (urllib.parse.urlsplit(base_url).hostname or "").strip().lower()

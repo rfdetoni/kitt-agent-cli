@@ -36,6 +36,7 @@ def _profile_revision(profile: Any) -> str:
         "max_output_tokens",
         "supports_tools",
         "supports_json",
+        "supports_grammar",
         "enforce_local_limits",
     )
     return _digest({name: getattr(profile, name, None) for name in names})
