@@ -43,6 +43,13 @@ def startup(samples=3):
             "samples_ms": [round(n, 2) for n in durations], "kitt_modules": counts}
 
 
+def _check(condition, code, detail=""):
+    if not condition:
+        error = AssertionError(detail)
+        error.code = code
+        raise error
+
+
 def run_benchmark():
     from kitt.composition.turn import build_turn_processor
     from kitt.artifacts.store import ArtifactStore
@@ -108,18 +115,18 @@ def run_benchmark():
             events = list(processor.run_turn(TurnCommand(conversation["id"],
                 "Create file_0.py, file_1.py, file_2.py, file_3.py and file_4.py, "
                 "then read file_0.py through file_3.py to verify the contents.")))
-            assert isinstance(events[-1], TurnCompleted), events[-1]
-            assert len(requests) == 10, len(requests)
+            _check(isinstance(events[-1], TurnCompleted), 11, events[-1])
+            _check(len(requests) == 10, 12, len(requests))
             completed = [e for e in events if isinstance(e, ToolCompleted)]
-            assert len(completed) == 9 and all(e.success for e in completed), completed
-            assert all((Path(root) / f"file_{i}.py").read_text() == content for i in range(5))
+            _check(len(completed) == 9 and all(e.success for e in completed), 13, completed)
+            _check(all((Path(root) / f"file_{i}.py").read_text() == content for i in range(5)), 14)
             first_turn_requests = list(requests)
             first_turn_event_reads = list(event_reads)
             followup = list(processor.run_turn(TurnCommand(conversation["id"],
                 "Inspect file_0.py and report whether the previous verification succeeded.")))
-            assert isinstance(followup[-1], TurnCompleted), followup[-1]
+            _check(isinstance(followup[-1], TurnCompleted), 15, followup[-1])
             followup_requests = requests[len(first_turn_requests):]
-            assert followup_requests, "Follow-up turn did not reach the provider"
+            _check(bool(followup_requests), 16, "Follow-up turn did not reach the provider")
         finally:
             processor.close()
             processor.registry.close()
@@ -159,9 +166,9 @@ def main():
         # exception class in the notice count as a fallback signal.
         import subprocess as _sp
 
-        code = {AssertionError: 3, _sp.CalledProcessError: 4, KeyError: 5}.get(
-            type(exc), 6
-        )
+        code = getattr(exc, "code", None) or {
+            AssertionError: 3, _sp.CalledProcessError: 4, KeyError: 5
+        }.get(type(exc), 6)
         for index in range(code):
             print(f"::notice title=token crash::{index}", flush=True)
         raise
