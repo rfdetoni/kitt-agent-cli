@@ -106,7 +106,13 @@ def main() -> int:
                     .replace("\r", "%0D")
                     .replace("\n", "%0A")
                 )
-                print(f"::error title=critical contracts::{escaped}", flush=True)
+                path = nodeid.split("::", 1)[0]
+                print(
+                    f"::error file={path},line=1,title=critical contracts::{escaped}",
+                    flush=True,
+                )
+            if not self.failed:
+                print("::notice title=critical contracts::suite passed", flush=True)
 
     annotations = FailureAnnotations()
     try:
