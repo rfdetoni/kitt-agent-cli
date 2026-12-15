@@ -96,7 +96,7 @@ class ModelSelectionService:
             candidate_url = f"http://{candidate_url}"
         is_local_endpoint = (
             provider.local
-            or pid in ("ollama", "lmstudio", "llamacpp", "llama.cpp", "kitt-reverse-proxy", "kitt-proxy")
+            or pid in ("ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "kitt-reverse-proxy", "kitt-proxy")
             or (
                 bool(candidate_url)
                 and self.registry._is_local_discovery_endpoint(pid, candidate_url, local=provider.local)
@@ -189,10 +189,11 @@ class ModelSelectionService:
             )
             default_supports_json = pid in {
                 "openai", "anthropic", "gemini", "deepseek", "groq", "together",
-                "mistral", "openrouter", "antigravity", "ollama", "kitt-reverse-proxy", "kitt-proxy",
+                "mistral", "openrouter", "antigravity", "ollama", "rustingstrata", "strata",
+                "kitt-reverse-proxy", "kitt-proxy",
             }
             discovered = None
-            if pid in {"ollama", "llamacpp", "llama.cpp", "lmstudio"}:
+            if pid in {"ollama", "llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata"}:
                 # Same discovery interface for every local server
                 # (Ollama /api/show, llama.cpp /props, LM Studio native):
                 # descriptor carries real window + capabilities.
@@ -217,7 +218,7 @@ class ModelSelectionService:
                     # historical cap at the configured window.
                     discovered.context_window
                     if discovered is not None and discovered.context_window
-                    and pid in {"llamacpp", "llama.cpp", "lmstudio"}
+                    and pid in {"llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata"}
                     else min(current_profile.context_window, discovered.context_window)
                     if discovered is not None and discovered.context_window
                     else openai_defaults.get("context_window", current_profile.context_window)

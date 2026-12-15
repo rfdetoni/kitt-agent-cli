@@ -190,6 +190,11 @@ pinning with `cache_prompt`, persisted token calibration, on-demand
 Ollama `num_ctx`, think-off action rounds on small tiers, a schema +
 one-example contract for tiny (≤4k) windows, an economically gated
 session preload, and cache pinning while an approval is pending.
+RustingStrata is a first-class local provider too (`rustingstrata`,
+default `http://127.0.0.1:8080/v1`): `/props` + `/v1/models`
+discovery, schema-first restricted decoding with a GBNF fallback,
+`reasoning_effort="none"` think-off, exact `/tokenize` counts, and
+preserve-thinking wire history so its prefix cache survives turns.
 Measured before/after numbers and the regression-gate command are in
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 

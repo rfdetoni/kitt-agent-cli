@@ -788,7 +788,7 @@ def handle_learn_command(args) -> int:
                 loopback = ipaddress.ip_address(hostname).is_loopback
             except ValueError:
                 loopback = hostname.casefold() == "localhost"
-            if not loopback or profile.backend.casefold() not in {"local", "ollama", "llamacpp", "llama.cpp", "lmstudio", "lm-studio", "vllm"}:
+            if not loopback or profile.backend.casefold() not in {"local", "ollama", "llamacpp", "llama.cpp", "rustingstrata", "strata", "lmstudio", "lm-studio", "vllm"}:
                 raise ValueError("Offline probes require a local loopback provider")
             text, _ = WorkspaceFileSystem(args.root).read_text(args.manifest, max_bytes=32000)
             manifest = json.loads(text)

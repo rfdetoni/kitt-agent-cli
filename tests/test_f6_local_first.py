@@ -192,6 +192,12 @@ def _fake_bench(*, malformed=0, packed_input=10_171):
             "prefill_charged_total": 4_627,
             "malformed_frames": 0},
         "tiny": {"restricted_packed": {"malformed_frames": 0}},
+        "rustingstrata": {
+            "restricted_packed": {"malformed_frames": 0},
+            "think_preserved_prefill_total": 411,
+            "think_stripped_prefill_total": 593,
+            "parked_evictions": 0,
+            "id_slot_sent": False},
     }
     return {"restricted": run, "text": run,
             "tight_budget_prefix_hashes": {"restricted": ["a"], "text": ["b"]}}

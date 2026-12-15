@@ -1156,3 +1156,73 @@ the pre-F6 HEAD since F6 itself is uncommitted at recording time) and
 `--check` is green. The stale F0 `known_gaps` entry (frozen-prefix
 truncation under tight budget, fixed in F5) was removed from the
 benchmark output.
+
+## RustingStrata first-class provider
+
+`rustingstrata` (alias `strata`) is a local provider beside Ollama,
+LM Studio and llama.cpp, defaulting to `http://127.0.0.1:8080/v1`
+(`RUSTINGSTRATA_HOST` overrides; `--api-key` on the server maps to the
+provider api key). Point it at a server started with, for example:
+
+```bash
+rustingstrata serve --ctx 32768 --kv q8 --parallel 2 \
+  --cache-ram 4096 --prompt-cache ~/.cache/strata/prompt-cache \
+  --preserve-thinking
+```
+
+`--ctx` is the real per-slot window KITT budgets against (discovered
+from `/props`, never assumed); `--parallel N` gives each slot its own
+`--ctx` allocation; `--cache-ram` parks other conversations in host
+RAM instead of evicting them; `--prompt-cache` persists the prefix
+cache across restarts; `--preserve-thinking` is the server default
+and matches what KITT now sends on the wire (below).
+
+How it differs from the other local backends:
+
+- Discovery is `GET /props` + `GET /v1/models`. The `/props` `n_ctx`
+  is the *loaded* model's allocation, so only the loaded descriptor
+  (named by `model_alias`, else first in `/v1/models`) is enriched
+  with it; other listed models keep their advertised window. Naming
+  another known model in a request switches the loaded model, so the
+  economic warm checks `/v1/models` first and skips rather than
+  switching models, and health uses `GET /health` (no switch risk).
+- Action route: native tools only when discovered/configured
+  (`tool_choice="required"` does not force a call on this server),
+  else JSON Schema first — subset-sanitized to the documented
+  keywords (no pattern/length/count/bounds; host validation stays
+  authoritative) — with a one-shot GBNF grammar fallback on a 400,
+  then the text envelope. Grammar and `response_format` are never
+  sent together.
+- Think-off on action rounds sends `reasoning_effort="none"` (the
+  documented kill switch, priority over `enable_thinking`) plus
+  `chat_template_kwargs.enable_thinking=false`.
+- No `cache_prompt`/`id_slot`: caching is automatic by prefix/history
+  and conversations park server-side, so pinning is keeping the
+  history byte-stable. The client never probe-promotes a Strata
+  endpoint to llama.cpp even though `/props` has the same shape.
+- Ledger consumes `usage.prompt_tokens_details.cached_tokens` and
+  top-level `timings` (`cache_n`/`prompt_n`/`prompt_ms`) for real
+  charged prefill and calibration; `/tokenize` gives exact counts.
+
+Preserve-thinking decision (measured, mock): KITT history strips
+`<think>` before persistence, but the server caches the exact
+generated prefix including think blocks, and its template drops them
+from later history — stripping on the wire therefore breaks the
+common prefix at the first think block and re-prefills the assistant
+answer after it. The client now keeps a bounded, process-local,
+never-persisted cache of this session's own think blocks (keyed by
+session scope + hash of the stripped answer) and reinserts them on
+the wire only, with `chat_template_kwargs.preserve_thinking=true`.
+Nothing reaches the user, memory, ledger or disk; a restart loses
+the cache and pays one full prefill. In the deterministic
+`benchmarks/local_turn.py` RustingStrata scenario (regex
+pseudo-tokens, comparative only): preserved prefill by round is
+150/124/6/124/7 (total 411, i.e. delta-only after round 1) versus
+stripped 150/306/6/124/7 (total 593); the restricted packed turn is
+5 rounds, 0 malformed frames; two alternating parked conversations
+prefill 157/157 then 5 per request with 0 evictions. Gates
+`rustingstrata_restricted_malformed_frames` and
+`rustingstrata_think_preserved_prefill` pin this. These are mock
+numbers — no real Strata server/GPU was available in the validation
+environment; live behaviour remains covered by the opt-in
+`benchmarks/rustingstrata_e2e.py` harness above.

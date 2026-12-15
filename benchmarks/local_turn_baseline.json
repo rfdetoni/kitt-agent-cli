@@ -1,6 +1,6 @@
 {
   "schema": "kitt-local-turn-baseline/1",
-  "source_commit": "86fd193",
+  "source_commit": "399a18f",
   "deterministic": {
     "schema": "kitt-local-turn/1",
     "prompt_version": "kitt-prompts/6",
@@ -806,6 +806,45 @@
         "prefix_stable_within_turn": true
       }
     },
+    "rustingstrata": {
+      "route": "schema>grammar>text (native when tools discovered)",
+      "id_slot_sent": false,
+      "restricted_packed": {
+        "rounds": 5,
+        "input_tokens_total": 10171,
+        "prefill_charged_total": 4627,
+        "malformed_frames": 0,
+        "recovery_rounds": 0
+      },
+      "think_preserved_prefill_by_round": [
+        150,
+        124,
+        6,
+        124,
+        7
+      ],
+      "think_stripped_prefill_by_round": [
+        150,
+        306,
+        6,
+        124,
+        7
+      ],
+      "think_preserved_prefill_total": 411,
+      "think_stripped_prefill_total": 593,
+      "parked_alternating_prefill_by_request": [
+        157,
+        157,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "parked_alternating_prefill_total": 344,
+      "parked_evictions": 0
+    },
     "llamacpp_pinned_slots_1": {
       "slots": 1,
       "rounds": 6,
@@ -954,30 +993,30 @@
     "startup": {
       "entrypoint": "kitt.interface.cli.main:main (console script `kitt`)",
       "import_cli_main": {
-        "importtime_cumulative_ms": 74.2,
+        "importtime_cumulative_ms": 80.5,
         "kitt_modules": 10
       },
       "cli_help": {
-        "wall_ms_median": 88.7,
+        "wall_ms_median": 88.6,
         "wall_ms_runs": [
-          86.4,
-          103.0,
-          88.7
+          89.7,
+          88.6,
+          86.4
         ],
         "kitt_modules": 10,
         "help_chars": 4018,
         "note": "in-process main(['--help']) after interpreter start; excludes interpreter boot"
       },
       "console_script_help": {
-        "wall_ms_median": 147.4,
+        "wall_ms_median": 142.5,
         "wall_ms_runs": [
-          146.0,
-          163.1,
-          147.4
+          150.0,
+          142.5,
+          139.0
         ],
         "note": "full `kitt --help` subprocess incl. interpreter boot; null when the console script is not installed next to the interpreter"
       },
-      "benchmark_process_kitt_modules": 197
+      "benchmark_process_kitt_modules": 198
     }
   }
 }

@@ -54,7 +54,12 @@ FINAL_OPERATION = "final_response"
 # is deterministic, and host validation is identical either way.
 # ``supports_grammar`` on the profile is the neutral discovered signal
 # (a generic local backend positively identified as llama.cpp).
-_GRAMMAR_BACKENDS = frozenset({"llamacpp", "llama.cpp"})
+_GRAMMAR_BACKENDS = frozenset({"llamacpp", "llama.cpp", "rustingstrata", "strata"})
+# Servers whose JSON-Schema enforcement is a documented subset and is
+# preferred over grammar when both are available (grammar stays the
+# 400 fallback in the adapter). llama.cpp keeps grammar-first: it
+# converts schema to grammar server-side anyway.
+_SCHEMA_FIRST_BACKENDS = frozenset({"rustingstrata", "strata"})
 _LOCALISH_BACKENDS = LOCAL_BACKENDS | _GRAMMAR_BACKENDS
 
 
@@ -333,6 +338,17 @@ def select_action_route(profile: Any, tool_definitions: Any) -> ActionRoute:
     if not (ollama or backend in _LOCALISH_BACKENDS or is_local_profile(profile)
             or bool(getattr(profile, "supports_grammar", False))):
         return ActionRoute("text")
+    if backend in _SCHEMA_FIRST_BACKENDS and bool(
+            getattr(profile, "supports_json", False)):
+        return ActionRoute("schema", schema=action_envelope_schema(
+            max_actions=MAX_PACKED_ACTIONS))
+    if backend in _SCHEMA_FIRST_BACKENDS:
+        # Schema-first servers report grammar support through
+        # discovery; an explicit False is authoritative, not a
+        # missing probe to paper over.
+        if bool(getattr(profile, "supports_grammar", False)):
+            return ActionRoute("grammar")
+        return ActionRoute("text")
     if backend in _GRAMMAR_BACKENDS or bool(
             getattr(profile, "supports_grammar", False)):
         return ActionRoute("grammar")
@@ -427,6 +443,40 @@ def bridge_from_action_envelope(text: str) -> str:
             f"call_constrained_{digest}",
         ))
     return "".join(bridges)
+
+
+# --- JSON Schema subset -------------------------------------------------------
+#
+# Some local servers enforce only a schema subset (RustingStrata:
+# type/properties/required/items/enum/const/anyOf/oneOf/allOf-of-one/
+# local $ref; lengths, counts, pattern, format and numeric bounds are
+# not checked). Sending keys outside the subset risks a 400 on stricter
+# builds and never adds enforcement, so strip them recursively before
+# the wire. Host validation of the decoded envelope is unchanged and
+# remains the authority (exact keys, operation allowlist, size cap).
+
+_SCHEMA_SUBSET_DROP = frozenset({
+    "additionalProperties", "pattern", "format",
+    "minLength", "maxLength", "minimum", "maximum",
+    "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    "minItems", "maxItems", "uniqueItems",
+    "minProperties", "maxProperties", "not", "if", "then", "else",
+    "contains", "propertyNames", "dependencies", "dependentRequired",
+    "dependentSchemas", "unevaluatedProperties", "unevaluatedItems",
+})
+
+
+def json_schema_subset(schema: Any) -> Any:
+    """Copy of ``schema`` with non-subset keywords removed recursively."""
+    if isinstance(schema, dict):
+        return {
+            key: json_schema_subset(value)
+            for key, value in schema.items()
+            if key not in _SCHEMA_SUBSET_DROP
+        }
+    if isinstance(schema, list):
+        return [json_schema_subset(item) for item in schema]
+    return schema
 
 
 # Guidance shared by prompt assembly; kept beside the envelope it

@@ -16,7 +16,7 @@ from kitt.domain.providers import (
     ProviderDiscoveryStatus,
     ProviderHealth,
 )
-from kitt.adapters.providers.backends import AnthropicAdapter, GeminiAdapter, LlamaCppAdapter, OllamaAdapter, OpenAIChatAdapter, OpenAICompatibleAdapter, OpenAIResponsesAdapter, KittReverseProxyAdapter
+from kitt.adapters.providers.backends import AnthropicAdapter, GeminiAdapter, LlamaCppAdapter, OllamaAdapter, OpenAIChatAdapter, OpenAICompatibleAdapter, OpenAIResponsesAdapter, KittReverseProxyAdapter, RustingStrataAdapter
 from kitt.domain.ports import ModelProvider
 
 
@@ -44,6 +44,7 @@ class ProviderRegistry:
         self._adapters_by_protocol: Dict[str, ModelProvider] = {
             "ollama-chat": OllamaAdapter(),
             "llamacpp": LlamaCppAdapter(),
+            "rustingstrata": RustingStrataAdapter(),
             "openai-chat-completions": OpenAIChatAdapter(),
             "openai-compatible": OpenAICompatibleAdapter(),
             "openai-responses": OpenAIResponsesAdapter(),
@@ -133,6 +134,8 @@ class ProviderRegistry:
             return self._adapters_by_protocol["ollama-chat"]
         if pid in {"llamacpp", "llama.cpp"}:
             return self._adapters_by_protocol["llamacpp"]
+        if pid in {"rustingstrata", "strata"}:
+            return self._adapters_by_protocol["rustingstrata"]
         if pid in {"lmstudio", "local", "localai", "vllm"}:
             # Provider-scoped instance so native local discovery
             # (LM Studio contexts, llama.cpp promotion) knows whose
@@ -167,7 +170,8 @@ class ProviderRegistry:
             adapter = (
                 self.get_adapter_for_provider(provider.id)
                 if provider.id in {"lmstudio", "local", "localai", "vllm",
-                                   "llamacpp", "llama.cpp"}
+                                   "llamacpp", "llama.cpp",
+                                   "rustingstrata", "strata"}
                 else self.get_adapter_for_protocol(provider.protocol)
             )
         except UnsupportedProviderProtocol as exc:
@@ -237,7 +241,7 @@ class ProviderRegistry:
         if local:
             return True
         pid = (provider_id or "").strip().lower()
-        if pid in {"ollama", "lmstudio", "llamacpp", "llama.cpp", "kitt-reverse-proxy", "kitt-proxy"}:
+        if pid in {"ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "kitt-reverse-proxy", "kitt-proxy"}:
             return True
         try:
             host = (urllib.parse.urlsplit(base_url).hostname or "").strip().lower()

@@ -176,4 +176,8 @@ class LLMRequest:
     # with response_schema set the schema describes the action.
     structured_action: bool = False
     think: Optional[bool] = None
+    # Keep assistant <think> blocks on the wire for servers whose
+    # prompt cache keys on the exact generated prefix (adapter detail
+    # how); default strips reasoning from history as before.
+    preserve_thinking: bool = False
     sampling: Dict[str, Any] = field(default_factory=dict)

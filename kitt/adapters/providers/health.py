@@ -26,6 +26,30 @@ class ProviderHealthChecker:
             return False, f"Ollama unreachable: {exc}"
 
     @staticmethod
+    def check_rustingstrata(base_url: str = "http://127.0.0.1:8080/v1", api_key: str = "", timeout: float = 1.5) -> Tuple[bool, str]:
+        from kitt.adapters.providers.backends.local_server import server_root
+
+        url = f"{server_root(base_url)}/health"
+        headers = {"User-Agent": "KITT-Agent-CLI"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with secure_urlopen(req, timeout=timeout) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8") or "{}")
+                    if isinstance(data, dict) and data.get("unloaded"):
+                        return True, "RustingStrata online (model unloaded)"
+                    return True, "RustingStrata online"
+                return False, f"RustingStrata HTTP {resp.status}"
+        except urllib.error.HTTPError as err:
+            if err.code in (401, 403):
+                return True, f"RustingStrata reachable (auth required: HTTP {err.code})"
+            return False, f"RustingStrata HTTP {err.code}: {err.reason}"
+        except Exception as exc:
+            return False, f"RustingStrata unreachable: {exc}"
+
+    @staticmethod
     def check_openai_compatible(base_url: str, api_key: str = "", timeout: float = 2.0) -> Tuple[bool, str]:
         from kitt.adapters.providers.backends.openai_chat import openai_models_url
 

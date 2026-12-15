@@ -27,6 +27,10 @@ PRICE_TABLE = DEFAULT_PRICE_TABLE
 UNMETERED_LOCAL_BACKENDS = frozenset({
     "ollama",
     "lmstudio",
+    "llamacpp",
+    "llama.cpp",
+    "rustingstrata",
+    "strata",
     "antigravity",
     "local",
     "kitt-reverse-proxy",
