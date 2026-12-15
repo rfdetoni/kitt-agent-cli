@@ -31,6 +31,8 @@ from kitt.core.turn_helpers import (
     detect_chat_limit_message,
 )
 from kitt.domain.entities import ModelProfile
+from kitt.domain.providers import FinalResponse, ShellResponse
+from kitt.domain.shell_facade import ShellFacadeError, format_shell_output, parse_shell_response
 from kitt.edit_format.strategy import (
     edit_result_was_executed,
     strategy_for_tool_call,
@@ -174,6 +176,7 @@ class TurnToolLoopMixin:
         yield ThinkingStarted(), None, None
 
         completion_recoveries = 0
+        shell_attempt = 0
         goal_tool_recoveries = 0
         recent_action_outcomes: list[str] = []
         while True:
@@ -389,6 +392,46 @@ class TurnToolLoopMixin:
                 )
                 raise
 
+            shell_calls = None
+            shell_action = None
+            opaque_response = isinstance(full_response, (FinalResponse, ShellResponse))
+            if isinstance(full_response, ShellResponse):
+                import hashlib
+                from kitt.domain.tool_protocol import format_tool_call_bridge
+
+                shell_attempt += 1
+                shell_ledger = getattr(self, "event_ledger", None)
+                observation = {
+                    "attempt_id": f"{cmd.turn_id}:shell:{shell_attempt}",
+                    "command": str(full_response).partition("\n")[0][:2048],
+                    "command_digest": hashlib.sha256(str(full_response).encode("utf-8", errors="surrogatepass")).hexdigest(),
+                }
+                try:
+                    shell_action = parse_shell_response(full_response)
+                except ShellFacadeError as exc:
+                    observation["error"] = str(exc)
+                    if shell_ledger is not None:
+                        shell_ledger.append_event(cmd.conversation_id, "ShellActionRejected", observation,
+                                                  turn_id=cmd.turn_id, source="host.shell-parser")
+                    malformed_calls += 1
+                    if malformed_calls > 1:
+                        yield TurnFailed(error="Shell action remained invalid after one correction"), None, None
+                        return
+                    execution_messages.append({"role": "user", "content": host_message(str(exc))})
+                    full_response = ""
+                    continue
+                if isinstance(shell_action, str):
+                    full_response = FinalResponse(shell_action)
+                else:
+                    observation.update(operation=shell_action.operation, arguments=shell_action.arguments)
+                    if shell_ledger is not None:
+                        shell_ledger.append_event(cmd.conversation_id, "ShellActionMapped", observation,
+                                                  turn_id=cmd.turn_id, source="host.shell-parser")
+                    bridge = format_tool_call_bridge("kitt_runtime", {
+                        "operation": shell_action.operation, "arguments": shell_action.arguments,
+                    }, f"shell_{shell_attempt}")
+                    shell_calls = parse_tool_calls(bridge, explicit_only=True)
+
             trace_event(
                 logger,
                 "tool_loop.model_response",
@@ -408,7 +451,7 @@ class TurnToolLoopMixin:
                 return
 
             try:
-                python_args = parse_python_compute_call(full_response)
+                python_args = None if opaque_response else parse_python_compute_call(full_response)
             except ValueError as exc:
                 malformed_calls += 1
                 if malformed_calls > self.config.max_malformed_tool_recoveries:
@@ -424,7 +467,7 @@ class TurnToolLoopMixin:
             general_calls = None
             if python_args is None:
                 try:
-                    general_calls = parse_tool_calls(full_response, explicit_only=bool(request.tool_definitions) or effective_agent_route == "agent-loop")
+                    general_calls = shell_calls if shell_calls is not None else ([] if opaque_response else parse_tool_calls(full_response, explicit_only=bool(request.tool_definitions) or effective_agent_route == "agent-loop"))
                     general_call = general_calls[0] if general_calls else None
                 except (ValueError, TypeError) as exc:
                     malformed_calls += 1
@@ -436,7 +479,7 @@ class TurnToolLoopMixin:
                         {"role": "user", "content": host_message(f"The host tool call is invalid ({exc}). Return one valid complete tool envelope, or answer directly.")},
                     ])
                     continue
-                if general_call is None and not request.tool_definitions and effective_agent_route != "agent-loop":
+                if not opaque_response and general_call is None and not request.tool_definitions and effective_agent_route != "agent-loop":
                     # Fallback 1: check if user asked to edit a specific file and model returned a markdown code block
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
                     if not candidate_files:
@@ -459,7 +502,7 @@ class TurnToolLoopMixin:
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
                     if not candidate_files:
                         candidate_files = re.findall(r'\b([a-zA-Z0-9_\-./\\]+\.(?:html|htm|py|js|ts|jsx|tsx|css|json|md|txt|sh|bash|toml|yaml|yml|rs|go|sql))\b', cmd.prompt)
-                    if effective_agent_route != "agent-loop" and tool_calls == 0 and malformed_calls == 0 and candidate_files and cmd.mode == "code" and ("kitt_runtime" in request.enabled_tools and CAP_REPO_WRITE in security_context.capabilities):
+                    if not opaque_response and effective_agent_route != "agent-loop" and tool_calls == 0 and malformed_calls == 0 and candidate_files and cmd.mode == "code" and ("kitt_runtime" in request.enabled_tools and CAP_REPO_WRITE in security_context.capabilities):
                         malformed_calls += 1
                         execution_messages.extend([
                             {"role": "assistant", "content": full_response},
@@ -1071,7 +1114,7 @@ class TurnToolLoopMixin:
                 return
             from kitt.domain.local_model import strip_thinking as _strip_thinking
             execution_messages.append(
-                {"role": "assistant", "content": _strip_thinking(full_response)}
+                {"role": "assistant", "content": str(full_response) if shell_action is not None else _strip_thinking(full_response)}
             )
 
             # Preserve both authoritative host status and diagnostic output.
@@ -1082,6 +1125,8 @@ class TurnToolLoopMixin:
                 output=tool_result.output,
                 error=tool_result.error,
             )
+            if shell_action is not None and not isinstance(shell_action, str) and tool_result.success:
+                output_str = format_shell_output(shell_action, output_str, dict(tool_result.metadata or {}))
             operation = _runtime_operation_name(tool_name, tool_args)
             from kitt.domain.local_model import (
                 effective_context_window as _tool_window,

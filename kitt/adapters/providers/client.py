@@ -1012,6 +1012,8 @@ class LLMClient:
         from kitt.adapters.providers.constrained import select_action_route
 
         _action_route = select_action_route(effective_profile, tool_definitions)
+        if _action_route.kind == "shell":
+            _native_tools = False
         _structured_action = (
             _action_route.structured
             and not response_schema
@@ -1136,6 +1138,7 @@ class LLMClient:
             response_schema=dict(response_schema) if response_schema else None,
             native_tools=_native_tools,
             structured_action=_structured_action,
+            wire_format="shell" if _action_route.kind == "shell" and _structured_action else "json",
             think=_think,
             preserve_thinking=_preserve_thinking,
             # The text-envelope stop sequence only applies to the text

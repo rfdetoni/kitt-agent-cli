@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from typing import Any
 
 from kitt.index.scanner import RepositoryScanner
+from kitt.security.workspace_fs import WorkspaceFileSystem
+from kitt.security.workspace_mutations import list_entries
 
 
 def full_scan_search(
@@ -13,12 +16,16 @@ def full_scan_search(
     args: dict[str, Any],
     *,
     path_allowed=None,
+    directory_allowed=None,
     _isolated: bool = False,
 ) -> dict[str, Any]:
     pattern = str(args.get("query", args.get("pattern", "")) or "")
     if not pattern or len(pattern) > 500:
         raise ValueError("Invalid search pattern")
     regex_mode = bool(args.get("regex", False))
+    scoped = "path" in args
+    if scoped and regex_mode:
+        raise ValueError("scoped search supports literal patterns only")
     if regex_mode and not _isolated:
         import json
         import os
@@ -74,8 +81,27 @@ def full_scan_search(
     bytes_used = 0
     budget_exhausted = False
     result_limit_hit = False
+    scan_incomplete = False
+    deadline = time.monotonic() + 2.0
+    fs = WorkspaceFileSystem(root_path)
+    if scoped:
+        relative_root = fs.relative(str(args["path"]))
+        collection = list_entries(
+            fs, relative_root, limit=20_000,
+            depth=bounded_int(args.get("depth", 32), 32, 1, 32) if args.get("recursive", False) else 1,
+            entry_type="file", path_allowed=allowed,
+            directory_allowed=directory_allowed or allowed,
+        )
+        paths = [root_path / entry["path"] for entry in collection["entries"]]
+        scan_incomplete = collection["truncated"]
+    else:
+        paths = RepositoryScanner(root_path).scan_files()
+    total_bytes = 0
 
-    for path in RepositoryScanner(root_path).scan_files():
+    for path in paths:
+        if scoped and time.monotonic() >= deadline:
+            scan_incomplete = True
+            break
         try:
             relative = path.relative_to(root_path).as_posix()
         except ValueError:
@@ -86,10 +112,24 @@ def full_scan_search(
             if path.is_symlink() or not path.is_file():
                 continue
             import io
-            from kitt.security.workspace_fs import WorkspaceFileSystem
-            text, _ = WorkspaceFileSystem(root_path).read_text(relative)
+            if scoped:
+                file_stat = fs.stat_regular(relative)
+                if file_stat.size > 512 * 1024 or total_bytes + file_stat.size > 256 * 1024 * 1024:
+                    scan_incomplete = True
+                    continue
+                content = fs.read(relative, max_bytes=512 * 1024).content
+                total_bytes += len(content)
+                if b"\x00" in content:
+                    scan_incomplete = True
+                    continue
+                text = content.decode("utf-8")
+            else:
+                text, _ = fs.read_text(relative)
             with io.StringIO(text) as handle:
                 for line_number, line in enumerate(handle, 1):
+                    if scoped and time.monotonic() >= deadline:
+                        scan_incomplete = True
+                        break
                     match = expression.search(line)
                     if match is None:
                         continue
@@ -106,6 +146,17 @@ def full_scan_search(
                         start = max(0, match.start() - 120)
                         end = min(len(rendered), match.end() + 160)
                         rendered = ("…" if start else "") + rendered[start:end] + ("…" if end < len(line.rstrip()) else "")
+                    text_truncated = False
+                    if scoped:
+                        available = byte_budget - bytes_used - len(relative.encode("utf-8")) - 48
+                        if available <= 0:
+                            budget_exhausted = True
+                            break
+                        payload = rendered.encode("utf-8")
+                        text_truncated = len(payload) > available
+                        if text_truncated:
+                            suffix = "…" if available >= 3 else ""
+                            rendered = payload[:available - len(suffix.encode())].decode("utf-8", errors="ignore") + suffix
                     hit = {
                         "path": relative,
                         "line": line_number,
@@ -115,6 +166,8 @@ def full_scan_search(
                         "after": [],
                         "score": 0.0,
                     }
+                    if scoped and text_truncated:
+                        hit["text_truncated"] = True
                     cost = len(relative.encode("utf-8")) + len(rendered.encode("utf-8")) + 48
                     if hits and bytes_used + cost > byte_budget:
                         budget_exhausted = True
@@ -124,11 +177,13 @@ def full_scan_search(
                     bytes_used += cost
                 if budget_exhausted or result_limit_hit:
                     break
-        except (OSError, UnicodeError):
+        except (OSError, UnicodeError, ValueError):
+            if scoped:
+                scan_incomplete = True
             continue
 
     omitted = max(0, total_seen - len(hits))
-    if budget_exhausted or result_limit_hit:
+    if budget_exhausted or result_limit_hit or scan_incomplete:
         omitted = max(1, omitted)
     return {
         "hits": hits,
@@ -137,7 +192,7 @@ def full_scan_search(
         "omitted_matches": omitted,
         "estimated_tokens": (bytes_used + 3) // 4,
         "backend": "scanner",
-        "complete_file_scan": True,
+        "complete_file_scan": not scan_incomplete and (not scoped or not (budget_exhausted or result_limit_hit)),
         "budget_exhausted": budget_exhausted,
         "result_limit_hit": result_limit_hit,
     }

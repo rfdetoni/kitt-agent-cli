@@ -179,50 +179,26 @@ class SafeRuntime(_core.SafeRuntime):
             if not security_context.allows_path(relative) and not security_context.is_ancestor_of_allowed_path(relative):
                 raise PermissionError(f"Path '{relative}' is outside the principal path scope")
 
-        from collections import deque
+        def allowed(path):
+            return not self._is_diagnostic_log(path) and (
+                security_context is None or security_context.allows_path(path)
+            )
 
-        entries: list[dict[str, Any]] = []
-        queue: deque[tuple[str, int]] = deque([(relative, 1)])
-        truncated = False
-
-        while queue and len(entries) < limit:
-            current, level = queue.popleft()
-            remaining = limit - len(entries)
-            children = list_entries(fs, current, limit=min(500, remaining + 1))
-            if len(children) > remaining:
-                truncated = True
-                children = children[:remaining]
-
-            for entry in children:
-                path = str(entry["path"])
-                if self._is_diagnostic_log(path):
-                    continue
-                if security_context is not None and security_context.is_path_scoped:
-                    if not (
-                        security_context.allows_path(path)
-                        or security_context.is_ancestor_of_allowed_path(path)
-                    ):
-                        continue
-                entries.append(entry)
-                if (
-                    entry.get("type") == "directory"
-                    and level < depth
-                    and len(entries) < limit
-                ):
-                    queue.append((path, level + 1))
-                if len(entries) >= limit:
-                    truncated = truncated or bool(queue)
-                    break
-
-        if queue:
-            truncated = True
+        data = list_entries(
+            fs, relative, limit=limit, depth=depth,
+            name_pattern=args.get("name_pattern"), entry_type=args.get("entry_type"),
+            include_root=bool(args.get("include_root", False)), path_allowed=allowed,
+            directory_allowed=lambda path: allowed(path) or (
+                security_context is not None and security_context.is_ancestor_of_allowed_path(path)
+            ),
+        )
 
         return SafeRuntimeResult(
             True,
             "repo.list",
             data={
-                "entries": entries,
-                "truncated": truncated,
+                "entries": data["entries"],
+                "truncated": data["truncated"],
                 "path": relative,
                 "depth": depth,
                 "recursive": depth > 1,

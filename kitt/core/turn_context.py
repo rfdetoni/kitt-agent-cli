@@ -610,6 +610,7 @@ class TurnContextMixin:
         # Browser-backed execution is LLM-first: the original human request is
         # authoritative and is never replaced by a KITT-generated semantic summary.
         llm_first_proxy = _reverse_proxy_identity(exe_profile) is not None
+        shell_wire = not llm_first_proxy and getattr(exe_profile, "wire_format", "json") == "shell"
         # The original request is authoritative; semantic metadata only hints
         # routing and retrieval, even when classifier confidence is high.
         principal_task_prompt = cmd.prompt
@@ -801,10 +802,14 @@ class TurnContextMixin:
             ttl_turns=1,
         )
         if tool_definitions:
+            if shell_wire:
+                from kitt.domain.shell_facade import shell_contract
+
+                tool_instructions = shell_contract()
             builder.add(
                 ContextKind.TOOL_SCHEMA,
                 {
-                    "definitions": tool_definitions,
+                    **({"definitions": tool_definitions} if not shell_wire else {}),
                     "instructions": tool_instructions,
                 },
                 source="tool-registry",

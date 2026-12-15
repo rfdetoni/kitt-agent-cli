@@ -41,7 +41,7 @@ from typing import Any, Iterable, Optional, Sequence
 from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES, decode_json_object
 
 from kitt.domain.local_model import LOCAL_BACKENDS, is_local_profile, native_tools_supported
-from kitt.domain.providers import ProviderRecoverableError
+from kitt.domain.providers import FinalResponse, ProviderProtocolError, ProviderRecoverableError
 from kitt.domain.tool_protocol import MAX_PACKED_ACTIONS, format_tool_call_bridge
 
 FINAL_OPERATION = "final_response"
@@ -304,7 +304,7 @@ class ActionRoute:
 
     @property
     def structured(self) -> bool:
-        return self.kind in {"schema", "grammar"}
+        return self.kind in {"schema", "grammar", "shell"}
 
 
 def _single_runtime_tool(tool_definitions: Any) -> bool:
@@ -324,10 +324,18 @@ def select_action_route(profile: Any, tool_definitions: Any) -> ActionRoute:
     """
     if not tool_definitions:
         return ActionRoute("text")
-    if native_tools_supported(profile):
-        return ActionRoute("native")
     backend = str(getattr(profile, "backend", "") or "").strip().lower()
     protocol = str(getattr(profile, "protocol", "") or "").strip().lower()
+    wire_format = getattr(profile, "wire_format", "json")
+    if not isinstance(wire_format, str) or wire_format not in {"json", "shell"}:
+        raise ProviderProtocolError("Unsupported action wire_format")
+    if wire_format == "shell":
+        backend = str(getattr(profile, "backend", "") or "").lower()
+        if backend not in _GRAMMAR_BACKENDS or not getattr(profile, "supports_grammar", False) or not _single_runtime_tool(tool_definitions):
+            raise ProviderProtocolError("Shell wire format requires a supported GBNF provider")
+        return ActionRoute("shell")
+    if native_tools_supported(profile):
+        return ActionRoute("native")
     if "proxy" in backend or "proxy" in protocol:
         return ActionRoute("text")
     if not _single_runtime_tool(tool_definitions):
@@ -424,7 +432,7 @@ def bridge_from_action_envelope(text: str) -> str:
             code="native_tool_call_invalid",
         ) from exc
     if len(actions) == 1 and actions[0][0] == FINAL_OPERATION:
-        return str(actions[0][1]["content"])
+        return FinalResponse(actions[0][1]["content"])
     if any(operation == FINAL_OPERATION for operation, _ in actions):
         raise ProviderRecoverableError(
             "final_response must be the only action; no host action was "

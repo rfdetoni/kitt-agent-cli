@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import os
+import fnmatch
 import shutil
 import stat
 import threading
+import time
+from collections import deque
 from pathlib import Path
 from typing import Any
+from typing import Callable
 
 from kitt.security.workspace_fs import WorkspaceFileSystem
 
@@ -33,31 +37,72 @@ def list_entries(
     rel: str | Path = ".",
     *,
     limit: int = 100,
-) -> list[dict[str, Any]]:
-    """List immediate regular files and real directories without following links."""
+    depth: int = 1,
+    name_pattern: str | None = None,
+    entry_type: str | None = None,
+    include_root: bool = False,
+    path_allowed: Callable[[str], bool] | None = None,
+    directory_allowed: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    """Bound traversal globally; apply visibility and predicates before result caps."""
     relative = fs.relative(rel)
-    base = _assert_real_directory(fs, relative)
-    bounded = max(1, min(int(limit), 500))
+    bounded = max(1, min(int(limit), 20_000))
+    depth = max(1, min(int(depth), 32))
+    if entry_type not in {None, "file", "directory"}:
+        raise ValueError("entry_type must be file or directory")
+    if name_pattern is not None and (not isinstance(name_pattern, str) or not 1 <= len(name_pattern) <= 256):
+        raise ValueError("name_pattern must contain 1 to 256 characters")
+    allow = path_allowed or (lambda path: True)
+    descend = directory_allowed or allow
     entries: list[dict[str, Any]] = []
-    with os.scandir(base) as iterator:
-        for entry in sorted(iterator, key=lambda item: item.name.casefold()):
-            try:
-                st = entry.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if stat.S_ISLNK(st.st_mode) or fs._windows_reparse_point(st):
-                continue
-            if stat.S_ISDIR(st.st_mode):
-                kind = "directory"
-            elif stat.S_ISREG(st.st_mode):
-                kind = "file"
-            else:
-                continue
-            item = f"{relative.rstrip('/')}/{entry.name}" if relative != "." else entry.name
-            entries.append({"path": item, "type": kind, "size": st.st_size if kind == "file" else None})
-            if len(entries) >= bounded:
-                break
-    return entries
+    queue: deque[tuple[str, int]] = deque()
+    scanned = 0
+    truncated = False
+    deadline = time.monotonic() + 2.0
+
+    def accept(entry: dict[str, Any]) -> bool:
+        path = entry["path"]
+        return (
+            allow(path)
+            and (entry_type is None or entry["type"] == entry_type)
+            and (name_pattern is None or fnmatch.fnmatchcase(Path(path).name, name_pattern))
+        )
+
+    if fs.is_safe_directory(relative):
+        if include_root:
+            root_entry = {"path": relative, "type": "directory", "size": None}
+            if accept(root_entry):
+                entries.append(root_entry)
+        if descend(relative):
+            queue.append((relative, 1))
+    else:
+        file_stat = fs.stat_regular(relative)
+        root_entry = {"path": relative, "type": "file", "size": file_stat.size}
+        if accept(root_entry):
+            entries.append(root_entry)
+
+    while queue:
+        if scanned >= 20_000 or time.monotonic() >= deadline:
+            truncated = True
+            break
+        current, level = queue.popleft()
+        page = fs.scan_directory(current, limit=20_000 - scanned, deadline=deadline)
+        scanned += page["scanned"]
+        truncated = truncated or page["truncated"]
+        for entry in page["entries"]:
+            path = entry["path"]
+            if accept(entry):
+                if len(entries) >= bounded:
+                    truncated = True
+                    queue.clear()
+                    break
+                entries.append(entry)
+            if entry["type"] == "directory" and descend(path):
+                if level < depth:
+                    queue.append((path, level + 1))
+                elif depth > 1:
+                    truncated = True
+    return {"entries": entries, "truncated": truncated, "scanned": scanned}
 
 
 def _hash_file(fs: WorkspaceFileSystem, rel: str) -> str:

@@ -68,6 +68,10 @@ READ_ARGUMENTS = _object({
         "description": f"Inclusive; defaults to start_line + {READ_DEFAULT_WINDOW_LINES - 1}.",
     },
     "start_byte": _integer(0, READ_MAX_BYTES),
+    "line_mode": {"enum": ["lf"]},
+    "limit_lines": _integer(0, 5000),
+    "tail_lines": _integer(0, 5000),
+    "count_lines": {"type": "boolean"},
     "max_tokens": _integer(MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, READ_DEFAULT_MAX_TOKENS),
     "max_bytes": _integer(0, READ_MAX_BYTES),
     "expected_file_hash": {"type": "string", "description": "Hash returned by the previous page."},
@@ -80,9 +84,15 @@ LIST_ARGUMENTS = _object({
     "recursive": {"type": "boolean", "default": False},
     "depth": _integer(1, LIST_MAX_DEPTH),
     "max_depth": _integer(1, LIST_MAX_DEPTH),
+    "name_pattern": {"type": "string", "minLength": 1, "maxLength": 256},
+    "entry_type": {"enum": ["file", "directory"]},
+    "include_root": {"type": "boolean", "default": False},
 })
 
 SEARCH_ARGUMENTS = _object({
+    "path": {"type": "string", "description": "Bounded literal search within this file or directory."},
+    "recursive": {"type": "boolean", "default": False},
+    "depth": _integer(1, LIST_MAX_DEPTH),
     "query": {"type": "string", "minLength": 1, "pattern": r"\S"},
     "pattern": {"type": "string", "minLength": 1, "pattern": r"\S"},
     "regex": {"type": "boolean", "default": False},
@@ -99,6 +109,8 @@ SEARCH_ARGUMENTS["anyOf"] = [{"required": ["query"]}, {"required": ["pattern"]}]
 
 def _batch_read_arguments() -> dict[str, Any]:
     props = dict(READ_ARGUMENTS["properties"])
+    props["limit_lines"] = _integer(0, BATCH_READ_MAX_WINDOW_LINES)
+    props["tail_lines"] = _integer(0, BATCH_READ_MAX_WINDOW_LINES)
     props["max_tokens"] = _integer(1, BATCH_READ_MAX_TOKENS, BATCH_READ_DEFAULT_MAX_TOKENS)
     props["start_line"] = _integer(1, default=1)
     props["end_line"] = {

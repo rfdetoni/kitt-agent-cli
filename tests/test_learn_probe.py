@@ -123,7 +123,7 @@ def test_coding_trial_executes_real_turn_and_verifies_unchanged_tests(tmp_path, 
         pytest.skip("Real OS sandbox integration; fail-closed is covered separately")
     monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
     class Client:
-        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture")
+        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture", supports_tools=True)
         retry_policy = RetryPolicy(RetryConfig(max_retries=0))
         calls = 0
         def chat_stream(self, messages, **kwargs):
@@ -163,7 +163,7 @@ def test_coding_trial_stops_transport_at_model_call_budget(tmp_path, monkeypatch
     monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
 
     class Client:
-        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture")
+        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture", supports_tools=True)
         retry_policy = RetryPolicy(RetryConfig(max_retries=0))
         calls = 0
 
@@ -182,6 +182,32 @@ def test_coding_trial_stops_transport_at_model_call_budget(tmp_path, monkeypatch
     assert client.calls == result["model_calls"]
     assert result["terminal_event"] == "TurnBlocked"
     assert not result["validation_ok"]
+
+
+def test_coding_trial_refuses_ineligible_profile_before_transport(tmp_path, monkeypatch):
+    from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+    from kitt.composition.learn import run_coding_trial
+    from kitt.domain.entities import ModelProfile
+    from kitt.security.execution_sandbox import ExecutionSandbox
+
+    if not ExecutionSandbox(tmp_path).is_strong_available("workspace-write"):
+        pytest.skip("Real OS sandbox integration; fail-closed is covered separately")
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+
+    class Client:
+        profile = ModelProfile(backend="local", protocol="openai-compatible", model="fixture")
+        retry_policy = RetryPolicy(RetryConfig(max_retries=0))
+
+        def chat_stream(self, messages, **kwargs):
+            raise AssertionError("ineligible profile must not reach transport")
+
+    result = run_coding_trial(Client(), {
+        "calc.py": "def add(a,b): return a-b\n",
+        "test_calc.py": "import unittest\nfrom calc import add\nclass Tests(unittest.TestCase):\n def test_add(self): self.assertEqual(add(2,3),5)\n",
+    }, "Fix calc.py", "Read and fix the arithmetic.")
+    assert result["model_calls"] == 0
+    assert result["terminal_event"] == "TurnBlocked"
+    assert result["terminal_error"] == "profile 'execute' lacks required tool support"
 
 
 def test_coding_probe_refuses_missing_strong_sandbox_before_model_calls(tmp_path, monkeypatch):

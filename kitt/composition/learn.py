@@ -86,10 +86,12 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
         install_agent_engineering(processor, processor.registry)
         prompt = (f"Implement the following coding task in this disposable fixture.\n{task}\n\n"
                   f"Harness guidance:\n{harness}\n\nKeep test files unchanged. "
-                  "Run python3 -m unittest discover -v to validate the changes.")
+                  "The host will run the unchanged unittest tests after completion. "
+                  "Do not run test commands yourself.")
         command = TurnCommand(conversation["id"], prompt)
         events = list(processor.run_turn(command))
-        requests = [event.payload for event in processor.event_ledger.events(conversation["id"], limit=10000)
+        ledger_events = processor.event_ledger.events(conversation["id"], limit=10000)
+        requests = [event.payload for event in ledger_events
                     if event.event_type == "ModelRequestPrepared"]
         unchanged_tests = all(fs.read_text(path, max_bytes=16000)[0] == text for path, text in tests.items())
         actual_paths = set()
@@ -114,5 +116,8 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
             "unchanged_tests": unchanged_tests, "unchanged_layout": unchanged_layout,
             "files": changed, "initial_validation": asdict(initial),
             "validation": asdict(validation) if validation else None,
+            "wire_observations": [{"event": event.event_type, "payload": event.payload}
+                for event in ledger_events if event.event_type in {
+                    "ShellActionMapped", "ShellActionRejected", "ContextCacheObserved"}],
             "terminal_event": type(events[-1]).__name__ if events else "none",
             "terminal_error": str(getattr(events[-1], "error", getattr(events[-1], "reason", "")))[:2000] if events else ""}

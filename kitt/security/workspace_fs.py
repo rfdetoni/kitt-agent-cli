@@ -6,6 +6,7 @@ import hashlib
 import os
 import secrets
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -742,6 +743,70 @@ class WorkspaceFileSystem:
             return True
         finally:
             os.close(parent_fd)
+
+    def scan_directory(
+        self, rel: str | Path = ".", *, limit: int = 20_000,
+        deadline: float | None = None,
+    ) -> dict:
+        """Bound raw directory work and retain the no-follow filesystem boundary."""
+        parts = self._normalize(rel)
+        relative = "/".join(parts)
+        bounded = max(1, min(int(limit), 20_000))
+        descriptor = None
+        if os.name == "nt":
+            target = self._windows_path(parts)
+            if not self.is_safe_directory(rel):
+                raise NotADirectoryError(str(rel))
+        else:
+            descriptor = self._open_root_fd()
+            try:
+                for component in parts:
+                    next_descriptor = os.open(
+                        component,
+                        os.O_RDONLY | int(getattr(os, "O_DIRECTORY", 0))
+                        | int(getattr(os, "O_NOFOLLOW", 0)) | int(getattr(os, "O_CLOEXEC", 0)),
+                        dir_fd=descriptor,
+                    )
+                    os.close(descriptor)
+                    descriptor = next_descriptor
+            except BaseException:
+                os.close(descriptor)
+                raise
+            target = descriptor
+        entries = []
+        scanned = 0
+        truncated = False
+        try:
+            with os.scandir(target) as iterator:
+                for entry in iterator:
+                    if scanned >= bounded or deadline is not None and time.monotonic() >= deadline:
+                        truncated = True
+                        break
+                    scanned += 1
+                    path = f"{relative}/{entry.name}" if relative else entry.name
+                    try:
+                        if self.relative(path) != path:
+                            continue
+                        entry_stat = entry.stat(follow_symlinks=False)
+                    except (FileNotFoundError, PermissionError):
+                        continue
+                    if self._windows_reparse_point(entry_stat):
+                        continue
+                    if stat.S_ISDIR(entry_stat.st_mode):
+                        kind = "directory"
+                    elif stat.S_ISREG(entry_stat.st_mode):
+                        kind = "file"
+                    else:
+                        continue
+                    entries.append({
+                        "path": path, "type": kind,
+                        "size": entry_stat.st_size if kind == "file" else None,
+                    })
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+        entries.sort(key=lambda item: (item["path"].casefold(), item["path"]))
+        return {"entries": entries, "truncated": truncated, "scanned": scanned}
 
     def list_regular_files(self, rel: str | Path = ".", *, limit: int = 100) -> list[str]:
         parts = self._normalize(rel)

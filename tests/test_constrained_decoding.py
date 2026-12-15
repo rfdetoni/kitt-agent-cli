@@ -84,6 +84,18 @@ class _Gbnf:
         seqs = [self._parse_seq(part.strip()) for part in parts]
         return ("alt", seqs)
 
+    @staticmethod
+    def _class_end(text: str, start: int) -> int:
+        position = start + 1
+        while position < len(text):
+            if text[position] == "\\":
+                position += 2
+            elif text[position] == "]":
+                return position
+            else:
+                position += 1
+        raise ValueError("Unclosed grammar character class")
+
     def _parse_seq(self, text: str):
         items, i = [], 0
         while i < len(text):
@@ -97,7 +109,7 @@ class _Gbnf:
                 atom = ("lit", json.loads(text[i:j + 1]))
                 i = j + 1
             elif text[i] == "[":
-                j = text.index("]", i)
+                j = self._class_end(text, i)
                 atom = ("class", text[i:j + 1])
                 i = j + 1
             elif text[i] == "(":
@@ -108,7 +120,7 @@ class _Gbnf:
                         while text[j] != '"':
                             j += 2 if text[j] == "\\" else 1
                     elif text[j] == "[":
-                        j = text.index("]", j)
+                        j = self._class_end(text, j)
                     elif text[j] == "(":
                         depth += 1
                     elif text[j] == ")":
@@ -421,12 +433,15 @@ def _sse(content: str) -> bytes:
     return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
 
 
-def _capture_openai(monkeypatch, body: bytes):
+def _capture_openai(monkeypatch, body: bytes, content_type=None):
     captured = {}
 
     def fake_urlopen(req, timeout=None):
         captured["payload"] = json.loads(req.data.decode())
-        return _FakeResponse(body)
+        response = _FakeResponse(body)
+        if content_type:
+            response.headers = {"Content-Type": content_type}
+        return response
 
     monkeypatch.setattr(openai_mod, "secure_urlopen", fake_urlopen)
     return captured

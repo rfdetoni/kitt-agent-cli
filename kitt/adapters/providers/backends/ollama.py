@@ -150,6 +150,8 @@ class OllamaAdapter:
     """Adapter for Ollama local daemon (/api/chat, /api/tags, /api/show)."""
 
     def stream(self, request: LLMRequest) -> Iterator[str]:
+        if request.wire_format == "shell":
+            raise ProviderProtocolError("Ollama does not expose the required shell GBNF constraint")
         from kitt.adapters.providers.tool_messages import (
             normalize_ollama_tool_messages, openai_tools_from_definitions,
         )

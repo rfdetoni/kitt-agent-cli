@@ -30,6 +30,7 @@ _MAX_PROFILES = 64
 _MAX_CUSTOM_PROVIDERS = 64
 _MAX_ROUTING = 128
 _PROFILE_FIELDS = {
+    "wire_format",
     "backend", "model", "base_url", "api_key", "credential_ref", "protocol",
     "context_window", "max_output_tokens", "temperature", "supports_tools",
     "supports_json", "supports_grammar", "supports_prompt_cache", "keep_alive", "top_p", "repeat_penalty", "seed", "think", "discovered_context_window", "supports_thinking", "quantization", "request_timeout_seconds",
@@ -254,6 +255,8 @@ class TaskRouter:
                     "request_timeout_seconds": item.get("request_timeout_seconds"),
                     "enforce_local_limits": item.get("enforce_local_limits", True),
                 }
+                if "wire_format" in item:
+                    sanitized_profiles[name]["wire_format"] = item["wire_format"]
                 profiles[name] = ModelProfile(**item)
 
             routing_raw = data.get("routing", {})
@@ -332,6 +335,9 @@ class TaskRouter:
                 "request_timeout_seconds": profile.request_timeout_seconds,
                 "enforce_local_limits": getattr(profile, "enforce_local_limits", True),
             }
+
+            if getattr(profile, "wire_format", "json") != "json":
+                profiles_data[name]["wire_format"] = profile.wire_format
 
         custom, _ = _sanitize_custom_provider_credentials(
             getattr(self.config, "custom_providers", []),

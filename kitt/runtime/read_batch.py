@@ -73,6 +73,9 @@ def execute_read_batch(
                 max_tokens = int(child_args.get('max_tokens', BATCH_READ_DEFAULT_MAX_TOKENS))
                 start_line = int(child_args.get('start_line', 1))
                 end_line = int(child_args.get('end_line', start_line + READ_DEFAULT_WINDOW_LINES - 1))
+                if any(not 0 <= int(child_args[key]) <= BATCH_READ_MAX_WINDOW_LINES
+                       for key in ('limit_lines', 'tail_lines') if key in child_args):
+                    return SafeRuntimeResult(False, 'repo.batch_read', error='read limits exceeded')
             except (ValueError, TypeError):
                 return SafeRuntimeResult(False, 'repo.batch_read', error='invalid read bounds')
             if not 1 <= max_tokens <= BATCH_READ_MAX_TOKENS or start_line < 1 or end_line < start_line or end_line - start_line >= BATCH_READ_MAX_WINDOW_LINES:

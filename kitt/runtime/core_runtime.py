@@ -1533,6 +1533,12 @@ class SafeRuntime:
         )
         if result.success:
             metadata = dict(result.metadata or {})
+            if delegated.get("count_lines") is True:
+                result.context_handles = [f"ctx:file:{delegated.get('path', '')}:count-lines"]
+                metadata["aci_window_lines"] = 0
+                result.metadata = metadata
+                return result
+            start_line = int(metadata.get("start_line", start_line))
             end_line = metadata.get("end_line", delegated.get("end_line", start_line + 99))
             result.context_handles = [
                 f"ctx:file:{delegated.get('path', '')}:{start_line}-{end_line}"
@@ -1544,6 +1550,28 @@ class SafeRuntime:
         return result
 
     def _op_repo_search(self, args, turn_id, origin, security_context):
+        if "path" in args:
+            from kitt.runtime.search_fallback import full_scan_search
+
+            fs = WorkspaceFileSystem(self.root)
+            relative = fs.relative(str(args["path"]))
+            if security_context is not None and not (
+                security_context.allows_path(relative)
+                or security_context.is_ancestor_of_allowed_path(relative)
+            ):
+                raise PermissionError(f"Path '{relative}' is outside the principal path scope")
+            data = full_scan_search(
+                self.root, args,
+                path_allowed=(lambda path: security_context.allows_path(path))
+                if security_context is not None else None,
+                directory_allowed=(lambda path: security_context.allows_path(path)
+                                   or security_context.is_ancestor_of_allowed_path(path))
+                if security_context is not None else None,
+            )
+            return SafeRuntimeResult(True, "repo.search", data=data, metadata={
+                "method": "scanner_scoped", "backend": "scanner",
+                "max_tokens": _runtime_token_budget(args),
+            })
         query = str(args.get("query", args.get("pattern", ""))).strip()
         if not query:
             return SafeRuntimeResult(False, "repo.search", error="query or pattern required")

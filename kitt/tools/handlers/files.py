@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import re
+from array import array
 from typing import Any, Dict
 
 from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
@@ -177,11 +179,43 @@ class ReadFileHandler:
             return ToolResult(False, "", f"File access denied: {exc}")
 
         try:
+            if args.get("count_lines") is True:
+                count = data.content.count(b"\n")
+                output = f"{count} {relative}"
+                if len(output.encode("utf-8")) > max_tokens * 4:
+                    raise ValueError("Output budget cannot fit the count and path")
+                return ToolResult(True, output, bytes_count=len(output.encode("utf-8")), metadata={
+                    "method": "workspace_fs", "output_family": "read",
+                    "path": relative, "newline_count": count, "file_size": data.size,
+                    "mtime_ns": data.mtime_ns, "full_file_hash": data.sha256,
+                    "content_hash": hashlib.sha256(output.encode("utf-8")).hexdigest(),
+                    "hash_scope": "returned_count",
+                })
             text = data.content.decode("utf-8")
-            lines = text.splitlines(keepends=True)
-            offsets = [0]
-            for line in lines: offsets.append(offsets[-1] + len(line.encode("utf-8")))
-            start = min(start_line - 1, len(lines))
+            if args.get("line_mode") == "lf":
+                offsets = array("I", [0])
+                offsets.extend(match.end() for match in re.finditer(b"\n", data.content))
+                if offsets[-1] != len(data.content):
+                    offsets.append(len(data.content))
+            elif args.get("line_mode") is None:
+                lines = text.splitlines(keepends=True)
+                offsets = [0]
+                for line in lines: offsets.append(offsets[-1] + len(line.encode("utf-8")))
+            else:
+                raise ValueError("line_mode must be lf")
+            total_lines = len(offsets) - 1
+            if "tail_lines" in args:
+                count = int(args["tail_lines"])
+                if not 0 <= count <= 5000:
+                    raise ValueError("tail_lines must be between 0 and 5000")
+                start_line = max(1, total_lines - count + 1)
+                end_line = total_lines
+            elif "limit_lines" in args:
+                count = int(args["limit_lines"])
+                if not 0 <= count <= 5000:
+                    raise ValueError("limit_lines must be between 0 and 5000")
+                end_line = start_line + count - 1
+            start = min(start_line - 1, total_lines)
             start_byte = int(args.get("start_byte", offsets[start]))
             if not 0 <= start_byte <= len(data.content): raise ValueError("start_byte outside the file")
             data.content[:start_byte].decode("utf-8")
@@ -190,8 +224,8 @@ class ReadFileHandler:
                 raise ValueError("File changed since the previous page")
             if "start_byte" in args:
                 import bisect
-                start = min(bisect.bisect_right(offsets, start_byte) - 1, len(lines))
-            end = min(end_line if end_line is not None else start + 200, start + 5000, len(lines))
+                start = min(bisect.bisect_right(offsets, start_byte) - 1, total_lines)
+            end = min(end_line if end_line is not None else start + 200, start + 5000, total_lines)
             selected_end = max(start_byte, offsets[end])
             byte_budget = min(max_tokens * 4, requested_max or DEFAULT_MAX_FILE_BYTES)
             stop_byte = min(selected_end, start_byte + byte_budget)
@@ -204,7 +238,7 @@ class ReadFileHandler:
             if stop_byte == start_byte and stop_byte < selected_end:
                 raise ValueError("Output budget cannot fit the next UTF-8 character")
             import bisect
-            returned_end = min(len(lines), bisect.bisect_left(offsets, stop_byte))
+            returned_end = min(total_lines, bisect.bisect_left(offsets, stop_byte))
             partial_line = stop_byte not in offsets
             truncated = stop_byte < len(data.content)
             next_start_line = returned_end + 1 if truncated and not partial_line else None
@@ -218,7 +252,7 @@ class ReadFileHandler:
             "path": relative, "start_line": start + 1, "end_line": returned_end,
             "start_byte": start_byte, "next_start_byte": stop_byte if truncated else None,
             "file_size": data.size, "mtime_ns": data.mtime_ns, "full_file_hash": data.sha256,
-            "total_lines": len(lines), "omitted_lines": max(0, len(lines) - returned_end),
+            "total_lines": total_lines, "omitted_lines": max(0, total_lines - returned_end),
             "next_start_line": next_start_line, "partial_line_truncated": partial_line,
             "estimated_tokens": output_tokens, "raw_estimated_tokens": raw_tokens,
             "output_estimated_tokens": output_tokens, "tokens_saved": max(0, raw_tokens - output_tokens),

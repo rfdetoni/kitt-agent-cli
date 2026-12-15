@@ -30,6 +30,7 @@ from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.router.features import TaskFeatureExtractor
 from kitt.domain.routing import RoutingDecision
 from kitt.domain.tool_protocol import TOOL_CALL_OPEN
+from kitt.domain.providers import FinalResponse, ShellResponse, ProviderProtocolError
 from kitt.tools.safe_python import PYTHON_TOOL_CALL_OPEN
 from kitt.adapters.providers.http_security import TransportCancellation
 from kitt_protocol import KittRequestMetadata
@@ -534,6 +535,23 @@ class TurnModelMixin:
                 )
             if turn_id and self._cancel_requested(turn_id):
                 break
+            if isinstance(full_response, (FinalResponse, ShellResponse)):
+                if chunk:
+                    raise ProviderProtocolError("Provider emitted content after its typed response")
+                continue
+            if isinstance(chunk, (FinalResponse, ShellResponse)):
+                full_response = chunk
+                buffer = ""
+                if not thinking_completed:
+                    thinking_completed = True
+                    yield full_response, ThinkingCompleted(
+                        duration_ms=int((time.time() - (started_at or time.time())) * 1000),
+                        tokens=TokenCounter.count_tokens(thought_text),
+                    )
+                if isinstance(chunk, FinalResponse):
+                    yield full_response, TextDelta(delta=str(chunk))
+                yield full_response, None
+                continue
             full_response += chunk
 
             # 1. Handle reasoning inside <think>...</think> or <thought>...</thought>

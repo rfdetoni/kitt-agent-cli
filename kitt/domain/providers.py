@@ -9,6 +9,14 @@ from enum import Enum
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 
+class FinalResponse(str):
+    """Provider-typed final text that must never be scanned for tool calls."""
+
+
+class ShellResponse(str):
+    """Untrusted shell wire output awaiting authoritative host parsing."""
+
+
 class ProviderDiscoveryStatus(Enum):
     SUCCESS = "SUCCESS"
     AUTH_REQUIRED = "AUTH_REQUIRED"
@@ -175,6 +183,7 @@ class LLMRequest:
     # free text. How a provider enforces that is an adapter detail;
     # with response_schema set the schema describes the action.
     structured_action: bool = False
+    wire_format: str = "json"
     think: Optional[bool] = None
     # Keep assistant <think> blocks on the wire for servers whose
     # prompt cache keys on the exact generated prefix (adapter detail

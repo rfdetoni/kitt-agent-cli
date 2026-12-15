@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
+from kitt.domain.tool_protocol import MAX_TOOL_ARGUMENT_BYTES
 
 import json
 import math
@@ -14,6 +15,8 @@ import urllib.request
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from kitt.domain.providers import (
+    FinalResponse,
+    ShellResponse,
     ModelDescriptor,
     ModelDiscoveryResult,
     ProviderDiscoveryStatus,
@@ -414,9 +417,9 @@ class OpenAIChatAdapter:
                     bridge_from_action_envelope,
                 )
 
-                yield bridge_from_action_envelope(content)
+                yield ShellResponse(content) if request.wire_format == "shell" else bridge_from_action_envelope(content)
             else:
-                yield content
+                yield FinalResponse(content) if request.native_tools and request.tool_definitions else content
 
     def stream(self, request: LLMRequest) -> Iterator[str]:
         from kitt.adapters.providers.tool_messages import (
@@ -452,7 +455,13 @@ class OpenAIChatAdapter:
             payload["prompt_cache_key"] = request.prompt_cache_key[:64]
         if request.max_output_tokens and request.max_output_tokens > 0:
             payload["max_tokens"] = request.max_output_tokens
-        if isinstance(request.response_schema, dict) and request.response_schema:
+        if request.wire_format == "shell":
+            if not request.structured_action or request.native_tools:
+                raise ProviderProtocolError("Shell wire format requires a constrained non-native action request")
+            from kitt.domain.shell_facade import shell_grammar
+
+            payload["grammar"] = shell_grammar()
+        elif isinstance(request.response_schema, dict) and request.response_schema:
             payload["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {"name": "kitt_result", "schema": request.response_schema},
@@ -506,6 +515,7 @@ class OpenAIChatAdapter:
         emit_thinking = request.response_format != "json"
         calls: Dict[int, Dict[str, str]] = {}
         content_parts = []
+        shell_content_bytes = 0
         try:
             try:
                 resp_cm = _open_stream(payload)
@@ -528,7 +538,7 @@ class OpenAIChatAdapter:
                     else:
                         compat_payload["response_format"] = {"type": "json_object"}
                     resp_cm = _open_stream(compat_payload)
-                elif e.code == 400 and "grammar" in payload and request.structured_action:
+                elif e.code == 400 and "grammar" in payload and request.structured_action and request.wire_format != "shell":
                     # Grammar rejected (build without GBNF, parse quirk):
                     # retry once with the equivalent JSON Schema from the
                     # same canonical envelope, subset-sanitized. Never
@@ -562,8 +572,12 @@ class OpenAIChatAdapter:
             with resp_cm as resp:
                 resp_headers = getattr(resp, "headers", None)
                 content_type = str(resp_headers.get("Content-Type", "") or "").lower() if resp_headers else ""
+                shell_http_limit = MAX_TOOL_ARGUMENT_BYTES * 8
                 if "application/json" in content_type and "event-stream" not in content_type:
-                    raw_body = resp.read().decode("utf-8", "replace")
+                    raw_bytes = resp.read(shell_http_limit + 1) if request.wire_format == "shell" else resp.read()
+                    if request.wire_format == "shell" and len(raw_bytes) > shell_http_limit:
+                        raise ProviderProtocolError("Shell HTTP response exceeds the byte limit")
+                    raw_body = raw_bytes.decode("utf-8", "replace")
                     try:
                         parsed_body = json.loads(raw_body)
                     except json.JSONDecodeError as exc:
@@ -573,7 +587,10 @@ class OpenAIChatAdapter:
                     yield from self._emit_non_stream_response(parsed_body, request, tools)
                     return
 
-                for line in resp:
+                lines = iter(lambda: resp.readline(shell_http_limit + 1), b"") if request.wire_format == "shell" else resp
+                for line in lines:
+                    if request.wire_format == "shell" and len(line) > shell_http_limit:
+                        raise ProviderProtocolError("Shell HTTP response exceeds the byte limit")
                     line_str = line.decode("utf-8", "replace").strip()
                     if not line_str.startswith("data:"):
                         continue
@@ -626,6 +643,12 @@ class OpenAIChatAdapter:
                                 yield "</think>"
                                 in_thinking = False
                             if tools or request.structured_action:
+                                if request.wire_format == "shell":
+                                    from kitt.domain.shell_facade import SPEC
+
+                                    shell_content_bytes += len(content.encode("utf-8"))
+                                    if shell_content_bytes > SPEC.max_input_bytes:
+                                        raise ProviderProtocolError("Shell response exceeds the byte limit")
                                 content_parts.append(content)
                             else:
                                 yield content
@@ -705,9 +728,10 @@ class OpenAIChatAdapter:
                     bridge_from_action_envelope,
                 )
 
-                yield bridge_from_action_envelope("".join(content_parts))
+                content = "".join(content_parts)
+                yield ShellResponse(content) if request.wire_format == "shell" else bridge_from_action_envelope(content)
             elif tools and content_parts:
-                yield "".join(content_parts)
+                yield FinalResponse("".join(content_parts))
         except socket.timeout as exc:
             raise ProviderTimeoutError(f"OpenAI request timed out after {request.timeout_seconds}s") from exc
         except urllib.error.HTTPError as e:
