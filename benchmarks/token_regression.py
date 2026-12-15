@@ -115,7 +115,7 @@ def run_benchmark():
             events = list(processor.run_turn(TurnCommand(conversation["id"],
                 "Create file_0.py, file_1.py, file_2.py, file_3.py and file_4.py, "
                 "then read file_0.py through file_3.py to verify the contents.")))
-            _check(isinstance(events[-1], TurnCompleted), 11, events[-1])
+            _check(isinstance(events[-1], TurnCompleted), 11, f"{type(events[-1]).__name__}:{events[-1]!r:.200}")
             _check(len(requests) == 10, 12, len(requests))
             completed = [e for e in events if isinstance(e, ToolCompleted)]
             _check(len(completed) == 9 and all(e.success for e in completed), 13, completed)
@@ -124,7 +124,7 @@ def run_benchmark():
             first_turn_event_reads = list(event_reads)
             followup = list(processor.run_turn(TurnCommand(conversation["id"],
                 "Inspect file_0.py and report whether the previous verification succeeded.")))
-            _check(isinstance(followup[-1], TurnCompleted), 15, followup[-1])
+            _check(isinstance(followup[-1], TurnCompleted), 15, f"{type(followup[-1]).__name__}:{followup[-1]!r:.200}")
             followup_requests = requests[len(first_turn_requests):]
             _check(bool(followup_requests), 16, "Follow-up turn did not reach the provider")
         finally:
@@ -166,7 +166,10 @@ def main():
         # exception class in the notice count as a fallback signal.
         import subprocess as _sp
 
-        code = getattr(exc, "code", None) or {
+        detail = str(exc)
+        kinds = ["TurnFailed", "TurnBlocked", "TurnCancelled", "ToolCompleted"]
+        code = next((21 + i for i, k in enumerate(kinds) if detail.startswith(k)), None)
+        code = code or getattr(exc, "code", None) or {
             AssertionError: 3, _sp.CalledProcessError: 4, KeyError: 5
         }.get(type(exc), 6)
         for index in range(code):
