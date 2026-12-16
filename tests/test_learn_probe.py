@@ -229,6 +229,7 @@ def test_coding_probe_refuses_missing_strong_sandbox_before_model_calls(tmp_path
 
 
 def test_coding_trial_can_correct_failed_completion_within_original_budget(tmp_path, monkeypatch):
+    import json
     from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
     from kitt.composition.learn import run_coding_trial
     from kitt.domain.entities import ModelProfile
@@ -241,7 +242,13 @@ def test_coding_trial_can_correct_failed_completion_within_original_budget(tmp_p
     # test, which isolates the host feedback and original budget accounting.
     monkeypatch.setattr(ExecutionSandbox, "is_strong_available", lambda *args: True)
 
+    real_run = ProcessRunner.run
+
     def run_fixture(self, argv, **kwargs):
+        if argv[:2] == ["sh", "-c"]:
+            kwargs.update(sandbox_profile="full-access", require_strong_sandbox=False,
+                          prefer_docker_toolchain=False)
+            return real_run(self, argv, **kwargs)
         assert argv[-4:] == ["-m", "unittest", "discover", "-v"]
         assert kwargs["require_strong_sandbox"] is True
         correct = "return a+b" in (Path(kwargs["cwd"]) / "calc.py").read_text()
@@ -261,14 +268,14 @@ def test_coding_trial_can_correct_failed_completion_within_original_budget(tmp_p
         def chat_stream(self, messages, **kwargs):
             self.calls += 1
             if self.calls == 1:
-                yield ShellResponse("cat > calc.py <<'EOF'\ndef add(a,b): return 0\nEOF")
+                yield ShellResponse(json.dumps({"type": "shell", "content": "cat > calc.py <<'EOF'\ndef add(a,b): return 0\nEOF"}))
             elif self.calls == 2:
-                yield ShellResponse('final_response "Done."')
+                yield ShellResponse(json.dumps({"type": "final", "content": "Done."}))
             elif self.calls == 3:
                 assert "AssertionError" in str(messages)
-                yield ShellResponse("cat > calc.py <<'EOF'\ndef add(a,b): return a+b\nEOF")
+                yield ShellResponse(json.dumps({"type": "shell", "content": "cat > calc.py <<'EOF'\ndef add(a,b): return a+b\nEOF"}))
             else:
-                yield ShellResponse('final_response "Verified."')
+                yield ShellResponse(json.dumps({"type": "final", "content": "Verified."}))
 
     result = run_coding_trial(Client(), {
         "calc.py": "def add(a,b): return a-b\n",

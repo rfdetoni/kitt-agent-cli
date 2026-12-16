@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.0.0 — open shell scripts
+
+- Replace the shell wire format with a typed JSON envelope for POSIX scripts and final responses; this is incompatible with previous shell formats.
+- Compact process output using the native optimizer.
+- Respect the configured autonomy policy for valid shell commands.
+
 ## 1.2.0 — context resilience and efficiency
 
 - Detect provider context-overflow errors (HTTP 413/400/422 and inline stream errors) and retry once with a calibrated budget.

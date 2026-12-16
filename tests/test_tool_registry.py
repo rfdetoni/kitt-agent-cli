@@ -44,14 +44,14 @@ class TestToolRegistry(unittest.TestCase):
         self.assertFalse(res.success)
         self.assertIn("not enabled", res.error)
 
-    def test_execute_tool_policy_denial(self):
+    def test_execute_tool_requests_approval_under_supervised_policy(self):
         res = self.registry.execute_tool(
             "run_command",
             {"argv": ["rm", "-rf", "/"]},
             enabled_tools=["run_command"],
         )
         self.assertFalse(res.success)
-        self.assertIn("denied by PolicyEngine", res.error)
+        self.assertTrue(res.requires_approval)
 
     def test_run_command_rejects_legacy_command_contract(self):
         res = self.registry.execute_tool(

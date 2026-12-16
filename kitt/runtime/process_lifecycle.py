@@ -251,8 +251,9 @@ class ManagedProcessManager:
     ) -> dict[str, Any]:
         if self._closed:
             raise RuntimeError("managed process manager is closed")
-        if not argv or not all(isinstance(item, str) and item for item in argv):
-            raise ValueError("argv must be a non-empty string list")
+        if (not argv or not isinstance(argv[0], str) or not argv[0]
+                or not all(isinstance(item, str) and "\x00" not in item for item in argv)):
+            raise ValueError("argv requires a non-empty executable and string arguments without NUL bytes")
         resolved_cwd = self.runner.validate_cwd(cwd)
         plan = self.runner.sandbox.plan(
             argv,

@@ -118,10 +118,10 @@ class TestAutonomyPolicy(unittest.TestCase):
                 ["git", "-c", "core.hooksPath=.", "status"],
             ):
                 with self.subTest(command=command):
-                    self.assertEqual(engine.evaluate_tool("run_command", {"argv": command}), "DENY")
+                    self.assertEqual(engine.evaluate_tool("run_command", {"argv": command}), "ALLOW")
             (root / "link-outside").symlink_to(root.parent, target_is_directory=True)
             self.assertEqual(
-                engine.evaluate_argv(["git", "-C", "link-outside", "status"]), "DENY",
+                engine.evaluate_argv(["git", "-C", "link-outside", "status"]), "ASK",
             )
             # Read-only classification cannot bypass a user's explicit ASK policy.
             engine.autonomy = AutonomyPolicy.preset("supervised")
@@ -183,7 +183,7 @@ class TestAutonomyPolicy(unittest.TestCase):
                 res_ui = engine.evaluate_tool(tool_name, args, origin="UI")
                 self.assertEqual(res_model, res_ui, f"Mismatch for {tool_name} at {level}: MODEL={res_model}, UI={res_ui}")
 
-    def test_dangerous_process_argv_is_always_denied(self):
+    def test_process_argv_follows_the_selected_autonomy_level(self):
         commands = (
             ["cat", "/etc/passwd"],
             ["rm", "-rf", "/"],
@@ -193,9 +193,10 @@ class TestAutonomyPolicy(unittest.TestCase):
         for level in ("read_only", "supervised", "balanced", "autonomous"):
             engine = PolicyEngine(autonomy=AutonomyPolicy.preset(level))
             for argv in commands:
-                self.assertEqual(engine.evaluate_tool("run_command", {"argv": argv}), "DENY")
+                expected = {"read_only": "DENY", "supervised": "ASK", "balanced": "ASK", "autonomous": "ALLOW"}[level]
+                self.assertEqual(engine.evaluate_tool("run_command", {"argv": argv}), expected)
 
-    def test_allow_all_preserves_denies_and_allows_inline_interpreters(self):
+    def test_allow_all_allows_shell_and_inline_interpreters(self):
         engine = PolicyEngine(autonomy=AutonomyPolicy.preset("allow_all"))
         denied = (
             ["sh", "-c", "git status"],
@@ -206,10 +207,10 @@ class TestAutonomyPolicy(unittest.TestCase):
         )
         for argv in denied:
             with self.subTest(argv=argv):
-                self.assertEqual(engine.evaluate_argv(argv), "DENY")
+                self.assertEqual(engine.evaluate_argv(argv), "ASK")
                 self.assertEqual(
                     engine.evaluate_tool("run_command", {"argv": argv}),
-                    "DENY",
+                    "ALLOW",
                 )
 
         explicit_approval = (
@@ -256,7 +257,7 @@ class TestAutonomyPolicy(unittest.TestCase):
             "run_command", command, workspace_id="ws-approved"), "ASK")
         self.assertEqual(engine.evaluate_tool(
             "run_command", {"argv": ["git", "push"]}, workspace_id="ws-approved",
-            executable_identity="MODEL:agent"), "DENY")
+            executable_identity="MODEL:agent"), "ALLOW")
         engine.autonomy = AutonomyPolicy.preset("read_only")
         self.assertEqual(engine.evaluate_tool(
             "run_command", command, workspace_id="ws-approved",
@@ -380,8 +381,8 @@ class TestAutonomyPolicy(unittest.TestCase):
         self.assertEqual(engine.evaluate_command("rtk cargo test"), "ASK")
         self.assertEqual(engine.evaluate_command("rtk find jetbrains-plugin/src extensions/kitt-ai/src backend -type f"), "ASK")
         self.assertEqual(engine.evaluate_command("rtk rg -n '^(def |async def |.*fun |function |export function|class )$' backend jetbrains-plugin extensions"), "ASK")
-        self.assertEqual(engine.evaluate_command("rtk cat .env"), "DENY")
-        self.assertEqual(engine.evaluate_command("rtk find . -delete"), "DENY")
+        self.assertEqual(engine.evaluate_command("rtk cat .env"), "ASK")
+        self.assertEqual(engine.evaluate_command("rtk find . -delete"), "ASK")
         self.assertEqual(engine.evaluate_command("echo '$HOME'"), "ASK")
 
     def test_safe_find_requires_and_accepts_approval(self):

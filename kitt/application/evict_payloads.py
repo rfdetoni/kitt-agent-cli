@@ -56,21 +56,21 @@ def compact_executed_tool_calls(
             continue
         try:
             if shell_wire:
-                # Only the exact, confirmed shell write is eligible. Never
-                # interpret fenced text or a final answer as a mutation.
+                # Only a confirmed shell execution is eligible. Shell syntax
+                # does not reveal whether an action mutated a file.
                 if not result.startswith(("kitt_runtime result from the host.\nHOST_STATUS: success\n",
                                           HOST_MESSAGE_MARKER + "\nkitt_runtime result from the host.\nHOST_STATUS: success\n")):
                     continue
-                from kitt.domain.shell_facade import SPEC, parse_shell_action
-                if not content.startswith(SPEC.write.prefix):
+                from kitt.domain.shell_facade import parse_shell_response
+                action = parse_shell_response(content)
+                if isinstance(action, str):
                     continue
-                action = parse_shell_action(content)
                 call = ("kitt_runtime", {"operation": action.operation, "arguments": action.arguments})
             else:
                 call = parse_tool_call(content, explicit_only=True)
         except ValueError:
             continue
-        if call is None or not is_file_mutation(*call):
+        if call is None or (not shell_wire and not is_file_mutation(*call)):
             continue
         name, arguments = call
         operation = arguments.get("operation", name)
@@ -82,7 +82,7 @@ def compact_executed_tool_calls(
         receipt = {"op": operation, "path": redact_secret_text(str(args.get("path", ""))),
             "sha256": digest, "artifact_id": "art_" + "0" * 32, "status": "executed",
             "preview": _excerpt(redacted, max(32, max_excerpt_chars)),
-            "recover": ("Read current file with cat; original action retained by host"
+            "recover": ("Original action retained by host"
                         if shell_wire else "artifacts.hydrate artifact_id, offset, max_bytes")}
         if shell_wire and TokenCounter.count_tokens(
             "[KITT TOOL CALL RECEIPT]\n" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))

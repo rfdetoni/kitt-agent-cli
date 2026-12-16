@@ -90,7 +90,7 @@ def test_shell_write_receipt_requires_confirmed_host_success_and_offloads_exact_
     with db.get_connection() as conn:
         workspace = conn.execute("SELECT workspace_id FROM conversations WHERE id=?", (conversation,)).fetchone()[0]
     store = ArtifactStore(str(tmp_path), db)
-    original = "cat > file.py <<'EOF'\n" + "x" * 8000 + "\nEOF"
+    original = json.dumps({"type": "shell", "content": "cat > file.py <<'EOF'\n" + "x" * 8000 + "\nEOF"})
     call = {"role": "assistant", "content": original}
     result = {"role": "user", "content": "kitt_runtime result from the host.\nHOST_STATUS: error\nfailed"}
     messages = [call, result]
@@ -102,7 +102,7 @@ def test_shell_write_receipt_requires_confirmed_host_success_and_offloads_exact_
         result["content"] = "kitt_runtime result from the host.\nHOST_STATUS: success\nwritten"
         assert compact_executed_tool_calls(messages, **kwargs) == 1
         receipt = json.loads(call["content"].split("\n", 1)[1])
-        assert receipt["path"] == "file.py" and receipt["op"] == "repo.write_file"
+        assert receipt["path"] == "" and receipt["op"] == "process.run"
         assert store.read_text(receipt["artifact_id"]) == original
         assert "artifacts.hydrate" not in receipt["recover"]
         assert compact_executed_tool_calls(messages, **kwargs) == 0

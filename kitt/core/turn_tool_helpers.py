@@ -530,7 +530,7 @@ def _tool_feedback_suffix(discovery_streak: int, tool_calls: int, operation: str
             return (
                 '\n[KITT DISCOVERY CHECKPOINT] Reuse previous host receipts. '
                 'Do not repeat discovery commands; edit the target file or reply with '
-                'final_response "summary" when done or blocked.'
+                '{"type":"final","content":"summary"} when done or blocked.'
             )
         return ("\n[KITT DISCOVERY CHECKPOINT] Reuse previous host receipts. "
                 "If several independent lookups remain, use the existing read-only "

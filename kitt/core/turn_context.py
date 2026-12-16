@@ -244,6 +244,11 @@ class TurnContextMixin:
             ctx_profile_name, ctx_profile = specialist
             execution_profile = ctx_profile
         execution_client_profile = getattr(self.execution_client, "profile", None)
+        shell_process = (
+            getattr(execution_profile, "wire_format", "json") == "shell"
+            and getattr(getattr(self.registry.policy, "autonomy", None),
+                        "level", "supervised") != "read_only"
+        )
         llm_first_reverse_proxy = (
             _reverse_proxy_identity(execution_profile) is not None
             or _reverse_proxy_identity(execution_client_profile) is not None
@@ -270,7 +275,7 @@ class TurnContextMixin:
                         "memory_recall",
                     ],
                 )
-            role_policy = resolve_agent_role(cmd, task)
+            role_policy = resolve_agent_role(cmd, task, shell_process=shell_process)
             plan = replace(
                 plan,
                 enabled_tools=restrict_tools(
@@ -410,7 +415,7 @@ class TurnContextMixin:
         elif "calculate" not in task.actions:
             plan.enabled_tools = [tool for tool in plan.enabled_tools if tool != "python_compute"]
 
-        role_policy = resolve_agent_role(cmd, task)
+        role_policy = resolve_agent_role(cmd, task, shell_process=shell_process)
         plan = replace(
             plan,
             enabled_tools=restrict_tools(
@@ -1025,10 +1030,9 @@ class TurnContextMixin:
         )
         if _small_local and live_context:
             if shell_wire:
-                from kitt.domain.shell_facade import SPEC as _SHELL_SPEC
-
                 _guidance = (
-                    f'Reply with one virtual command per turn, or {_SHELL_SPEC.final_prefix}"summary" when done.'
+                    'Reply with {"type":"shell","content":"script"} or '
+                    '{"type":"final","content":"summary"} when done.'
                 )
             else:
                 _guidance = render_weak_model_guidance(

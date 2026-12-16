@@ -275,8 +275,9 @@ class ProcessRunner:
         autonomous_git_write: bool = False,
         prefer_docker_toolchain: bool = False,
     ) -> ProcessResult:
-        if not argv or not all(isinstance(x, str) and x for x in argv):
-            raise ValueError("argv must be a non-empty string list")
+        if (not argv or not isinstance(argv[0], str) or not argv[0]
+                or not all(isinstance(x, str) and "\x00" not in x for x in argv)):
+            raise ValueError("argv requires a non-empty executable and string arguments without NUL bytes")
         if cancellation is not None:
             cancellation.raise_if_cancelled()
         timeout_seconds = max(1, min(int(timeout_seconds), 3600))

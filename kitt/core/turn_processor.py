@@ -1301,6 +1301,13 @@ class TurnProcessor(
                 cmd, exe_client, exe_profile
             )
             planned_authorities = list(plan.enabled_tools)
+            role_policy = getattr(self, "_agent_role_policies", {}).get(cmd.turn_id)
+            if (getattr(exe_profile, "wire_format", "json") == "shell"
+                    and cmd.mode not in {"plan", "ask"}
+                    and getattr(getattr(self.registry.policy, "autonomy", None), "level", "supervised") != "read_only"
+                    and (role_policy is None or role_policy.allows_tool("run_command"))
+                    and "run_command" not in planned_authorities):
+                planned_authorities.append("run_command")
             for authority in browser_authorities:
                 if authority not in planned_authorities:
                     planned_authorities.append(authority)

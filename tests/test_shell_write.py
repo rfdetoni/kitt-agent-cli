@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 import pytest
@@ -7,6 +8,7 @@ from kitt.domain.shell_facade import SPEC, ShellFacadeError, parse_shell_action,
 from kitt.runtime.safe_runtime import SafeRuntime
 from kitt.security.capabilities import CAP_REPO_READ, CAP_REPO_WRITE
 from kitt.tools.registry import ToolRegistry
+from kitt.tools.process_runner import ProcessRunner
 from tests.test_constrained_decoding import _Gbnf
 
 
@@ -16,17 +18,14 @@ from tests.test_constrained_decoding import _Gbnf
 def test_write_envelope_preserves_literal_body_and_matches_grammar(body, newline):
     raw = "cat > 'a b.txt' <<'EOF'" + newline + body + "EOF" + newline
     action = parse_shell_action(raw)
-    assert action.operation == "repo.write_file"
-    assert action.arguments == {"path": "a b.txt", "content": body}
-    assert _Gbnf(shell_grammar()).match(raw)
+    assert action.operation == "process.run"
+    assert action.arguments == {"argv": ["sh", "-c", raw]}
+    assert _Gbnf(shell_grammar()).match(json.dumps({"type": "shell", "content": raw}))
 
 
 @pytest.mark.parametrize("raw", [
-    "cat > a <<EOF\nbody\nEOF", "cat > a <<'EOF'\nbody", "cat > a <<'EOF'\nEOF\nEOF",
-    "cat > a <<'EOF'\nEOF\nls", "cat > ../a <<'EOF'\nEOF", "cat > /a <<'EOF'\nEOF",
-    "cat > a b <<'EOF'\nEOF", "cat >> a <<'EOF'\nEOF", "cat > a <<'EOF'\n\ud800\nEOF",
+    "cat > a <<'EOF'\n\ud800\nEOF",
     "cat > a <<'EOF'\n" + "x" * SPEC.max_input_bytes + "\nEOF",
-    "cat > a <<'EOF'\n" + "\t" * 33000 + "\nEOF",
     "cat > a <<'EOF'\nhello\x00world\nEOF",
 ])
 def test_write_rejects_invalid_envelopes_and_both_byte_limits(raw):
@@ -40,7 +39,9 @@ def test_write_keeps_capability_approval_single_use_and_containment(tmp_path):
     registry.policy.autonomy = AutonomyPolicy.preset("supervised")
     runtime = SafeRuntime(tmp_path, "ws", "conv", tool_registry=registry)
     body = "hello\n; rm -rf /\n$(whoami)\n`id`\n"
-    action = parse_shell_action("cat > data.txt <<'EOF'\n" + body + "EOF")
+    # Direct repository writes retain their own capability and approval rules.
+    from kitt.domain.shell_facade import ShellAction
+    action = ShellAction("write", "repo.write_file", {"path": "data.txt", "content": body})
     try:
         denied = runtime.execute(action.operation, action.arguments, effective_capabilities={CAP_REPO_READ})
         assert not denied.success and not (tmp_path / "data.txt").exists()
@@ -64,9 +65,17 @@ def test_write_keeps_capability_approval_single_use_and_containment(tmp_path):
                                   expected_approval_id="write-approval")
         assert not reused.success
         (tmp_path / "outside-link").symlink_to(tmp_path.parent, target_is_directory=True)
-        escaped = parse_shell_action("cat > outside-link/escape.txt <<'EOF'\nhello\nEOF")
+        escaped = ShellAction("write", "repo.write_file", {"path": "outside-link/escape.txt", "content": "hello\n"})
         result = runtime.execute(escaped.operation, escaped.arguments, effective_capabilities={CAP_REPO_WRITE},
                                  turn_id="write-turn", origin="MODEL")
         assert not result.success and not (tmp_path.parent / "escape.txt").exists()
     finally:
         registry.close()
+
+
+def test_shell_heredoc_writes_literal_body(tmp_path):
+    body = "hello\n; rm -rf /\n$(whoami)\n`id`\n"
+    action = parse_shell_action("cat > data.txt <<'EOF'\n" + body + "EOF\n")
+    result = ProcessRunner(str(tmp_path)).run(action.arguments["argv"])
+    assert result.returncode == 0
+    assert (tmp_path / "data.txt").read_text() == body

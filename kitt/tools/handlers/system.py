@@ -221,12 +221,13 @@ class RunCommandHandler:
         if (
             not isinstance(raw_argv, list)
             or not raw_argv
-            or not all(isinstance(item, str) and item and "\x00" not in item for item in raw_argv)
+            or not isinstance(raw_argv[0], str) or not raw_argv[0]
+            or not all(isinstance(item, str) and "\x00" not in item for item in raw_argv)
         ):
             return ToolResult(
                 False,
                 "",
-                "process.run requires argv as a non-empty array of non-empty strings.",
+                "process.run requires a non-empty executable and string arguments without NUL bytes.",
             )
         argv = list(raw_argv)
 

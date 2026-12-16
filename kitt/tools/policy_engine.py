@@ -463,13 +463,21 @@ class PolicyEngine:
         if (
             not isinstance(argv, (list, tuple))
             or not argv
-            or not all(isinstance(arg, str) and arg and "\x00" not in arg for arg in argv)
+            or not isinstance(argv[0], str) or not argv[0]
+            or not all(isinstance(arg, str) and "\x00" not in arg for arg in argv)
         ):
             return "DENY"
         if sum(len(arg) for arg in argv) > 65536:
             return "DENY"
 
-        argv = list(argv)
+        decision = self._classify_argv(list(argv))
+        # Valid commands remain subject to user-selected approval and the
+        # execution sandbox; classification alone must not block shell syntax.
+        if decision == "DENY":
+            return "ASK"
+        return decision
+
+    def _classify_argv(self, argv: list[str]) -> Permission:
         executable = Path(argv[0]).name.lower()
         if executable == "rtk":
             if len(argv) > 1 and argv[1] == "proxy":

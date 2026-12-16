@@ -1,5 +1,17 @@
 # Shell facade: implementation and evaluation
 
+**Current behavior (`kitt-shell/v3`):** The shell wire format carries POSIX
+shell scripts in a JSON envelope `{"type":"shell","content":"script"}` and runs them through `sh -c` using the governed `process.run`
+operation. Each action starts a fresh shell. Pipes, expansions, redirects,
+heredocs and multiline scripts are handled by the system shell. Process
+capabilities, sandboxing, timeouts and output limits still apply. The grammar
+limits transport to non-NUL text; it does not validate shell syntax. The
+Final answers use `{"type":"final","content":"summary"}`. No shell command
+prefix is reserved. This format replaces the incompatible v1 and v2 formats.
+
+The evaluation below describes the previous, closed `kitt-shell/v1` dialect;
+its implementation details and measurements do not describe v2.
+
 Status: **Phases 1–4 evaluated; JSON retained as default (`wire_format: "json"`); `shell` remains explicit opt-in only; Phase 6 LoRA forbidden (not triggered)**.
 The parser is connected through an opt-in provider route (`ModelProfile.wire_format = "shell"`).
 JSON remains the default; no production profile, model, personal config, or quantization was changed.

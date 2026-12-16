@@ -372,12 +372,13 @@ class SafeRuntime:
             argv = args.get("argv")
             if (
                 not isinstance(argv, list) or not argv
-                or not all(isinstance(arg, str) and arg and "\x00" not in arg for arg in argv)
+                or not isinstance(argv[0], str) or not argv[0]
+                or not all(isinstance(arg, str) and "\x00" not in arg for arg in argv)
             ):
                 return self._result(
                     start, SafeRuntimeResult(
                         False, op,
-                        error=f"{op} requires argv as a non-empty array of non-empty strings; nested arrays are invalid.",
+                        error=f"{op} requires a non-empty executable and string arguments without NUL bytes; nested arrays are invalid.",
                     ),
                 )
 
@@ -1042,8 +1043,9 @@ class SafeRuntime:
             return SafeRuntimeResult(False, "sandbox.run", error="Unsupported sandbox.run arguments")
         argv = args.get("argv")
         if (not isinstance(argv, list) or not argv
-                or not all(isinstance(x, str) and x and "\\x00" not in x for x in argv)):
-            return SafeRuntimeResult(False, "sandbox.run", error="argv must be non-empty strings")
+                or not isinstance(argv[0], str) or not argv[0]
+                or not all(isinstance(x, str) and "\x00" not in x for x in argv)):
+            return SafeRuntimeResult(False, "sandbox.run", error="argv requires a non-empty executable and string arguments without NUL bytes")
         if type(args.get("network", False)) is not bool:
             return SafeRuntimeResult(False, "sandbox.run", error="network must be boolean")
         try:
@@ -1112,14 +1114,41 @@ class SafeRuntime:
                 "Use workspace-scoped repo.list or inspect known toolchain locations; "
                 "do not repeat a broad host filesystem search."
             )
+        from types import SimpleNamespace
+        from kitt.tools.handlers import ToolContext
+        from kitt.tools.handlers.system import _optimized_process_output
+
+        context = ToolContext(
+            registry=self.registry, turn_id=turn_id,
+            conversation_id=getattr(self, "conversation_id", ""),
+            workspace_id=getattr(self, "workspace_id", ""), origin="MODEL",
+        )
+        streams = {}
+        compacted = False
+        for name in ("stdout", "stderr"):
+            value = getattr(result, name, "") or ""
+            stream_result = SimpleNamespace(
+                stdout=value if name == "stdout" else "",
+                stderr=value if name == "stderr" else "",
+                returncode=result.returncode,
+                truncated=result.truncated,
+                stdout_total_bytes=getattr(result, "stdout_total_bytes", len(value.encode())) if name == "stdout" else 0,
+                stderr_total_bytes=getattr(result, "stderr_total_bytes", len(value.encode())) if name == "stderr" else 0,
+            )
+            streams[name], stream_metadata, changed = _optimized_process_output(
+                context, argv, stream_result, 1200,
+            )
+            if stream_metadata:
+                metadata[f"{name}_optimization"] = stream_metadata
+            compacted |= changed
         return SafeRuntimeResult(
             success, "sandbox.run",
             data={
-                "stdout": result.stdout, "stderr": result.stderr,
+                "stdout": streams["stdout"], "stderr": streams["stderr"],
                 "returncode": result.returncode,
                 "timed_out": result.timed_out,
                 "cancelled": result.cancelled,
-                "truncated": result.truncated,
+                "truncated": result.truncated or compacted,
                 "sandbox": result.sandbox_backend,
             },
             error=error, metadata=metadata,

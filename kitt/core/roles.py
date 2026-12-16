@@ -170,7 +170,7 @@ POLICIES: dict[AgentRole, AgentRolePolicy] = {
 }
 
 
-def resolve_agent_role(cmd: Any, task: Any) -> AgentRolePolicy:
+def resolve_agent_role(cmd: Any, task: Any, *, shell_process: bool = False) -> AgentRolePolicy:
     explicit_role = getattr(cmd, "agent_role", None)
     if explicit_role is not None:
         return POLICIES[AgentRole(explicit_role)]
@@ -179,6 +179,8 @@ def resolve_agent_role(cmd: Any, task: Any) -> AgentRolePolicy:
     intent = str(getattr(raw_intent, "value", raw_intent) or "").upper()
     if mode == "plan":
         return POLICIES[AgentRole.ARCHITECT]
+    if shell_process and mode != "ask" and getattr(cmd, "security_context", None) is None:
+        return POLICIES[AgentRole.IMPLEMENT]
     if mode == "ask" or intent == "ASK":
         return POLICIES[AgentRole.DISCOVER]
     if intent == "REVIEW":

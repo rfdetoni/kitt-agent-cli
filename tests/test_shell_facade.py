@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import ast
 import hashlib
-import inspect
 import json
 import os
 import random
@@ -11,12 +9,9 @@ from unittest.mock import patch
 
 import pytest
 
-from kitt.domain import shell_facade
 from kitt.domain.shell_facade import (
-    SPEC, ShellFacadeError, parse_shell_action, shell_contract, shell_grammar,
-    shell_reference,
+    ShellFacadeError, parse_shell_action, shell_grammar,
 )
-from kitt.runtime.operations import OPERATION_SPECS
 from kitt.runtime.safe_runtime import SafeRuntime
 from kitt.security.capabilities import CAP_REPO_READ, CAP_REPO_SEARCH
 from kitt.security.context import ExecutionSecurityContext
@@ -25,102 +20,24 @@ from kitt.security.workspace_mutations import list_entries
 from kitt.tools.registry import ToolRegistry
 
 
-@pytest.mark.parametrize("text,operation,subset,numbered", [
-    ("ls", "repo.list", {"path": "."}, False),
-    ("ls src", "repo.list", {"path": "src"}, False),
-    ("cat -n 'café file.py'\r\n", "repo.read", {"path": "café file.py"}, True),
-    ("head file", "repo.read", {"limit_lines": 10}, False),
-    ("head -n 0 file", "repo.read", {"limit_lines": 0}, False),
-    ("head -n 5000 file", "repo.read", {"limit_lines": 5000}, False),
-    ("tail -n 3 file", "repo.read", {"tail_lines": 3}, False),
-    ("grep -n -i -r ' TODO ' src", "repo.search",
-     {"query": " TODO ", "path": "src", "regex": False, "case_sensitive": False, "recursive": True}, True),
-    ("grep 'a.*b' file", "repo.search", {"query": "a.*b", "regex": False}, False),
-    ("find . -name '*.py' -type f", "repo.list",
-     {"name_pattern": "*.py", "entry_type": "file", "include_root": True}, False),
-    ("find src -type d", "repo.list", {"entry_type": "directory"}, False),
-    ("sed -n '2,4p' file", "repo.read", {"start_line": 2, "end_line": 4}, False),
-    ("wc -l file", "repo.read", {"count_lines": True}, False),
-])
-def test_commands_map_to_real_operations(text, operation, subset, numbered):
-    action = parse_shell_action(text)
-    assert action.operation == operation
-    assert subset.items() <= action.arguments.items()
-    assert action.line_numbers is numbered
-    assert OPERATION_SPECS[action.operation].required_capability in {CAP_REPO_READ, CAP_REPO_SEARCH}
-    assert action.arguments["max_tokens"] == SPEC.max_output_tokens
-
-
-@pytest.mark.parametrize("text", [
-    "", " ", "bash -c true", "rm -rf .", "env cat file", "A=x cat file",
-    "cat file; rm -rf .", "cat file | wc -l", "ls && cat file", "ls || cat file",
-    "cat $(whoami)", "cat `whoami`", "cat $HOME", "cat ${PATH}",
-    "cat > file", "cat < file", "cat >> file", "cat 2> file",
-    "cat > file <<EOF\nbody\nEOF\n", "cat file\nls", "cat file\rls", "ls\n\r\n",
-    "cat ../secret", "cat /etc/passwd", "cat 'a/../../secret'", "cat C:/secret",
-    "cat ~root/file", "cat *.py", "cat a\\ b", "cat 'a\\..\\secret'",
-    "cat 'unclosed", "cat '\x00file'", "cat '\x1bfile'", "cat '\ud800'",
-    "cat file another", "ls -a", "cat -A file", "head -c 12 file",
-    "head -n -1 file", "head -n 5001 file", "head -n 9999999999 file",
-    "tail -f file", "grep --include='*.py' TODO .", "grep -E TODO .",
-    "grep -n -n TODO .", "grep -i", "grep '' .", "grep '" + "x" * 257 + "' .",
-    "find . -exec cat file", "find . -type l", "find . -name",
-    "sed -i '1,2p' file", "sed '1,2p' file", "sed -n '0,2p' file",
-    "sed -n '3,1p' file", "sed -n '1,5001p' file", "sed -n '1p' file",
-    "wc file", "wc -c file", "cat '" + "x" * 4097 + "'",
-    "cat '" + "é" * 33_000 + "'", "cat " + "a " * 18,
-])
-def test_rejects_unknown_syntax_injection_and_bounds(text):
-    with pytest.raises(ShellFacadeError) as rejected:
-        parse_shell_action(text)
-    assert len(str(rejected.value).encode("utf-8")) <= 256
-
-
-def test_unknown_flags_teach_only_the_closed_dialect():
-    with pytest.raises(ShellFacadeError, match="unknown flag -X for grep; allowed: -n -i -r"):
-        parse_shell_action("grep -X TODO .")
-
-
-@pytest.mark.parametrize("value", [None, b"ls", 123, {}, [], True])
-def test_nontext_is_rejected(value):
+@pytest.mark.parametrize("value", [None, b"ls", 123, {}, [], True, "", "echo \x00", "echo \ud800"])
+def test_invalid_shell_text_is_rejected(value):
     with pytest.raises(ShellFacadeError):
         parse_shell_action(value)
 
 
-def test_seeded_fuzz_is_total_and_never_spawns():
+def test_shell_fuzz_is_total_and_never_spawns():
     generator = random.Random(731_2026)
     alphabet = "ab 012-_'\";|&$()`<>\\/*?[]\n\r\t\x00é\u2028\ud800"
-    prefixes = ["", *[command.name + " " for command in SPEC.commands]]
-    with patch("subprocess.Popen", side_effect=AssertionError("facade must never spawn")):
-        for unused in range(10_000):
-            text = generator.choice(prefixes) + "".join(
-                generator.choice(alphabet) for unused_character in range(generator.randrange(100))
-            )
+    with patch("subprocess.Popen", side_effect=AssertionError("parsing must not spawn")):
+        for _ in range(10000):
+            text = "".join(generator.choice(alphabet) for _ in range(generator.randrange(100)))
             try:
                 action = parse_shell_action(text)
             except ShellFacadeError:
                 continue
-            assert action.operation in {"repo.read", "repo.list", "repo.search"}
-            assert len(json.dumps(action.arguments).encode()) <= SPEC.max_input_bytes
-
-
-def test_spec_generates_all_surfaces_without_execution_imports():
-    tree = ast.parse(inspect.getsource(shell_facade))
-    imports = [node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
-    imports += [alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names]
-    assert set(imports) <= {"__future__", "json", "re", "shlex", "dataclasses", "pathlib", "typing", "kitt_protocol"}
-    for command in SPEC.commands:
-        assert f'"{command.name}"' in shell_grammar()
-        assert command.name in shell_contract()
-        assert f"`{command.name}`" in shell_reference()
-        assert command.operation in OPERATION_SPECS
-    assert {command.name for command in SPEC.commands} == {"ls", "cat", "head", "tail", "grep", "find", "sed", "wc"}
-    first = parse_shell_action("head file")
-    first.arguments["limit_lines"] = 99
-    assert parse_shell_action("head file").arguments["limit_lines"] == 10
-    document = (Path(__file__).resolve().parents[1] / "docs" / "SHELL_FACADE.md").read_text()
-    generated = document.split("<!-- BEGIN GENERATED SHELL DIALECT -->\n", 1)[1]
-    assert generated.split("\n<!-- END GENERATED SHELL DIALECT -->", 1)[0] == shell_reference()
+            assert action.operation == "process.run"
+            assert action.arguments["argv"] == ["sh", "-c", text]
 
 
 @pytest.fixture
@@ -132,22 +49,21 @@ def runtime(tmp_path):
         registry.close()
 
 
-def execute(runtime, text, **kwargs):
-    action = parse_shell_action(text)
-    return runtime.execute(
-        action.operation, action.arguments,
-        effective_capabilities={CAP_REPO_READ, CAP_REPO_SEARCH}, **kwargs,
-    )
+def execute(runtime, action, **kwargs):
+    operation, arguments = action
+    return runtime.execute(operation, arguments,
+                           effective_capabilities={CAP_REPO_READ, CAP_REPO_SEARCH}, **kwargs)
+
 
 
 @pytest.mark.parametrize("command,expected,start,end", [
-    ("cat -n data", "one\r\ntwo\u2028still two\nthree", 1, 3),
-    ("head -n 1 data", "one\r\n", 1, 1),
-    ("tail -n 1 data", "three", 3, 3),
-    ("tail -n 2 data", "two\u2028still two\nthree", 2, 3),
-    ("tail -n 0 data", "", 4, 3),
-    ("head -n 0 data", "", 1, 0),
-    ("sed -n '2,2p' data", "two\u2028still two\n", 2, 2),
+    (('repo.read', {'line_mode': 'lf', 'limit_lines': 100, 'path': 'data', 'max_tokens': 800}), "one\r\ntwo\u2028still two\nthree", 1, 3),
+    (('repo.read', {'line_mode': 'lf', 'limit_lines': 1, 'path': 'data', 'max_tokens': 800}), "one\r\n", 1, 1),
+    (('repo.read', {'line_mode': 'lf', 'tail_lines': 1, 'path': 'data', 'max_tokens': 800}), "three", 3, 3),
+    (('repo.read', {'line_mode': 'lf', 'tail_lines': 2, 'path': 'data', 'max_tokens': 800}), "two\u2028still two\nthree", 2, 3),
+    (('repo.read', {'line_mode': 'lf', 'tail_lines': 0, 'path': 'data', 'max_tokens': 800}), "", 4, 3),
+    (('repo.read', {'line_mode': 'lf', 'limit_lines': 0, 'path': 'data', 'max_tokens': 800}), "", 1, 0),
+    (('repo.read', {'line_mode': 'lf', 'start_line': 2, 'end_line': 2, 'path': 'data', 'max_tokens': 800}), "two\u2028still two\n", 2, 2),
 ])
 def test_read_ranges_are_real_lf_ranges(runtime, tmp_path, command, expected, start, end):
     content = "one\r\ntwo\u2028still two\nthree".encode()
@@ -164,7 +80,7 @@ def test_read_ranges_are_real_lf_ranges(runtime, tmp_path, command, expected, st
     (b"a\r\nb\r\n", 2), (b"\x00\xff\n", 1), ("a\u2028b\n".encode(), 1)])
 def test_wc_counts_lf_not_preview_or_unicode_splitlines(runtime, tmp_path, content, count):
     (tmp_path / "data").write_bytes(content)
-    result = execute(runtime, "wc -l data")
+    result = execute(runtime, ('repo.read', {'count_lines': True, 'path': 'data', 'max_tokens': 800}))
     assert result.success, result.error
     assert result.data == f"{count} data"
     assert result.metadata["newline_count"] == count
@@ -173,12 +89,12 @@ def test_wc_counts_lf_not_preview_or_unicode_splitlines(runtime, tmp_path, conte
 
 def test_reader_budget_and_file_ceiling_remain_enforced(runtime, tmp_path):
     (tmp_path / "data").write_text("é" * 5000)
-    result = execute(runtime, "tail -n 1 data")
+    result = execute(runtime, ('repo.read', {'line_mode': 'lf', 'tail_lines': 1, 'path': 'data', 'max_tokens': 800}))
     assert result.success
-    assert len(result.data.encode()) <= SPEC.max_output_tokens * 4
+    assert len(result.data.encode()) <= 800 * 4
     assert result.metadata["partial_line_truncated"]
     (tmp_path / "huge").write_bytes(b"\n" * (8 * 1024 * 1024 + 1))
-    result = execute(runtime, "wc -l huge")
+    result = execute(runtime, ('repo.read', {'count_lines': True, 'path': 'huge', 'max_tokens': 800}))
     assert not result.success
     assert "exceeds" in result.error
 
@@ -190,7 +106,7 @@ def test_find_filters_before_result_cap_and_skips_protected_paths(runtime, tmp_p
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "secret.py").touch()
     (tmp_path / ".env.private").touch()
-    result = execute(runtime, "find . -name '*.py' -type f")
+    result = execute(runtime, ('repo.list', {'recursive': True, 'include_root': True, 'name_pattern': '*.py', 'entry_type': 'file', 'path': '.', 'max_tokens': 800, 'limit': 100, 'depth': 32}))
     assert result.success, result.error
     assert [entry["path"] for entry in result.data["entries"]] == ["z.py"]
     assert not result.data["truncated"]
@@ -216,12 +132,12 @@ def test_find_includes_root_and_traverses_nonmatching_directories(runtime, tmp_p
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "inner").mkdir()
     (tmp_path / "src" / "inner" / "yes.py").touch()
-    result = execute(runtime, "find src -name '*.py' -type f")
+    result = execute(runtime, ('repo.list', {'recursive': True, 'include_root': True, 'name_pattern': '*.py', 'entry_type': 'file', 'path': 'src', 'max_tokens': 800, 'limit': 100, 'depth': 32}))
     assert result.success
     assert result.data["entries"][0]["path"] == "src/inner/yes.py"
-    root = execute(runtime, "find src -type d")
+    root = execute(runtime, ('repo.list', {'recursive': True, 'include_root': True, 'entry_type': 'directory', 'path': 'src', 'max_tokens': 800, 'limit': 100, 'depth': 32}))
     assert root.data["entries"][0]["path"] == "src"
-    file_root = execute(runtime, "find src/inner/yes.py -type f")
+    file_root = execute(runtime, ('repo.list', {'recursive': True, 'include_root': True, 'entry_type': 'file', 'path': 'src/inner/yes.py', 'max_tokens': 800, 'limit': 100, 'depth': 32}))
     assert len(file_root.data["entries"]) == 1
 
 
@@ -231,20 +147,20 @@ def test_scoped_literal_grep_applies_scope_before_caps(runtime, tmp_path):
     (tmp_path / "src" / "file").write_text(" Needle \nneedle\n")
     (tmp_path / "src" / "sub").mkdir()
     (tmp_path / "src" / "sub" / "file").write_text("Needle\n")
-    result = execute(runtime, "grep -n -i ' Needle ' src")
+    result = execute(runtime, ('repo.search', {'regex': False, 'case_sensitive': False, 'recursive': False, 'view': 'matches', 'context_lines': 0, 'query': ' Needle ', 'path': 'src', 'max_tokens': 800, 'max_results': 100}))
     assert result.success, result.error
     assert [(hit["path"], hit["line"]) for hit in result.data["hits"]] == [("src/file", 1)]
-    recursive = execute(runtime, "grep -r Needle src")
+    recursive = execute(runtime, ('repo.search', {'regex': False, 'case_sensitive': True, 'recursive': True, 'view': 'matches', 'context_lines': 0, 'query': 'Needle', 'path': 'src', 'max_tokens': 800, 'max_results': 100, 'depth': 32}))
     assert recursive.success
     assert {hit["path"] for hit in recursive.data["hits"]} == {"src/file", "src/sub/file"}
-    literal = execute(runtime, "grep 'N.*e' src")
+    literal = execute(runtime, ('repo.search', {'regex': False, 'case_sensitive': True, 'recursive': False, 'view': 'matches', 'context_lines': 0, 'query': 'N.*e', 'path': 'src', 'max_tokens': 800, 'max_results': 100}))
     assert literal.success and not literal.data["hits"]
 
 
 def test_search_reports_skipped_binary_and_oversized_files(runtime, tmp_path):
     (tmp_path / "binary").write_bytes(b"\x00needle")
     (tmp_path / "huge").write_bytes(b"n" * (512 * 1024 + 1))
-    result = execute(runtime, "grep needle .")
+    result = execute(runtime, ('repo.search', {'regex': False, 'case_sensitive': True, 'recursive': False, 'view': 'matches', 'context_lines': 0, 'query': 'needle', 'path': '.', 'max_tokens': 800, 'max_results': 100}))
     assert result.success
     assert not result.data["complete_file_scan"]
     assert result.data["omitted_matches"] >= 1
@@ -259,25 +175,22 @@ def test_capabilities_and_path_containment_use_existing_runtime(runtime, tmp_pat
         workspace_id="ws", conversation_id="conv", turn_id="t", origin="USER",
         principal_type="USER", principal_id="user",
         capabilities=frozenset({CAP_REPO_READ, CAP_REPO_SEARCH}), path_scope=frozenset({"allowed"}),
-        trace_id="shell-facade-test",
+        trace_id="repo-scope-test",
     )
-    for text in ["ls denied", "cat denied/secret", "grep needle denied", "wc -l .env"]:
-        assert not execute(runtime, text, security_context=security).success
-    for text in ["find . -type f", "grep -r needle ."]:
-        result = execute(runtime, text, security_context=security)
+    for operation, arguments in [("repo.list", {"path": "denied"}),
+                                 ("repo.read", {"path": "denied/secret"}),
+                                 ("repo.search", {"query": "needle", "path": "denied"})]:
+        assert not runtime.execute(operation, arguments, security_context=security,
+                                   effective_capabilities={CAP_REPO_READ, CAP_REPO_SEARCH}).success
+        assert not runtime.execute(operation, arguments, effective_capabilities=set()).success
+    for operation, arguments in [("repo.list", {"path": ".", "recursive": True, "entry_type": "file"}),
+                                 ("repo.search", {"query": "needle", "path": ".", "recursive": True})]:
+        result = runtime.execute(operation, arguments, security_context=security,
+                                 effective_capabilities={CAP_REPO_READ, CAP_REPO_SEARCH})
         assert result.success, result.error
         rows = result.data.get("entries", result.data.get("hits"))
         assert rows and all(row["path"].startswith("allowed/") for row in rows)
-    for command in SPEC.commands:
-        example = {
-            "ls": "ls", "cat": "cat allowed/yes", "head": "head allowed/yes",
-            "tail": "tail allowed/yes", "grep": "grep needle allowed", "find": "find .",
-            "sed": "sed -n '1,1p' allowed/yes", "wc": "wc -l allowed/yes",
-        }[command.name]
-        action = parse_shell_action(example)
-        denied = runtime.execute(action.operation, action.arguments, effective_capabilities=set())
-        assert not denied.success
-        assert "capability" in denied.error.lower()
+
 
 
 def test_symlink_escape_and_missing_files_fail_closed(runtime, tmp_path):
@@ -289,7 +202,7 @@ def test_symlink_escape_and_missing_files_fail_closed(runtime, tmp_path):
             (tmp_path / "link").symlink_to(outside, target_is_directory=True)
         except (OSError, NotImplementedError):
             pytest.skip("symlink creation unavailable")
-        for text in ["cat link/secret", "wc -l link/secret", "grep secret link", "find link", "cat missing"]:
+        for text in [('repo.read', {'line_mode': 'lf', 'limit_lines': 100, 'path': 'link/secret', 'max_tokens': 800}), ('repo.read', {'count_lines': True, 'path': 'link/secret', 'max_tokens': 800}), ('repo.search', {'regex': False, 'case_sensitive': True, 'recursive': False, 'view': 'matches', 'context_lines': 0, 'query': 'secret', 'path': 'link', 'max_tokens': 800, 'max_results': 100}), ('repo.list', {'recursive': True, 'include_root': True, 'path': 'link', 'max_tokens': 800, 'limit': 100, 'depth': 32}), ('repo.read', {'line_mode': 'lf', 'limit_lines': 100, 'path': 'missing', 'max_tokens': 800})]:
             result = execute(runtime, text)
             assert not result.success, text
     finally:
@@ -297,15 +210,15 @@ def test_symlink_escape_and_missing_files_fail_closed(runtime, tmp_path):
         outside.rmdir()
 
 
-def test_every_command_reaches_only_read_operations_without_spawning(runtime, tmp_path):
+def test_repository_read_operations_do_not_spawn(runtime, tmp_path):
     (tmp_path / "data").write_text("needle\n")
-    examples = ["ls", "cat -n data", "head data", "tail data", "grep needle data",
-                "find .", "sed -n '1,1p' data", "wc -l data"]
+    actions = [("repo.list", {"path": "."}), ("repo.read", {"path": "data"}),
+               ("repo.search", {"query": "needle", "path": "data"})]
     with patch("subprocess.Popen", side_effect=AssertionError("no model process execution")):
-        for text in examples:
-            result = execute(runtime, text)
-            assert result.success, (text, result.error)
-            assert result.operation in {"repo.list", "repo.read", "repo.search"}
+        for action in actions:
+            result = execute(runtime, action)
+            assert result.success, result.error
+
 
 
 def test_depth_limit_is_visible_not_silently_complete(tmp_path):
@@ -380,14 +293,9 @@ def test_directory_scan_closes_descriptors_on_failure(tmp_path):
     assert len(os.listdir("/proc/self/fd")) == before
 
 
-def test_generated_grammar_supports_find_flags_and_requires_mandatory_flags():
-    grammar = shell_grammar()
+def test_shell_grammar_accepts_unix_syntax():
     from tests.test_constrained_decoding import _Gbnf
-
-    matcher = _Gbnf(grammar)
-    for sample in ("find . -name '*.py' -type f", "find src -type d", "sed -n '2,4p' file", "wc -l file"):
-        assert matcher.match(sample), sample
-    for invalid in ("wc file", "sed '1,2p' file"):
-        assert not matcher.match(invalid), invalid
-    assert "find PATH [-name VALUE] [-type VALUE]" in shell_contract()
-    assert f'{SPEC.final_prefix}"' in shell_contract()
+    matcher = _Gbnf(shell_grammar())
+    for sample in ("wc file", "sed '1,2p' file", "printf x | cat > result"):
+        assert matcher.match(json.dumps({"type": "shell", "content": sample}))
+    assert not matcher.match("printf x\x00")

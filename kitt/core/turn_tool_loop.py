@@ -481,7 +481,7 @@ class TurnToolLoopMixin:
                 observation = {
                     "attempt_id": f"{cmd.turn_id}:shell:{shell_attempt}",
                     "dialect_version": SPEC.version,
-                    "command": first_line,
+                    "command": "shell script",
                     "command_digest": hashlib.sha256(str(full_response).encode("utf-8", errors="surrogatepass")).hexdigest(),
                 }
                 try:
@@ -503,7 +503,7 @@ class TurnToolLoopMixin:
                             {"role": "assistant", "content": first_line[:256]},
                             {"role": "user", "content": host_message(
                                 f"Shell action rejected ({exc.category}): {exc}. "
-                                'Return one valid virtual command, no Markdown, or final_response "summary".'
+                                'Return a JSON envelope with type shell or final and a string content.'
                             )},
                         ])
                         full_response = ""
@@ -514,10 +514,11 @@ class TurnToolLoopMixin:
                     full_response = FinalResponse(shell_action)
                 else:
                     bounded_args = dict(shell_action.arguments)
-                    if shell_action.operation == "repo.write_file" and "content" in bounded_args:
-                        body_bytes = str(bounded_args.pop("content")).encode("utf-8", errors="surrogatepass")
-                        bounded_args["content_bytes"] = len(body_bytes)
-                        bounded_args["content_sha256"] = hashlib.sha256(body_bytes).hexdigest()
+                    if shell_action.operation == "process.run":
+                        script = str(bounded_args["argv"][2]).encode("utf-8")
+                        bounded_args["argv"] = ["sh", "-c", "<redacted>"]
+                        bounded_args["script_bytes"] = len(script)
+                        bounded_args["script_sha256"] = hashlib.sha256(script).hexdigest()
                     observation.update(operation=shell_action.operation, arguments=bounded_args)
                     pending_shell_observation = observation
                     bridge = format_tool_call_bridge("kitt_runtime", {
