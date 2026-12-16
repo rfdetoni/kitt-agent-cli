@@ -137,6 +137,12 @@ def build_turn_processor(
             workspace_id=workspace_id,
             enable_context_summary=enable_context_summary,
         )
+        if getattr(registry, "process_manager", None) is None:
+            from kitt.runtime.process_lifecycle import ManagedProcessManager
+            registry.process_manager = ManagedProcessManager(
+                registry.process_runner, registry, workspace_id=processor.workspace_id,
+                max_event_bytes=config.process_output_bytes,
+            )
         return processor
     except BaseException:
         cleanup.close()

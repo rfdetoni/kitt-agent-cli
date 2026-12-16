@@ -612,13 +612,13 @@ class KittRuntime:
         )
         from kitt.runtime.process_lifecycle import ManagedProcessManager
 
-        registry.process_manager = ManagedProcessManager(
-            registry.process_runner,
-            registry,
-            workspace_id=identity.id,
-            ledger=event_ledger,
-            max_event_bytes=config.process_output_bytes,
-        )
+        if registry.process_manager is None:
+            registry.process_manager = ManagedProcessManager(
+                registry.process_runner, registry, workspace_id=identity.id,
+                ledger=event_ledger, max_event_bytes=config.process_output_bytes,
+            )
+        else:
+            registry.process_manager.ledger = event_ledger
         processor.event_ledger = event_ledger
         processor.run_coordinator = run_coordinator
         processor.resource_coordinator = resource_coordinator

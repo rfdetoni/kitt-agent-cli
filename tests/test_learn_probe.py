@@ -234,13 +234,16 @@ def test_coding_trial_can_correct_failed_completion_within_original_budget(tmp_p
     from kitt.composition.learn import run_coding_trial
     from kitt.domain.entities import ModelProfile
     from kitt.domain.providers import ShellResponse
-    from kitt.security.execution_sandbox import ExecutionSandbox
+    from kitt.security.execution_sandbox import ExecutionSandbox, SandboxPlan
     from pathlib import Path
     from kitt.tools.process_runner import ProcessRunner, ProcessResult
 
     # Deterministic sandbox result double: no real command executes in this
     # test, which isolates the host feedback and original budget accounting.
     monkeypatch.setattr(ExecutionSandbox, "is_strong_available", lambda *args: True)
+    monkeypatch.setattr(ExecutionSandbox, "plan", lambda self, argv, cwd, **kw:
+                        SandboxPlan(list(argv), kw.get("profile", "workspace-write"),
+                                    "test", True, True, cwd))
 
     real_run = ProcessRunner.run
 

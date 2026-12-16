@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -71,6 +72,15 @@ def test_managed_process_control_uses_original_authority_snapshot(tmp_path: Path
         )
         process_id = started["process_id"]
 
+        deadline = time.monotonic() + 3
+        events = []
+        while time.monotonic() < deadline:
+            events = manager.read(process_id, security_context=original)["events"]
+            if any("ready" in event["content"] for event in events):
+                break
+            time.sleep(0.01)
+        assert any("ready" in event["content"] for event in events)
+
         different_principal = replace(
             original,
             turn_id="turn-later",
@@ -105,6 +115,18 @@ def test_managed_process_control_uses_original_authority_snapshot(tmp_path: Path
             turn_id="turn-later",
         )
         assert written["bytes_written"] == len(b"accepted\n")
+
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            events = manager.read(process_id, security_context=original)["events"]
+            if any("accepted" in event["content"] for event in events):
+                break
+            time.sleep(0.01)
+        first_page = manager.read(process_id, security_context=original, limit=1)
+        second_page = manager.read(process_id, security_context=original,
+                                   after_seq=first_page["next_seq"], limit=1)
+        assert len(first_page["events"]) == 1 and len(second_page["events"]) == 1
+        assert "accepted" in second_page["events"][0]["content"]
 
         signalled = manager.signal(
             process_id,

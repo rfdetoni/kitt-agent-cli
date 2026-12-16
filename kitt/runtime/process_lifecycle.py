@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import signal
 import subprocess
 import threading
 import time
 import uuid
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,11 +19,24 @@ from kitt.security.authority_snapshot import (
     capture_authority_snapshot,
     validate_authority_snapshot,
 )
-from kitt.tools.process_runner import ProcessRunner, sanitized_subprocess_env
+from kitt.tools.process_runner import ProcessResult, ProcessRunner, sanitized_subprocess_env
 
 
 _MAX_STDIN_BYTES = 64 * 1024
 _DEFAULT_EVENT_BYTES = 256 * 1024
+
+
+@contextmanager
+def _shell_lock(lock, deadline, cancellation):
+    while not lock.acquire(timeout=0.05):
+        if cancellation is not None and cancellation.cancelled:
+            raise TimeoutError("persistent shell wait cancelled")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("persistent shell wait timed out")
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 @dataclass
@@ -34,6 +50,7 @@ class _ManagedProcess:
     started_at: float
     executable: str
     events: deque[dict[str, Any]]
+    private_shell: bool = False
     event_bytes: int = 0
     sequence: int = 0
     exit_recorded: bool = False
@@ -59,7 +76,162 @@ class ManagedProcessManager:
         self.max_event_bytes = max(4096, int(max_event_bytes))
         self._lock = threading.RLock()
         self._sessions: dict[str, _ManagedProcess] = {}
+        self._shell_sessions: dict[str, str] = {}
+        self._shell_locks: dict[str, threading.Lock] = {}
+        self._worktree_managers: dict[Path, ManagedProcessManager] = {}
+        self._retired_worktrees: set[Path] = set()
         self._closed = False
+
+    def for_worktree(self, root: Path):
+        root = Path(root).resolve()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("managed process manager is closed")
+            if root in self._retired_worktrees:
+                raise RuntimeError("task worktree is being abandoned")
+            manager = self._worktree_managers.get(root)
+            if manager is None:
+                manager = ManagedProcessManager(ProcessRunner(str(root)), self.registry,
+                                                workspace_id=self.workspace_id, ledger=self.ledger,
+                                                max_event_bytes=self.max_event_bytes)
+                self._worktree_managers[root] = manager
+            return manager
+
+    def close_worktree(self, root: Path):
+        root = Path(root).resolve()
+        with self._lock:
+            self._retired_worktrees.add(root)
+            manager = self._worktree_managers.pop(root, None)
+        if manager is not None:
+            manager.close()
+
+    def run_shell(self, argv, *, conversation_id, turn_id, security_context,
+                  cwd=None, timeout_seconds=120, sandbox_profile="workspace-write",
+                  require_strong_sandbox=False, cancellation=None,
+                  autonomous_git_write=False, prefer_docker_toolchain=False):
+        """Run one approved script in a conversation-bound managed shell."""
+        if len(argv) != 3 or argv[:2] != ["sh", "-c"]:
+            raise ValueError("persistent shell requires sh -c and one script")
+        security_context.assert_scope(self.workspace_id, conversation_id)
+        if cwd not in (None, "", "."):
+            raise ValueError("persistent shell starts in the workspace; use cd inside the script")
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("managed process manager is closed")
+            lock = self._shell_locks.setdefault(conversation_id, threading.Lock())
+        started = time.monotonic()
+        deadline = started + max(1, min(int(timeout_seconds), 3600))
+        with _shell_lock(lock, deadline, cancellation):
+            with self._lock:
+                process_id = self._shell_sessions.get(conversation_id)
+            session = self._get(process_id) if process_id else None
+            if session is not None:
+                self._validate_control(session, security_context)
+                if session.plan.profile != sandbox_profile:
+                    raise PermissionError("persistent shell sandbox profile changed")
+                if session.process.poll() is not None:
+                    session = None
+            if session is None:
+                info = self.start(argv=["sh"], conversation_id=conversation_id,
+                                  turn_id=turn_id, security_context=security_context,
+                                  sandbox_profile=sandbox_profile,
+                                  require_strong_sandbox=require_strong_sandbox,
+                                  autonomous_git_write=autonomous_git_write,
+                                  prefer_docker_toolchain=prefer_docker_toolchain,
+                                  private_shell=True)
+                process_id = info["process_id"]
+                session = self._get(process_id)
+                if session.process.stdin is None:
+                    raise RuntimeError("persistent shell is not accepting stdin")
+                # Keep completion markers on the original streams even if a
+                # script persistently redirects standard output or error.
+                session.process.stdin.write(b"exec 8>&1 9>&2\n")
+                session.process.stdin.flush()
+                with self._lock:
+                    self._shell_sessions[conversation_id] = process_id
+            if require_strong_sandbox and not session.plan.strong:
+                raise PermissionError("persistent shell lacks the required strong sandbox")
+            token = uuid.uuid4().hex
+            prefix = "\x1eKITT_" + token
+            suffix = "\x1f"
+            # A fresh name prevents normal shell variables from colliding with
+            # the status value while keeping shell state in the parent process.
+            status_var = "_kitt_" + token
+            command = ("eval " + shlex.quote(argv[2]) + "; " + status_var + "=$?; "
+                       + "command printf '\\036KITT_" + token + ":%s\\037' \"$" + status_var + "\" >&8; "
+                       + "command printf '\\036KITT_" + token + "\\037' >&9; unset " + status_var + "\n")
+            self._validate_control(session, security_context)
+            if session.process.stdin is None:
+                raise RuntimeError("persistent shell is not accepting stdin")
+            cursor = session.sequence
+            payload = memoryview(command.encode("utf-8"))
+            descriptor = session.process.stdin.fileno()
+            os.set_blocking(descriptor, False)
+            while payload:
+                if ((cancellation is not None and cancellation.cancelled)
+                        or time.monotonic() >= deadline):
+                    ProcessRunner._terminate_tree(session.process)
+                    return ProcessResult(list(argv), -1, "", "", (time.monotonic() - started) * 1000,
+                                         timed_out=not (cancellation is not None and cancellation.cancelled),
+                                         cancelled=bool(cancellation is not None and cancellation.cancelled),
+                                         sandbox_profile=session.plan.profile,
+                                         sandbox_backend=session.plan.backend, sandbox_strong=session.plan.strong,
+                                         sandbox_network_isolated=session.plan.network_isolated)
+                try:
+                    payload = payload[os.write(descriptor, payload):]
+                except BlockingIOError:
+                    time.sleep(0.01)
+            streams = {"stdout": "", "stderr": ""}
+            truncated = False
+            status = None
+            timed_out = cancelled = False
+            exited_at = None
+            while True:
+                page = self.read(process_id, security_context=security_context, after_seq=cursor, limit=500, _private_shell=True)
+                if page["events"] and page["events"][0]["seq"] > cursor + 1:
+                    truncated = True
+                cursor = page["next_seq"]
+                for event in page["events"]:
+                    stream = event["stream"]
+                    streams[stream] += event["content"]
+                    if len(streams[stream]) > self.max_event_bytes * 2:
+                        streams[stream] = streams[stream][-self.max_event_bytes:]
+                        truncated = True
+                match = re.search(re.escape(prefix) + r":(\d+)" + re.escape(suffix), streams["stdout"])
+                err_marker = prefix + suffix
+                if match and err_marker in streams["stderr"]:
+                    status = int(match.group(1))
+                    truncated |= bool(streams["stdout"][match.end():] or streams["stderr"].split(err_marker, 1)[1])
+                    streams["stdout"] = streams["stdout"][:match.start()]
+                    streams["stderr"] = streams["stderr"].split(err_marker, 1)[0]
+                    break
+                if not page["running"]:
+                    if exited_at is None:
+                        exited_at = time.monotonic()
+                    elif time.monotonic() - exited_at >= 0.1:
+                        status = page["returncode"] if page["returncode"] is not None else 1
+                        truncated = True  # Shell exited before both stream delimiters.
+                        break
+                if cancellation is not None and cancellation.cancelled:
+                    cancelled = True
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                time.sleep(0.01)
+            if timed_out or cancelled:
+                ProcessRunner._terminate_tree(session.process)
+                status = -1
+            return ProcessResult(
+                list(argv), int(status), redact(streams["stdout"]), redact(streams["stderr"]),
+                (time.monotonic() - started) * 1000, timed_out=timed_out,
+                cancelled=cancelled, truncated=truncated,
+                stdout_total_bytes=len(streams["stdout"].encode("utf-8")),
+                stderr_total_bytes=len(streams["stderr"].encode("utf-8")),
+                sandbox_profile=session.plan.profile, sandbox_backend=session.plan.backend,
+                sandbox_strong=session.plan.strong,
+                sandbox_network_isolated=session.plan.network_isolated,
+            )
 
     def _ledger(self):
         if self.ledger is not None:
@@ -95,7 +267,7 @@ class ManagedProcessManager:
         stream: str,
         content: str,
     ) -> None:
-        safe = redact(str(content or ""))
+        safe = str(content or "") if session.private_shell else redact(str(content or ""))
         if not safe:
             return
         encoded = safe.encode("utf-8", errors="replace")
@@ -108,16 +280,12 @@ class ManagedProcessManager:
                 "created_at": time.time(),
             }
             # Persist before exposing the Observation through process.read.
-            self._append_event(
-                session,
-                "PROCESS_OUTPUT",
-                {
-                    "process_id": session.process_id,
-                    "seq": session.sequence,
-                    "stream": stream,
-                    "content": safe,
-                },
-            )
+            if not session.private_shell:
+                self._append_event(
+                    session, "PROCESS_OUTPUT",
+                    {"process_id": session.process_id, "seq": session.sequence,
+                     "stream": stream, "content": safe},
+                )
             session.events.append(item)
             session.event_bytes += len(encoded)
             while session.events and session.event_bytes > self.max_event_bytes:
@@ -141,7 +309,9 @@ class ManagedProcessManager:
     ) -> None:
         try:
             while True:
-                chunk = pipe.read(4096)
+                # BufferedReader.read waits for the full buffer or EOF, which
+                # hides short output from long-running interactive processes.
+                chunk = pipe.read1(4096) if hasattr(pipe, "read1") else pipe.read(4096)
                 if not chunk:
                     break
                 self._buffer_event(
@@ -248,6 +418,9 @@ class ManagedProcessManager:
         env: dict[str, str] | None = None,
         sandbox_profile: str = "workspace-write",
         require_strong_sandbox: bool = False,
+        autonomous_git_write: bool = False,
+        prefer_docker_toolchain: bool = False,
+        private_shell: bool = False,
     ) -> dict[str, Any]:
         if self._closed:
             raise RuntimeError("managed process manager is closed")
@@ -260,6 +433,8 @@ class ManagedProcessManager:
             resolved_cwd,
             profile=sandbox_profile,
             require_strong=require_strong_sandbox,
+            autonomous_git_write=autonomous_git_write,
+            prefer_docker_toolchain=prefer_docker_toolchain,
         )
         authority = self._authority(
             security_context,
@@ -304,6 +479,7 @@ class ManagedProcessManager:
             started_at=time.monotonic(),
             executable=Path(str(argv[0])).name,
             events=deque(),
+            private_shell=private_shell,
         )
         with self._lock:
             self._sessions[process_id] = session
@@ -354,8 +530,11 @@ class ManagedProcessManager:
         security_context,
         after_seq: int = 0,
         limit: int = 100,
+        _private_shell: bool = False,
     ) -> dict[str, Any]:
         session = self._get(process_id)
+        if session.private_shell and not _private_shell:
+            raise PermissionError("persistent shell output is available only through its approved command")
         security_context.assert_scope(
             self.workspace_id,
             session.conversation_id,
@@ -368,7 +547,7 @@ class ManagedProcessManager:
                 for item in session.events
                 if int(item.get("seq") or 0) > cursor
             ][:bounded]
-            latest = session.sequence
+            latest = int(events[-1]["seq"]) if events else cursor
         return {
             "process_id": process_id,
             "running": session.process.poll() is None,
@@ -386,6 +565,8 @@ class ManagedProcessManager:
         turn_id: str,
     ) -> dict[str, Any]:
         session = self._get(process_id)
+        if session.private_shell:
+            raise PermissionError("persistent shell input requires an approved command")
         self._validate_control(session, security_context)
         raw = str(data or "").encode("utf-8")
         if len(raw) > _MAX_STDIN_BYTES:
@@ -414,6 +595,8 @@ class ManagedProcessManager:
         turn_id: str,
     ) -> dict[str, Any]:
         session = self._get(process_id)
+        if session.private_shell:
+            raise PermissionError("persistent shell control requires an approved command")
         self._validate_control(session, security_context)
         name = str(signal_name or "").strip().upper()
         allowed = {
@@ -467,6 +650,8 @@ class ManagedProcessManager:
         turn_id: str,
     ) -> dict[str, Any]:
         session = self._get(process_id)
+        if session.private_shell:
+            raise PermissionError("persistent shell control requires an approved command")
         self._validate_control(session, security_context)
         if session.process.poll() is None:
             self._append_event(
@@ -486,6 +671,10 @@ class ManagedProcessManager:
         self._closed = True
         with self._lock:
             sessions = list(self._sessions.values())
+            children = list(self._worktree_managers.values())
+            self._worktree_managers.clear()
+        for child in children:
+            child.close()
         for session in sessions:
             if session.process.poll() is None:
                 ProcessRunner._terminate_tree(session.process)

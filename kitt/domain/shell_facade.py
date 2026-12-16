@@ -40,7 +40,7 @@ def parse_shell_action(raw: str) -> ShellAction:
         raise ShellFacadeError("action must be valid UTF-8", category="encoding") from None
     if b"\x00" in encoded:
         raise ShellFacadeError("shell scripts cannot contain NUL bytes", category="encoding")
-    arguments = {"argv": ["sh", "-c", raw]}
+    arguments = {"argv": ["sh", "-c", raw], "shell_session": True}
     envelope = {"operation": "process.run", "arguments": arguments}
     if (len(encoded) > SPEC.max_input_bytes or
             len(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES):
@@ -53,7 +53,7 @@ def shell_contract() -> str:
         'Return exactly one JSON object {"type":"shell","content":"script"} '
         'to execute a Unix POSIX shell script with sh -c in the workspace. '
         "Pipes, expansions, redirections and multiline scripts are supported. "
-        "Each action starts a new shell; use cd and environment assignments within the same action. "
+        "The shell retains its working directory, variables and functions across actions in this conversation. "
         "Execution uses the host's process permissions and sandbox. "
         "Inspect command results before reporting success. "
         'When finished, return {"type":"final","content":"summary"}. '

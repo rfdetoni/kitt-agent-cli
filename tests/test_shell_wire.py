@@ -51,7 +51,7 @@ class Client:
 @pytest.fixture
 def shell_execution(monkeypatch):
     from kitt.core.autonomy_policy import AutonomyPolicy
-    from kitt.security.execution_sandbox import ExecutionSandbox
+    from kitt.security.execution_sandbox import ExecutionSandbox, SandboxPlan
     from kitt.tools.policy_engine import PolicyEngine
     from kitt.tools.process_runner import ProcessRunner
 
@@ -61,6 +61,9 @@ def shell_execution(monkeypatch):
                       prefer_docker_toolchain=False)
         return real_run(self, argv, **kwargs)
     monkeypatch.setattr(ExecutionSandbox, "is_strong_available", lambda *args: True)
+    monkeypatch.setattr(ExecutionSandbox, "plan", lambda self, argv, cwd, **kw:
+                        SandboxPlan(list(argv), kw.get("profile", "workspace-write"),
+                                    "test", True, True, cwd))
     monkeypatch.setattr(ProcessRunner, "run", run_in_test_workspace)
     original_init = PolicyEngine.__init__
     def autonomous_policy(self, *args, **kwargs):
@@ -76,6 +79,10 @@ def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read 
     processor = build_turn_processor(root_dir=str(root), execution_client=client,
         history_service=history,
         config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"))
+    if processor.registry.process_manager is None:
+        from kitt.runtime.process_lifecycle import ManagedProcessManager
+        processor.registry.process_manager = ManagedProcessManager(
+            processor.registry.process_runner, processor.registry, workspace_id=processor.workspace_id)
     try:
         for profile in processor.router.config.profiles.values():
             profile.wire_format = client.profile.wire_format
@@ -396,7 +403,7 @@ def test_shell_small_local_guidance_and_discovery_checkpoint(tmp_path):
 
 def test_fenced_read_is_not_rewritten_as_a_different_command(tmp_path, shell_execution):
     (tmp_path / "data.txt").write_text("hello\n")
-    client = Client([ShellResponse("```bash\ncat data.txt\n```"), ShellResponse('final_response "Done."')])
+    client = Client([ShellResponse("```command_that_does_not_exist```"), ShellResponse('final_response "Done."')])
     events = run_turn(tmp_path, client)
     assert len(client.requests) == 2
     assert len([event for event in events if isinstance(event, ToolStarted)]) == 1

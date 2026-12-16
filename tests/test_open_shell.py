@@ -5,6 +5,7 @@ from kitt.domain.shell_facade import ShellFacadeError, parse_shell_action, parse
 from kitt.domain.tool_protocol import format_tool_call_bridge, parse_tool_calls
 from kitt.tools.process_runner import ProcessRunner
 from tests.test_constrained_decoding import _Gbnf
+from tests.test_shell_wire import shell_execution
 
 
 def test_posix_script_survives_wire_and_executes(tmp_path):
@@ -44,6 +45,110 @@ def test_shell_failure_retains_exit_status(tmp_path):
     assert result.stderr == "problem"
 
 
+def test_persistent_shell_keeps_state_per_conversation(tmp_path):
+    from dataclasses import replace
+    from kitt.runtime.process_lifecycle import ManagedProcessManager
+    from kitt.security.capabilities import CAP_PROCESS_RUN
+    from kitt.security.context import ExecutionSecurityContext
+    from kitt.tools.registry import ToolRegistry
+
+    registry = ToolRegistry(root_dir=str(tmp_path))
+    manager = ManagedProcessManager(registry.process_runner, registry, workspace_id="ws")
+    context = ExecutionSecurityContext.create_user_context(
+        workspace_id="ws", conversation_id="one", turn_id="t1", capabilities={CAP_PROCESS_RUN})
+    try:
+        (tmp_path / "sub").mkdir()
+        def run(script, ctx=context):
+            return manager.run_shell(["sh", "-c", script], conversation_id=ctx.conversation_id,
+                                     turn_id=ctx.turn_id, security_context=ctx,
+                                     sandbox_profile="full-access", timeout_seconds=3)
+        assert run("cd sub; VALUE=hello; greet() { printf '%s' \"$VALUE\"; }").returncode == 0
+        later = context.with_turn("t2")
+        result = run("greet; printf ' %s' \"${PWD##*/}\"", later)
+        assert result.returncode == 0 and result.stdout == "hello sub"
+        secret = "sk-1234567890abcdef123456"
+        redacted = run("printf sk-123456; sleep 0.05; printf 7890abcdef123456", later)
+        assert secret not in redacted.stdout
+        private_process = manager._shell_sessions["one"]
+        with pytest.raises(PermissionError):
+            manager.stdin(private_process, "printf bypass\n", security_context=later, turn_id="t2")
+        with pytest.raises(PermissionError):
+            manager.read(private_process, security_context=later)
+        with pytest.raises(PermissionError):
+            manager.signal(private_process, "TERM", security_context=later, turn_id="t2")
+        other = ExecutionSecurityContext.create_user_context(
+            workspace_id="ws", conversation_id="two", turn_id="t1", capabilities={CAP_PROCESS_RUN})
+        assert run("printf '%s' \"${VALUE-unset}\"", other).stdout == "unset"
+        assert run("exec > redirected.txt; printf first", other).returncode == 0
+        assert run("printf second", other).returncode == 0
+        assert (tmp_path / "redirected.txt").read_text() == "firstsecond"
+        with pytest.raises(PermissionError):
+            run("printf unsafe", replace(later, principal_id="different-user"))
+        assert run("exit 7", later).returncode == 7
+        assert run("printf '%s' \"${VALUE-unset}\"", later).stdout == "unset"
+        timed = manager.run_shell(["sh", "-c", "sleep 10"], conversation_id="one",
+                                  turn_id="t2", security_context=later,
+                                  sandbox_profile="full-access", timeout_seconds=1)
+        assert timed.timed_out and timed.returncode != 0
+        assert run("printf recovered", later).stdout == "recovered"
+    finally:
+        manager.close()
+        registry.close()
+
+
+def test_shell_wait_respects_timeout(tmp_path):
+    import threading
+    import time
+    from kitt.runtime.process_lifecycle import ManagedProcessManager
+    from kitt.security.capabilities import CAP_PROCESS_RUN
+    from kitt.security.context import ExecutionSecurityContext
+    from kitt.tools.registry import ToolRegistry
+
+    registry = ToolRegistry(root_dir=str(tmp_path))
+    manager = ManagedProcessManager(registry.process_runner, registry, workspace_id="ws")
+    context = ExecutionSecurityContext.create_user_context(
+        workspace_id="ws", conversation_id="conv", turn_id="t1", capabilities={CAP_PROCESS_RUN})
+    lock = manager._shell_locks.setdefault("conv", threading.Lock())
+    lock.acquire()
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="wait timed out"):
+            manager.run_shell(["sh", "-c", "true"], conversation_id="conv", turn_id="t1",
+                              security_context=context, sandbox_profile="full-access", timeout_seconds=1)
+        assert time.monotonic() - started < 3
+    finally:
+        lock.release()
+        manager.close()
+        registry.close()
+
+
+def test_worktree_shell_is_closed_on_abandon(tmp_path):
+    from kitt.runtime.process_lifecycle import ManagedProcessManager
+    from kitt.security.capabilities import CAP_PROCESS_RUN
+    from kitt.security.context import ExecutionSecurityContext
+    from kitt.tools.registry import ToolRegistry
+
+    registry = ToolRegistry(root_dir=str(tmp_path))
+    manager = ManagedProcessManager(registry.process_runner, registry, workspace_id="ws")
+    worktree = tmp_path / "task"
+    worktree.mkdir()
+    context = ExecutionSecurityContext.create_user_context(
+        workspace_id="ws", conversation_id="conv", turn_id="t1", capabilities={CAP_PROCESS_RUN})
+    try:
+        child = manager.for_worktree(worktree)
+        result = child.run_shell(["sh", "-c", "VALUE=task; printf ready"], conversation_id="conv",
+                                 turn_id="t1", security_context=context, sandbox_profile="full-access")
+        assert result.stdout == "ready"
+        process = child._get(child._shell_sessions["conv"]).process
+        manager.close_worktree(worktree)
+        assert process.poll() is not None
+        with pytest.raises(RuntimeError, match="being abandoned"):
+            manager.for_worktree(worktree)
+    finally:
+        manager.close()
+        registry.close()
+
+
 def test_empty_process_arguments_survive_validation_and_execution(tmp_path):
     from kitt.core.autonomy_policy import AutonomyPolicy
     from kitt.tools.policy_engine import PolicyEngine
@@ -69,31 +174,10 @@ def test_shell_role_never_overrides_explicit_or_read_only_modes():
     assert resolve_agent_role(TurnCommand("c", "read", agent_role=AgentRole.DISCOVER), task, shell_process=True).role == AgentRole.DISCOVER
 
 
-def test_shell_turn_dispatches_script(tmp_path, monkeypatch):
+def test_shell_turn_dispatches_script(tmp_path, shell_execution):
     from kitt.core.turn_events import ToolCompleted
     from kitt.domain.providers import ShellResponse
-    from kitt.core.autonomy_policy import AutonomyPolicy
-    from kitt.security.execution_sandbox import ExecutionSandbox
-    from kitt.tools.policy_engine import PolicyEngine
     from tests.test_shell_wire import Client, run_turn
-
-    real_run = ProcessRunner.run
-
-    def run_in_test_workspace(self, argv, **kwargs):
-        kwargs["sandbox_profile"] = "full-access"
-        kwargs["require_strong_sandbox"] = False
-        kwargs["prefer_docker_toolchain"] = False
-        return real_run(self, argv, **kwargs)
-
-    monkeypatch.setattr(ExecutionSandbox, "is_strong_available", lambda *args: True)
-    monkeypatch.setattr(ProcessRunner, "run", run_in_test_workspace)
-    original_init = PolicyEngine.__init__
-
-    def autonomous_policy(self, *args, **kwargs):
-        original_init(self, *args, **kwargs)
-        self.autonomy = AutonomyPolicy.preset("autonomous")
-
-    monkeypatch.setattr(PolicyEngine, "__init__", autonomous_policy)
     client = Client([
         ShellResponse("printf hello | tr a-z A-Z > result; cat result"),
         ShellResponse('final_response "Done."'),
@@ -105,3 +189,35 @@ def test_shell_turn_dispatches_script(tmp_path, monkeypatch):
     assert result.success
     assert (tmp_path / "result").read_text() == "HELLO"
     assert any("HELLO" in message["content"] for message in client.requests[1][0])
+
+
+def test_shell_state_survives_multiple_turns(tmp_path, shell_execution):
+    from kitt.composition.turn import build_turn_processor
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.core.turn_command import TurnCommand
+    from kitt.domain.providers import ShellResponse
+    from kitt.runtime.process_lifecycle import ManagedProcessManager
+    from tests.test_shell_wire import Client
+
+    (tmp_path / "sub").mkdir()
+    client = Client([
+        ShellResponse("cd sub; GREETING=hello; greet() { printf '%s' \"$GREETING\"; }"),
+        ShellResponse('final_response "first"'),
+        ShellResponse("greet > state.txt"),
+        ShellResponse('final_response "second"'),
+    ])
+    processor = build_turn_processor(root_dir=str(tmp_path), execution_client=client,
+                                    config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"))
+    processor.registry.process_manager = ManagedProcessManager(
+        processor.registry.process_runner, processor.registry, workspace_id=processor.workspace_id)
+    try:
+        for profile in processor.router.config.profiles.values():
+            profile.wire_format = "shell"
+            profile.backend = "rustingstrata"
+            profile.supports_grammar = True
+        list(processor.run_turn(TurnCommand("conv", "Create a file using shell.", turn_id="t1", no_history=True)))
+        list(processor.run_turn(TurnCommand("conv", "Create a file using shell.", turn_id="t2", no_history=True)))
+        assert (tmp_path / "sub" / "state.txt").read_text() == "hello"
+    finally:
+        processor.close()
+        processor.registry.close()

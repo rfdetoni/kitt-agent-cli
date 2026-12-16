@@ -19,7 +19,7 @@ def test_write_envelope_preserves_literal_body_and_matches_grammar(body, newline
     raw = "cat > 'a b.txt' <<'EOF'" + newline + body + "EOF" + newline
     action = parse_shell_action(raw)
     assert action.operation == "process.run"
-    assert action.arguments == {"argv": ["sh", "-c", raw]}
+    assert action.arguments == {"argv": ["sh", "-c", raw], "shell_session": True}
     assert _Gbnf(shell_grammar()).match(json.dumps({"type": "shell", "content": raw}))
 
 

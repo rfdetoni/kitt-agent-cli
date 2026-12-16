@@ -208,7 +208,7 @@ class RunCommandHandler:
                 "run_command is denied for path-scoped principals because subprocess filesystem access cannot be safely confined.",
             )
 
-        unsupported = sorted(set(args) - self._ALLOWED_ARGS)
+        unsupported = sorted(set(args) - self._ALLOWED_ARGS - {"shell_session"})
         if unsupported:
             return ToolResult(
                 False,
@@ -230,6 +230,9 @@ class RunCommandHandler:
                 "process.run requires a non-empty executable and string arguments without NUL bytes.",
             )
         argv = list(raw_argv)
+        shell_session = args.get("shell_session", False)
+        if type(shell_session) is not bool or (shell_session and (len(argv) != 3 or argv[:2] != ["sh", "-c"])):
+            return ToolResult(False, "", "shell_session requires argv ['sh', '-c', script].")
 
         cwd = args.get("cwd")
         if cwd is not None and not isinstance(cwd, str):
@@ -254,7 +257,15 @@ class RunCommandHandler:
                 if network_requested
                 else "workspace-write"
             )
-            result = ctx.registry.process_runner.run(
+            runner = ctx.registry.process_runner.run
+            if shell_session:
+                manager = getattr(ctx.registry, "process_manager", None)
+                if manager is None or ctx.security_context is None:
+                    raise PermissionError("persistent shell requires a managed process and security context")
+                runner = lambda argv, **options: manager.run_shell(
+                    argv, conversation_id=ctx.conversation_id, turn_id=ctx.turn_id,
+                    security_context=ctx.security_context, **options)
+            result = runner(
                 argv,
                 timeout_seconds=timeout_seconds,
                 cwd=cwd,

@@ -867,9 +867,7 @@ class SafeRuntime:
             "autopilot.transaction.status": lambda: SafeRuntimeResult(
                 True, op, data=self.autopilot_worktree.status(args),
             ),
-            "autopilot.transaction.abandon": lambda: SafeRuntimeResult(
-                True, op, data=self.autopilot_worktree.abandon(args),
-            ),
+            "autopilot.transaction.abandon": lambda: self._op_autopilot_abandon(args),
             "process.run": lambda: self._op_registry_tool("process.run", "run_command", args, turn_id, origin, security_context, grant, expected_approval_id, automatic_budget_reserved),
             "test.run": lambda: self._op_test_run(
                 args, turn_id, origin, security_context, grant,
@@ -1010,6 +1008,12 @@ class SafeRuntime:
         return execute_plan_action(self, operation, args, turn_id, origin,
                                    security_context, grant, approval_id)
 
+    def _op_autopilot_abandon(self, args: dict) -> SafeRuntimeResult:
+        manager = self.process_manager or getattr(self.registry, "process_manager", None)
+        if manager is not None and self.autopilot_worktree.current() is not None:
+            manager.close_worktree(self.autopilot_worktree.directory())
+        return SafeRuntimeResult(True, "autopilot.transaction.abandon", data=self.autopilot_worktree.abandon(args))
+
     def _op_autopilot_publish(self, args: dict, capabilities: set[str]) -> SafeRuntimeResult:
         from kitt.runtime.autopilot_publish import publish_verified
         try:
@@ -1038,7 +1042,7 @@ class SafeRuntime:
         """Execute model-selected commands ONLY through the trusted sandbox broker."""
         from kitt.security.execution_sandbox import SandboxUnavailable
 
-        accepted = {"argv", "cwd", "timeout_seconds", "network"}
+        accepted = {"argv", "cwd", "timeout_seconds", "network", "shell_session"}
         if not isinstance(args, dict) or set(args) - accepted:
             return SafeRuntimeResult(False, "sandbox.run", error="Unsupported sandbox.run arguments")
         argv = args.get("argv")
@@ -1048,6 +1052,9 @@ class SafeRuntime:
             return SafeRuntimeResult(False, "sandbox.run", error="argv requires a non-empty executable and string arguments without NUL bytes")
         if type(args.get("network", False)) is not bool:
             return SafeRuntimeResult(False, "sandbox.run", error="network must be boolean")
+        shell_session = args.get("shell_session", False)
+        if type(shell_session) is not bool or (shell_session and (len(argv) != 3 or argv[:2] != ["sh", "-c"])):
+            return SafeRuntimeResult(False, "sandbox.run", error="shell_session requires argv ['sh', '-c', script]")
         try:
             timeout = int(args.get("timeout_seconds", 120))
             if not 1 <= timeout <= 3600:
@@ -1064,7 +1071,15 @@ class SafeRuntime:
                     raise PermissionError("transaction cwd must stay inside task worktree")
                 runner = ProcessRunner(str(self.autopilot_worktree.directory()))
                 requested_cwd = str(relative)
-            result = runner.run(
+            run_process = runner.run
+            if shell_session:
+                manager = self._managed_processes()
+                if task is not None:
+                    manager = manager.for_worktree(self.autopilot_worktree.directory())
+                run_process = lambda argv, **options: manager.run_shell(
+                    argv, conversation_id=security_context.conversation_id, turn_id=turn_id,
+                    security_context=security_context, **options)
+            result = run_process(
                 argv, cwd=requested_cwd,
                 timeout_seconds=timeout,
                 sandbox_profile=(
@@ -1074,6 +1089,8 @@ class SafeRuntime:
                 require_strong_sandbox=True,
                 autonomous_git_write=True,
                 prefer_docker_toolchain=True,
+                **({"cancellation": self.registry.cancellation_registry.token(turn_id)}
+                   if shell_session and getattr(self.registry, "cancellation_registry", None) is not None and turn_id else {}),
             )
         except (ValueError, OSError, PermissionError, SandboxUnavailable) as exc:
             return SafeRuntimeResult(False, "sandbox.run", error=str(exc))

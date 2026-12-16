@@ -2,7 +2,9 @@
 
 **Current behavior (`kitt-shell/v3`):** The shell wire format carries POSIX
 shell scripts in a JSON envelope `{"type":"shell","content":"script"}` and runs them through `sh -c` using the governed `process.run`
-operation. Each action starts a fresh shell. Pipes, expansions, redirects,
+operation. A managed shell persists within each conversation while the KITT
+session is active. Exiting the shell or timing out starts a fresh shell on the
+next action. Pipes, expansions, redirects,
 heredocs and multiline scripts are handled by the system shell. Process
 capabilities, sandboxing, timeouts and output limits still apply. The grammar
 limits transport to non-NUL text; it does not validate shell syntax. The
