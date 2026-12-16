@@ -18,6 +18,15 @@ from kitt.core.turn_events import (
     TurnFailed,
 )
 from kitt.interface.tui.commands import CommandRegistry
+from kitt.interface.tui.state import format_user_error
+
+
+def _format_plain_error(raw_error: object) -> str:
+    title, detail, hint = format_user_error(raw_error)
+    msg = f"\n✖ [{title}] {detail}"
+    if hint:
+        msg += f"\n  Dica: {hint}"
+    return msg
 
 
 async def _stream_iterator(iterator):
@@ -123,7 +132,7 @@ async def _run_daemon_turn(runtime, prompt: str, write, *, readline=None) -> boo
                 full_response = _write_final_response(write, full_response, event.response)
                 break
             elif isinstance(event, TurnFailed):
-                write(f"\nError: {event.error}")
+                write(_format_plain_error(event.error))
                 failed = True
                 break
             elif isinstance(event, TurnBlocked):
@@ -368,7 +377,7 @@ class PlainLineUI:
                         elif isinstance(resumed, TurnCompleted):
                             full_response = _write_final_response(self._write, full_response, resumed.response)
                         elif isinstance(resumed, TurnFailed):
-                            self._write(f"\nError: {resumed.error}")
+                            self._write(_format_plain_error(resumed.error))
                 else:
                     for _ in self.runtime.processor.cancel_turn(
                         event.turn_id,
@@ -379,7 +388,7 @@ class PlainLineUI:
             elif isinstance(event, TurnCompleted):
                 full_response = _write_final_response(self._write, full_response, event.response)
             elif isinstance(event, TurnFailed):
-                self._write(f"\nError: {event.error}")
+                self._write(_format_plain_error(event.error))
         self._write("\n")
 
     async def shutdown(self) -> None:
@@ -423,7 +432,7 @@ class HeadlessUI:
             elif isinstance(event, TurnCompleted):
                 full_response = _write_final_response(write, full_response, event.response)
             elif isinstance(event, TurnFailed):
-                write(f"Error: {event.error}\n")
+                write(_format_plain_error(event.error).lstrip("\n") + "\n")
                 failed = True
             elif isinstance(event, ApprovalRequired):
                 write("Approval required; rerun interactively.\n")

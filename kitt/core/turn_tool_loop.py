@@ -54,8 +54,11 @@ logger = logging.getLogger("kitt.core.turn_processor")
 
 
 from kitt.core.turn_tool_helpers import (
+    _dedup_read_output,
     _format_host_tool_result,
+    _format_read_tool_output,
     _host_tool_prefix,
+    _invalidate_seen_reads,
     _canonical_tool_args,
     _tool_execution_identity,
     _side_effecting_tool_call,
@@ -181,26 +184,65 @@ class TurnToolLoopMixin:
         consecutive_shell_errors = 0
         goal_tool_recoveries = 0
         recent_action_outcomes: list[str] = []
+        seen_reads: dict = {}
+        schema_json = (
+            ""
+            if getattr(exe_profile, "wire_format", "json") == "shell"
+            else (
+                request.serialized_tool_definitions()
+                if hasattr(request, "serialized_tool_definitions")
+                else json.dumps(list(request.tool_definitions or ()), ensure_ascii=False)
+            )
+        )
         while True:
             if cmd.turn_id in self.cancelled_turns:
                 self.cancelled_turns.discard(cmd.turn_id)
                 return
 
             try:
+                pre_rebudget_sig = [(id(m), len(str(m.get("content") or ""))) for m in execution_messages]
+                precomputed = None
                 compaction = getattr(self, "compaction_service", None)
-                if compaction is not None and _reverse_proxy_identity(exe_profile) is None:
-                    threshold = int(exe_profile.context_window) - compaction_reserve(exe_profile.context_window)
-                    schema = "" if getattr(exe_profile, "wire_format", "json") == "shell" else json.dumps(list(request.tool_definitions or ()))
-                    current = self._calibrated_token_ledger(exe_profile, cmd.conversation_id).estimate_request(request.system_prompt, execution_messages, schema)
-                    if current >= int(threshold * 0.8):
+                ledger_fn = getattr(self, "_calibrated_token_ledger", None)
+                if _reverse_proxy_identity(exe_profile) is None and (ledger_fn is not None or compaction is not None):
+                    from kitt.application.project_budget import PromptBudget
+                    from kitt.domain.local_model import (
+                        effective_context_window as _loop_window,
+                        effective_max_output_tokens as _loop_output,
+                    )
+                    effective_window = _loop_window(exe_profile) or exe_profile.context_window
+                    available_input = PromptBudget(effective_window, _loop_output(exe_profile)).max_input_tokens
+                    if ledger_fn is not None:
+                        current = ledger_fn(exe_profile, cmd.conversation_id).estimate_request(request.system_prompt, execution_messages, schema_json)
+                        precomputed = current
+                    else:
+                        current = TokenCounter.count_tokens(request.system_prompt) + sum(TokenCounter.count_tokens(str(m.get("content") or "")) for m in execution_messages)
+                    if current >= int(available_input * 0.65):
+                        compacted_n = self._compact_consumed_tool_results(
+                            execution_messages,
+                            exe_profile,
+                            conversation_id=cmd.conversation_id,
+                            turn_id=cmd.turn_id,
+                            host_results=host_results,
+                            min_tokens=64 if current >= int(available_input * 0.80) else None,
+                            max_excerpt_chars=160 if current >= int(available_input * 0.80) else None,
+                        )
+                        if compacted_n:
+                            precomputed = None
+                    threshold = max(1, int(effective_window) - compaction_reserve(effective_window))
+                    if compaction is not None and (current >= int(threshold * 0.65) or current >= int(available_input * 0.65)):
                         compaction.request_compaction(cmd.conversation_id, keep_recent=self.config.compaction_keep_recent)
                 self._rebudget_execution_messages(
                     execution_messages,
                     request.system_prompt,
                     exe_profile,
                     tool_definitions=request.tool_definitions,
+                    tool_definitions_json=schema_json,
+                    precomputed_estimate=precomputed,
                     conversation_id=cmd.conversation_id, turn_id=cmd.turn_id,
                 )
+                if [(id(m), len(str(m.get("content") or ""))) for m in execution_messages] != pre_rebudget_sig:
+                    seen_reads.clear()
                 plans = getattr(self, "task_plans", None)
                 context_envelope = (
                     _task_plan_context(
@@ -279,21 +321,52 @@ class TurnToolLoopMixin:
                         yield event, None, None
             except ProviderContextOverflowError as exc:
                 if context_overflow_retried or _reverse_proxy_identity(exe_profile) is not None:
-                    yield TurnFailed(error=str(exc)), None, None
+                    yield TurnFailed(
+                        error=str(exc),
+                        turn_id=cmd.turn_id,
+                        conversation_id=cmd.conversation_id,
+                        recoverable=True,
+                        recovery_action="retry",
+                    ), None, None
                     return
                 context_overflow_retried = True
-                self._compact_consumed_tool_results(execution_messages, exe_profile,
+                self._compact_consumed_tool_results(
+                    execution_messages, exe_profile,
                     conversation_id=cmd.conversation_id, turn_id=cmd.turn_id,
-                    host_results=host_results)
-                previous = self._token_ledger_instance().total_input_tokens(request.system_prompt, execution_messages)
+                    host_results=host_results,
+                    min_tokens=48, max_excerpt_chars=120,
+                )
+                compaction = getattr(self, "compaction_service", None)
+                if compaction is not None:
+                    compaction.request_compaction(
+                        cmd.conversation_id,
+                        keep_recent=max(2, int(self.config.compaction_keep_recent) // 2),
+                    )
+                from kitt.adapters.providers.backends.base import extract_context_limit_tokens
+                from kitt.domain.local_model import effective_max_output_tokens as _overflow_output
+                previous = self._calibrated_token_ledger(exe_profile, cmd.conversation_id).estimate_request(
+                    request.system_prompt, execution_messages, schema_json
+                )
+                retry_budget = max(256, int(previous * 0.65))
+                reported = extract_context_limit_tokens(str(exc))
+                if reported is not None:
+                    retry_budget = min(retry_budget, max(256, reported - _overflow_output(exe_profile) - 256))
                 try:
                     self._rebudget_execution_messages(execution_messages, request.system_prompt,
                         exe_profile, tool_definitions=request.tool_definitions,
-                        max_input_tokens=int(previous * 0.75),
+                        tool_definitions_json=schema_json,
+                        max_input_tokens=retry_budget,
                         conversation_id=cmd.conversation_id, turn_id=cmd.turn_id)
                 except ValueError as projection_error:
-                    yield TurnFailed(error=str(projection_error)), None, None
+                    yield TurnFailed(
+                        error=str(projection_error),
+                        turn_id=cmd.turn_id,
+                        conversation_id=cmd.conversation_id,
+                        recoverable=True,
+                        recovery_action="retry",
+                    ), None, None
                     return
+                seen_reads.clear()
                 full_response = ""
                 continue
             except ProviderOutputLimitError as exc:
@@ -630,6 +703,9 @@ class TurnToolLoopMixin:
                     "discovery_streak": discovery_streak,
                     "discovery_total": discovery_total,
                     "recent_action_outcomes": recent_action_outcomes,
+                    "seen_reads": seen_reads,
+                    "round_num": max(1, model_rounds),
+                    "schema_json": schema_json,
                 }
                 packed_outcome = yield from self._execute_packed_calls(
                     cmd, request, exe_profile, workspace_id, security_context,
@@ -716,6 +792,7 @@ class TurnToolLoopMixin:
                 host_results=host_results,
             )
             if compacted_receipts:
+                seen_reads.clear()
                 trace_event(
                     logger,
                     "tool_loop.receipts_compacted",
@@ -1194,7 +1271,18 @@ class TurnToolLoopMixin:
             )
             if shell_action is not None and not isinstance(shell_action, str) and tool_result.success:
                 output_str = format_shell_output(shell_action, output_str, dict(tool_result.metadata or {}))
+            elif tool_result.success and shell_action is None:
+                output_str = _format_read_tool_output(output_str, tool_result.metadata)
             operation = _runtime_operation_name(tool_name, tool_args)
+            if operation in {"write_file", "apply_patch", "repo.write", "repo.write_file", "repo.patch", "patch.apply"} and touched_paths:
+                _invalidate_seen_reads(seen_reads, touched_paths)
+            elif operation in {"run_command", "python_compute", "exec.run", "compute.python", "process.run", "sandbox.run"} or shell_action is not None:
+                seen_reads.clear()
+            elif tool_result.success and shell_action is None:
+                output_str = _dedup_read_output(
+                    tool_name, tool_args, tool_result.metadata, output_str,
+                    max(1, model_rounds), seen_reads,
+                )
             from kitt.domain.local_model import (
                 effective_context_window as _tool_window,
                 tool_output_token_cap as _tool_cap,
@@ -1259,6 +1347,9 @@ class TurnToolLoopMixin:
                 exe_profile,
                 wrapper_prefix=tool_prefix,
                 wrapper_suffix=tool_suffix,
+                tool_definitions=request.tool_definitions,
+                tool_definitions_json=schema_json,
+                conversation_id=cmd.conversation_id,
             )
 
             host_result_message = {
@@ -1267,13 +1358,14 @@ class TurnToolLoopMixin:
             execution_messages.append(host_result_message)
             host_results.append(host_result_message)
             if _reverse_proxy_identity(exe_profile) is None:
-                compact_executed_tool_calls(
+                if compact_executed_tool_calls(
                     execution_messages, host_results=host_results,
                     store=getattr(self, "artifact_store", None),
                     workspace_id=workspace_id, conversation_id=cmd.conversation_id,
                     turn_id=cmd.turn_id, min_tokens=self.config.tool_receipt_min_tokens,
                     max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
-                )
+                ):
+                    seen_reads.clear()
             snapshots[cmd.turn_id] = list(execution_messages)
             trace_event(
                 logger,
@@ -1411,6 +1503,8 @@ class TurnToolLoopMixin:
             host_results=host_results,
         )
         if compacted_receipts:
+            if isinstance(state.get("seen_reads"), dict):
+                state["seen_reads"].clear()
             trace_event(
                 logger, "tool_loop.receipts_compacted",
                 turn_id=cmd.turn_id, count=compacted_receipts,
@@ -1614,6 +1708,12 @@ class TurnToolLoopMixin:
                     output=tool_result.output,
                     error=tool_result.error,
                 )
+                if tool_result.success:
+                    output_str = _format_read_tool_output(output_str, tool_result.metadata)
+                    output_str = _dedup_read_output(
+                        name, args, tool_result.metadata, output_str,
+                        state.get("round_num", 1), state.get("seen_reads"),
+                    )
             if (
                 not tool_result.success and tool_result.error
                 and "Execution denied by PolicyEngine" in tool_result.error
@@ -1679,6 +1779,9 @@ class TurnToolLoopMixin:
                 request.system_prompt, execution_messages, output_str,
                 exe_profile, wrapper_prefix=tool_prefix,
                 wrapper_suffix=tool_suffix,
+                tool_definitions=request.tool_definitions,
+                tool_definitions_json=state.get("schema_json"),
+                conversation_id=cmd.conversation_id,
             )
             host_result_message = {
                 "role": "user",
@@ -1687,7 +1790,7 @@ class TurnToolLoopMixin:
             execution_messages.append(host_result_message)
             host_results.append(host_result_message)
         if _reverse_proxy_identity(exe_profile) is None:
-            compact_executed_tool_calls(
+            if compact_executed_tool_calls(
                 execution_messages, host_results=host_results,
                 store=getattr(self, "artifact_store", None),
                 workspace_id=workspace_id,
@@ -1695,6 +1798,7 @@ class TurnToolLoopMixin:
                 turn_id=cmd.turn_id,
                 min_tokens=self.config.tool_receipt_min_tokens,
                 max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
-            )
+            ) and isinstance(state.get("seen_reads"), dict):
+                state["seen_reads"].clear()
         snapshots[cmd.turn_id] = list(execution_messages)
         return "continue"

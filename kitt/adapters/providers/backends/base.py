@@ -68,16 +68,63 @@ def _body_retry_after_seconds(body: str) -> Optional[float]:
     return None
 
 
+_CONTEXT_OVERFLOW_MARKERS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "max context length",
+    "context window exceeded",
+    "exceeds the available context",
+    "exceeds maximum context",
+    "exceeds the context",
+    "input length exceeds",
+    "prompt is too long",
+    "too many tokens",
+    "token count exceeds",
+    "exceeds the maximum number of tokens",
+    "maximum number of tokens",
+    "reduce the length of the messages",
+    "context limit",
+    "input is too long",
+    "request too large",
+    "n_ctx",
+)
+_CONTEXT_LIMIT_RE = re.compile(
+    r"(?:"
+    r"maximum context length is\s+(\d+)"
+    r"|context (?:size|window|limit)[^0-9]{0,20}(\d+)"
+    r"|n_ctx\s*[=:]\s*(\d+)"
+    r"|limit (?:is|of)\s+(\d+)\s*tokens"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_context_overflow_message(text: object) -> bool:
+    """True when a provider message reports context-window exhaustion."""
+    lowered = str(text or "").casefold()
+    return bool(lowered) and any(marker in lowered for marker in _CONTEXT_OVERFLOW_MARKERS)
+
+
+def extract_context_limit_tokens(text: object) -> Optional[int]:
+    """Parse server-reported context token limit when present and plausible."""
+    match = _CONTEXT_LIMIT_RE.search(str(text or ""))
+    if not match:
+        return None
+    for group in match.groups():
+        if group:
+            value = int(group)
+            if 256 <= value <= 10_000_000:
+                return value
+    return None
+
+
 def handle_http_error(e: urllib.error.HTTPError, url: str, body: Optional[str] = None) -> None:
     """Translate bounded, redacted HTTP failures into typed provider errors."""
     if body is None:
         body = read_error_body(e)
     msg = f"HTTP {e.code}: {e.reason}" + (f" - {body}" if body else "")
 
-    if e.code in (400, 413, 422) and any(marker in str(body or "").lower() for marker in (
-        "context_length_exceeded", "maximum context length", "context window exceeded",
-        "exceeds the available context", "input length exceeds", "prompt is too long",
-    )):
+    if e.code == 413 or (e.code in (400, 422) and is_context_overflow_message(body)):
         raise ProviderContextOverflowError(f"Provider context overflow ({msg})")
     if e.code in (401, 403):
         raise ProviderAuthError(f"Authentication failed for provider endpoint ({msg})")

@@ -298,6 +298,12 @@ class CompactionService:
                 break
         return tuple(result)
 
+    @staticmethod
+    def _clip_line(line: str, limit: int = 320) -> str:
+        if len(line) <= limit:
+            return line
+        return line[: max(1, limit - 3)] + "..."
+
     @classmethod
     def _working_state(
         cls,
@@ -329,9 +335,10 @@ class CompactionService:
         )
         for line in lines:
             lower = line.casefold()
+            clipped = cls._clip_line(line)
             matched = False
             if any(key in lower for key in ("must ", "must not", "constraint", "decision", "decid", "regra", "requirement")):
-                decisions.append(line)
+                decisions.append(clipped)
                 matched = True
             if any(
                 key in lower
@@ -353,20 +360,20 @@ class CompactionService:
                     "approval denied",
                 )
             ):
-                errors.append(line)
+                errors.append(clipped)
                 matched = True
             if any(key in lower for key in ("todo", "pending", "next", "remaining", "falta", "pendente", "open issue")):
-                pending.append(line)
+                pending.append(clipped)
                 matched = True
             if any(key in lower for key in ("test", "lint", "compile", "build", "validate", "passed", "green", "quality gate")):
-                validation.append(line)
+                validation.append(clipped)
                 matched = True
             paths = path_re.findall(line)
             if paths:
                 artifacts.extend(paths)
                 matched = True
             if not matched:
-                current.append(line)
+                current.append(clipped)
         return WorkingState(
             objective=objective[:500],
             current_state=cls._dedupe(current, 10),
@@ -379,7 +386,7 @@ class CompactionService:
 
     @staticmethod
     def _deterministic_summary(text: str) -> str:
-        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        lines = [CompactionService._clip_line(line.strip(), 320) for line in text.splitlines() if line.strip()]
         if len(lines) <= 24:
             return "\n".join(lines)
 

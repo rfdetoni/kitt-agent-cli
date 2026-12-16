@@ -24,7 +24,7 @@ from kitt.core.turn_events import (
     ContextResolved,
     ContextBuildCompleted,
 )
-from kitt.interface.tui.state import AgentTaskStep, TranscriptBlock, UIState, safe_text
+from kitt.interface.tui.state import AgentTaskStep, TranscriptBlock, UIState, format_user_error, safe_text
 from kitt.interface.tui.surface_renderer import surface_fragments
 
 if TYPE_CHECKING:
@@ -373,7 +373,17 @@ def handle_tool_completed(state: UIState, event: ToolCompleted) -> None:
         block.tokens = event.tokens
         out_str = str(event.output or "")
         is_code_tool = getattr(event, "tool_name", "") in {"read_file", "apply_patch", "python_compute", "write_file"}
-        if len(out_str) > 120 or "\n" in out_str or is_code_tool:
+        if not event.success and event.error:
+            err_raw = safe_text(event.error)
+            err_line = " ".join(err_raw.split())
+            block.text = f"{block.text}\n    ↳ {err_line[:140]}"
+            if len(err_line) > 140 or "\n" in err_raw.strip():
+                block.collapsed = True
+                block.metadata["full_output"] = err_raw
+            elif out_str:
+                block.collapsed = True
+                block.metadata["full_output"] = safe_text(out_str)
+        elif len(out_str) > 120 or "\n" in out_str or is_code_tool:
             block.collapsed = True
             block.metadata["full_output"] = safe_text(out_str)
 
@@ -582,26 +592,29 @@ def handle_terminal_events(state: UIState, event: object) -> None:
             state.add_toast("✔ Processo concluído com sucesso!")
     elif isinstance(event, TurnFailed):
         error_msg = event.error or "Erro durante o processamento"
+        title, detail, hint = format_user_error(error_msg)
+        hint_line = f"\n  ↳ Dica: {hint}" if hint else ""
         if getattr(event, "recoverable", False):
             state.status_text = "↻ RECOVERABLE"
             state.pending_recovery = {
                 "turn_id": getattr(event, "turn_id", "") or "",
                 "conversation_id": getattr(event, "conversation_id", "") or state.active_conversation_id or "",
-                "error": error_msg,
+                "error": f"{title}: {detail}",
                 "recovery_action": getattr(event, "recovery_action", "") or "continue",
             }
             state.append_message(
                 "error",
-                f"↻ [RESPOSTA DO MODELO INVÁLIDA]\n"
-                f"  ↳ Causa: {error_msg}\n"
-                "  ↳ A sessão foi preservada; escolha Continuar ou Tentar novamente."
+                f"↻ [{title}]\n"
+                f"  ↳ Causa: {detail}{hint_line}\n"
+                "  ↳ Sessão preservada; escolha Continuar [c] ou Tentar novamente [r]."
             )
-            state.add_toast("Resposta inválida do modelo — a sessão foi preservada.", persistent=True)
+            state.add_toast(f"↻ {title} — sessão preservada.", persistent=True)
         else:
             state.pending_recovery = None
             state.status_text = "✖ FAILED"
-            state.append_message("error", f"✖ [PROCESSO FALHOU]\n  ↳ Causa: {error_msg}")
-            state.add_toast(f"✖ Processo falhou: {error_msg}", persistent=True)
+            state.append_message("error", f"✖ [{title}]\n  ↳ Causa: {detail}{hint_line}")
+            toast_detail = detail[:87] + "..." if len(detail) > 90 else detail
+            state.add_toast(f"✖ {title}: {toast_detail}", persistent=True)
     elif isinstance(event, TurnCancelled):
         state.pending_recovery = None
         state.active_tasks = []

@@ -168,13 +168,26 @@ class ReadFileHandler:
         if end_line is not None and end_line < start_line:
             return ToolResult(False, "", "end_line must be >= start_line")
 
+        file_prefix_only = False
+        encoding_lossy = False
         try:
             fs = _fs(ctx)
             relative = _scope(ctx, fs.relative(rel))
             # Keep WorkspaceFileSystem as the single filesystem trust boundary.
             # Read at the repository file-size limit; max_bytes below is an
             # output cap, matching the model-facing schema.
-            data = fs.read(relative, max_bytes=DEFAULT_MAX_FILE_BYTES)
+            try:
+                data = fs.read(relative, max_bytes=DEFAULT_MAX_FILE_BYTES)
+            except ValueError as size_exc:
+                if "exceeds" in str(size_exc).casefold() and "tail_lines" not in args and args.get("count_lines") is not True:
+                    req_start_byte = int(args.get("start_byte", 0) or 0)
+                    if req_start_byte < DEFAULT_MAX_FILE_BYTES:
+                        data = fs.read_prefix(relative, max_bytes=DEFAULT_MAX_FILE_BYTES)
+                        file_prefix_only = not data.complete
+                    else:
+                        raise
+                else:
+                    raise
         except Exception as exc:
             return ToolResult(False, "", f"File access denied: {exc}")
 
@@ -191,12 +204,26 @@ class ReadFileHandler:
                     "content_hash": hashlib.sha256(output.encode("utf-8")).hexdigest(),
                     "hash_scope": "returned_count",
                 })
-            text = data.content.decode("utf-8")
+            if b"\x00" in data.content[:8192]:
+                return ToolResult(
+                    False,
+                    "",
+                    f"Binary file cannot be read as text: {relative} ({data.size} bytes).",
+                )
+            try:
+                text = data.content.decode("utf-8")
+                raw_bytes = data.content
+            except UnicodeDecodeError:
+                if "start_byte" in args:
+                    raise
+                text = data.content.decode("utf-8", errors="replace")
+                raw_bytes = text.encode("utf-8")
+                encoding_lossy = True
             if args.get("line_mode") == "lf":
                 offsets = array("I", [0])
-                offsets.extend(match.end() for match in re.finditer(b"\n", data.content))
-                if offsets[-1] != len(data.content):
-                    offsets.append(len(data.content))
+                offsets.extend(match.end() for match in re.finditer(b"\n", raw_bytes))
+                if offsets[-1] != len(raw_bytes):
+                    offsets.append(len(raw_bytes))
             elif args.get("line_mode") is None:
                 lines = text.splitlines(keepends=True)
                 offsets = [0]
@@ -217,8 +244,9 @@ class ReadFileHandler:
                 end_line = start_line + count - 1
             start = min(start_line - 1, total_lines)
             start_byte = int(args.get("start_byte", offsets[start]))
-            if not 0 <= start_byte <= len(data.content): raise ValueError("start_byte outside the file")
-            data.content[:start_byte].decode("utf-8")
+            if not 0 <= start_byte <= len(raw_bytes): raise ValueError("start_byte outside the file")
+            if not encoding_lossy:
+                raw_bytes[:start_byte].decode("utf-8")
             expected_hash = args.get("expected_file_hash")
             if expected_hash is not None and expected_hash != data.sha256:
                 raise ValueError("File changed since the previous page")
@@ -231,7 +259,7 @@ class ReadFileHandler:
             stop_byte = min(selected_end, start_byte + byte_budget)
             while stop_byte > start_byte:
                 try:
-                    chunk = data.content[start_byte:stop_byte].decode("utf-8")
+                    chunk = raw_bytes[start_byte:stop_byte].decode("utf-8")
                     break
                 except UnicodeDecodeError: stop_byte -= 1
             else: chunk = ""
@@ -240,13 +268,13 @@ class ReadFileHandler:
             import bisect
             returned_end = min(total_lines, bisect.bisect_left(offsets, stop_byte))
             partial_line = stop_byte not in offsets
-            truncated = stop_byte < len(data.content)
+            truncated = stop_byte < len(raw_bytes) or file_prefix_only
             next_start_line = returned_end + 1 if truncated and not partial_line else None
             raw_tokens = (selected_end - start_byte + 3) // 4
             output_tokens = (stop_byte - start_byte + 3) // 4
         except (UnicodeDecodeError, ValueError, TypeError) as exc:
             return ToolResult(False, "", f"Invalid file read: {exc}")
-        return ToolResult(True, chunk, bytes_count=stop_byte - start_byte, truncated=truncated, metadata={
+        meta = {
             "method": "workspace_fs", "output_family": "read",
             "content_hash": hashlib.sha256(chunk.encode("utf-8")).hexdigest(), "hash_scope": "returned_range",
             "path": relative, "start_line": start + 1, "end_line": returned_end,
@@ -256,7 +284,12 @@ class ReadFileHandler:
             "next_start_line": next_start_line, "partial_line_truncated": partial_line,
             "estimated_tokens": output_tokens, "raw_estimated_tokens": raw_tokens,
             "output_estimated_tokens": output_tokens, "tokens_saved": max(0, raw_tokens - output_tokens),
-        })
+        }
+        if file_prefix_only:
+            meta["file_prefix_only"] = True
+        if encoding_lossy:
+            meta["encoding_lossy"] = True
+        return ToolResult(True, chunk, bytes_count=stop_byte - start_byte, truncated=truncated, metadata=meta)
 
 
 class CreateDirectoryHandler:

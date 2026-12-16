@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import json
 
 
 @dataclass
@@ -15,3 +16,14 @@ class ExecutionRequest:
     agent_role: str | None = None
     loop_action_budget: int = 4
     context_envelope: dict | None = None
+
+    def serialized_tool_definitions(self) -> str:
+        """Return JSON-encoded tool definitions, cached for the current list identity."""
+        defs = self.tool_definitions or []
+        key = (id(defs), len(defs))
+        cached = self.__dict__.get("_tool_definitions_cache")
+        if cached is not None and cached[0] == key[0] and cached[1] == key[1]:
+            return cached[2]
+        serialized = json.dumps(list(defs), ensure_ascii=False)
+        self.__dict__["_tool_definitions_cache"] = (key[0], key[1], serialized)
+        return serialized

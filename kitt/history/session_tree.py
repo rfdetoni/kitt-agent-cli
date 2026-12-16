@@ -108,20 +108,47 @@ class SessionTreeRepository:
             )
 
     def get_active_path(self, conversation_id: str, max_depth: int = 10000) -> List[SessionEntry]:
-        current = self.get_active_entry(conversation_id)
+        limit_depth = max(0, int(max_depth))
+        with self.db.get_connection() as conn:
+            rows = conn.execute(
+                """WITH RECURSIVE chain(
+                       id, conversation_id, parent_entry_id, turn_id, entry_type,
+                       payload_json, include_in_context, generation, created_at, content_hash,
+                       depth
+                   ) AS (
+                       SELECT e.id, e.conversation_id, e.parent_entry_id, e.turn_id, e.entry_type,
+                              e.payload_json, e.include_in_context, e.generation, e.created_at, e.content_hash,
+                              1
+                       FROM conversations c
+                       JOIN session_entries e ON e.id = c.active_entry_id
+                       WHERE c.id = ?
+                       UNION ALL
+                       SELECT p.id, p.conversation_id, p.parent_entry_id, p.turn_id, p.entry_type,
+                              p.payload_json, p.include_in_context, p.generation, p.created_at, p.content_hash,
+                              ch.depth + 1
+                       FROM chain ch
+                       JOIN session_entries p ON p.id = ch.parent_entry_id
+                       WHERE ch.parent_entry_id IS NOT NULL
+                         AND ch.depth <= ?
+                         AND ch.conversation_id = ?
+                   )
+                   SELECT * FROM chain ORDER BY depth DESC""",
+                (conversation_id, limit_depth, conversation_id),
+            ).fetchall()
+        if not rows:
+            return []
+        if len(rows) > max_depth:
+            raise ValueError("Cycle or excessive depth in session tree")
         path: List[SessionEntry] = []
         seen = set()
-        while current:
-            if current.id in seen or len(path) >= max_depth:
-                raise ValueError("Cycle or excessive depth in session tree")
-            seen.add(current.id)
-            path.append(current)
-            if not current.parent_entry_id:
-                break
-            current = self.get_entry(current.parent_entry_id)
-            if current and current.conversation_id != conversation_id:
+        for row in rows:
+            if row["conversation_id"] != conversation_id:
                 raise ValueError("Cross-conversation session parent")
-        return list(reversed(path))
+            if row["id"] in seen:
+                raise ValueError("Cycle or excessive depth in session tree")
+            seen.add(row["id"])
+            path.append(self._row(row))
+        return path
 
     def list_children(self, entry_id: str) -> List[SessionEntry]:
         with self.db.get_connection() as conn:

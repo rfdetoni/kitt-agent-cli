@@ -158,6 +158,12 @@ def _transcript_text(ui):
             else:
                 style = "class:system" if block.metadata.get("contract_phase") else f"class:{block.kind}"
                 fragment.append((style, f"{text}\n"))
+        elif block.kind == "error":
+            lines = block.text.split("\n")
+            fragment.append(("class:error", f"\nERROR  {lines[0]}\n"))
+            for line in lines[1:]:
+                style = "class:warning" if "Dica:" in line else "class:text"
+                fragment.append((style, f"       {line}\n"))
         else:
             label = labels.get(block.kind, block.kind.upper())
             fragment.extend(

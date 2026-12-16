@@ -65,6 +65,109 @@ def _format_host_tool_result(
     return status, detail
 
 
+def _format_read_tool_output(output: str, metadata: dict | None) -> str:
+    """Format model-facing read output with path, line numbers and pagination hints."""
+    if not isinstance(metadata, dict):
+        return output
+    if metadata.get("output_family") != "read" or metadata.get("hash_scope") != "returned_range":
+        return output
+
+    path = str(metadata.get("path") or "")
+    start_line = max(1, int(metadata.get("start_line") or 1))
+    end_line = int(metadata.get("end_line") or 0)
+    total_lines = int(metadata.get("total_lines") or 0)
+    omitted_lines = max(0, int(metadata.get("omitted_lines") or 0))
+    next_start_line = metadata.get("next_start_line")
+    next_start_byte = metadata.get("next_start_byte")
+    partial = bool(metadata.get("partial_line_truncated"))
+    prefix_only = bool(metadata.get("file_prefix_only"))
+    lossy = bool(metadata.get("encoding_lossy"))
+
+    if total_lines == 0:
+        header = f"[FILE: {path} | empty]"
+    elif start_line > total_lines:
+        header = f"[FILE: {path} | start_line={start_line} is past EOF (total_lines={total_lines})]"
+    else:
+        plus = "+" if prefix_only else ""
+        lossy_tag = " (lossy utf-8)" if lossy else ""
+        header = f"[FILE: {path} | lines {start_line}-{end_line}/{total_lines}{plus}{lossy_tag}]"
+
+    body = output
+    if body and not partial and total_lines > 0 and start_line <= total_lines:
+        raw_lines = body.split("\n")
+        if raw_lines and raw_lines[-1] == "":
+            raw_lines.pop()
+        body = "\n".join(f"{start_line + idx}| {line}" for idx, line in enumerate(raw_lines))
+
+    parts = [header]
+    if body:
+        parts.append(body)
+    if next_start_line is not None:
+        parts.append(
+            f"[... {omitted_lines} more lines; next: start_line={next_start_line}, "
+            "or narrow with repo.search / around_symbol]"
+        )
+    elif next_start_byte is not None:
+        parts.append(
+            f"[... truncated mid-line at byte {next_start_byte}; next: start_byte={next_start_byte}]"
+        )
+    return "\n".join(parts)
+
+
+def _dedup_read_output(
+    tool_name: str,
+    tool_args: object,
+    metadata: dict | None,
+    output_str: str,
+    round_num: int,
+    seen_reads: dict | None,
+) -> str:
+    """Replace repeated identical file-range reads within the same turn."""
+    if seen_reads is None or len(output_str) <= 300 or not isinstance(metadata, dict):
+        return output_str
+    if metadata.get("output_family") != "read" or metadata.get("hash_scope") != "returned_range":
+        return output_str
+    op = (
+        tool_args.get("operation", "")
+        if (tool_name == "kitt_runtime" and isinstance(tool_args, dict))
+        else tool_name
+    )
+    if op not in {"read_file", "repo.read"}:
+        return output_str
+    path = str(metadata.get("path") or "")
+    file_hash = str(metadata.get("full_file_hash") or metadata.get("content_hash") or "")
+    if not path or not file_hash:
+        return output_str
+    key = (
+        path,
+        metadata.get("start_line"),
+        metadata.get("end_line"),
+        metadata.get("start_byte"),
+        metadata.get("end_byte"),
+    )
+    prev = seen_reads.get(key)
+    if prev is not None and prev[0] == file_hash:
+        start_line = metadata.get("start_line")
+        end_line = metadata.get("end_line")
+        span = f"lines {start_line}-{end_line}" if start_line and end_line else "same range"
+        return (
+            f"[FILE: {path} | unchanged since round {prev[1]} ({span}, "
+            f"sha256={file_hash[:12]}); content already in context above]"
+        )
+    seen_reads[key] = (file_hash, round_num)
+    return output_str
+
+
+def _invalidate_seen_reads(seen_reads: dict | None, paths) -> None:
+    if not seen_reads or not paths:
+        return
+    normed = {str(p).replace("\\", "/").lstrip("./") for p in paths if p}
+    if not normed:
+        return
+    for key in [k for k in seen_reads if str(k[0]).replace("\\", "/").lstrip("./") in normed]:
+        seen_reads.pop(key, None)
+
+
 def _host_tool_prefix(tool_name: str, status: str) -> str:
     return (
         f"{HOST_MESSAGE_MARKER}\n"

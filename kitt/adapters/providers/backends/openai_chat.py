@@ -26,9 +26,10 @@ from kitt.domain.providers import (
     ProviderProtocolError,
     ProviderOutputLimitError,
     ProviderRecoverableError,
+    ProviderContextOverflowError,
 )
 from kitt.adapters.providers.http_security import read_error_body, secure_urlopen, sanitize_remote_text
-from kitt.adapters.providers.backends.base import handle_http_error
+from kitt.adapters.providers.backends.base import handle_http_error, is_context_overflow_message
 from kitt.domain.providers import LLMRequest
 from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES
 from kitt.domain.tool_protocol import MAX_PACKED_ACTIONS, format_tool_call_bridge
@@ -331,9 +332,13 @@ class OpenAIChatAdapter:
         if "error" in body:
             error = body["error"]
             message = error.get("message", "Provider failure") if isinstance(error, dict) else error
+            code = error.get("code", "") if isinstance(error, dict) else ""
             if request.api_key:
                 message = str(message).replace(request.api_key, "[REDACTED]")
-            raise ProviderProtocolError("OpenAI error: " + sanitize_remote_text(message))
+            clean = sanitize_remote_text(message)
+            if is_context_overflow_message(f"{code} {message}"):
+                raise ProviderContextOverflowError("Provider context overflow (OpenAI error: " + clean + ")")
+            raise ProviderProtocolError("OpenAI error: " + clean)
 
         usage = body.get("usage")
         if isinstance(usage, dict) and request.usage_callback is not None:
@@ -620,9 +625,13 @@ class OpenAIChatAdapter:
                     if "error" in chunk:
                         error = chunk["error"]
                         message = error.get("message", "Provider streaming failure") if isinstance(error, dict) else error
+                        code = error.get("code", "") if isinstance(error, dict) else ""
                         if request.api_key:
                             message = str(message).replace(request.api_key, "[REDACTED]")
-                        raise ProviderProtocolError("OpenAI streaming error: " + sanitize_remote_text(message))
+                        clean = sanitize_remote_text(message)
+                        if is_context_overflow_message(f"{code} {message}"):
+                            raise ProviderContextOverflowError("Provider context overflow (OpenAI streaming error: " + clean + ")")
+                        raise ProviderProtocolError("OpenAI streaming error: " + clean)
                     usage = chunk.get("usage")
                     if isinstance(usage, dict) and request.usage_callback is not None:
                         request.usage_callback(_response_usage(chunk))

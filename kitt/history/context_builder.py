@@ -8,6 +8,7 @@ class HistoryContextBuilder:
         self.tree=tree
     def build(self, conversation_id: str, max_tokens: int=1200) -> str:
         lines: List[str]=[]
+        used_tokens = 0
         for entry in reversed(self.tree.get_active_path(conversation_id)):
             if not entry.include_in_context: continue
             payload=entry.payload
@@ -20,7 +21,10 @@ class HistoryContextBuilder:
                     content = f"{content}\nOriginal source: {', '.join(handles[:4])}"
             role=payload.get("role",entry.entry_type.lower())
             candidate=f"{role}: {redact(str(content))}"
-            if TokenCounter.count_tokens("\n".join(reversed(lines+[candidate]))) > max_tokens:
+            cand_tokens = TokenCounter.count_tokens(candidate)
+            sep = 1 if lines else 0
+            if used_tokens + sep + cand_tokens > max_tokens:
                 continue
             lines.append(candidate)
+            used_tokens += sep + cand_tokens
         return "\n".join(reversed(lines))

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from kitt.adapters.providers.backends.base import is_context_overflow_message
 
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
@@ -12,6 +15,93 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\x1b(?:\[[0-?]*[ -/]*[@
 
 def safe_text(value: object) -> str:
     return _CONTROL.sub("", str(value)).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _extract_provider_detail(text: str) -> str:
+    """Pull a concise message out of embedded provider JSON payloads when present."""
+    clean = " ".join(text.split())
+    brace = clean.find("{")
+    if 0 <= brace and len(clean) - brace <= 4096:
+        tail = clean[brace:]
+        end = tail.rfind("}")
+        if end > 0:
+            try:
+                parsed = json.loads(tail[: end + 1])
+            except (ValueError, RecursionError):
+                parsed = None
+            if isinstance(parsed, dict):
+                err = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+                msg = err.get("message") if isinstance(err, dict) else None
+                if isinstance(msg, str) and msg.strip():
+                    prefix = clean[:brace].rstrip(" -:")
+                    msg_clean = " ".join(msg.split())
+                    return f"{prefix}: {msg_clean}" if prefix else msg_clean
+    return clean
+
+
+def format_user_error(raw_error: object) -> tuple[str, str, str]:
+    """Return (title, detail, hint) for TUI and plain-mode error rendering."""
+    cleaned = safe_text(raw_error or "Erro durante o processamento")
+    detail = _extract_provider_detail(cleaned)
+    if len(detail) > 280:
+        detail = detail[:277] + "..."
+    lowered = f"{cleaned} {detail}".casefold()
+
+    if (
+        is_context_overflow_message(lowered)
+        or "protected user intent" in lowered
+        or "exceed available input context" in lowered
+        or "limite do chat atingido" in lowered
+    ):
+        return (
+            "LIMITE DE CONTEXTO ATINGIDO",
+            detail,
+            "Use /compact para compactar o histórico, /clear para nova sessão, ou leia trechos menores (start_line/end_line).",
+        )
+    if "output limit" in lowered or "token limit was reached" in lowered:
+        return (
+            "LIMITE DE SAÍDA ATINGIDO",
+            detail,
+            "Peça uma etapa menor por vez ou aumente max_output_tokens do modelo.",
+        )
+    if "rate limit" in lowered or "http 429" in lowered or "quota" in lowered or "too many requests" in lowered:
+        return (
+            "LIMITE DE TAXA (RATE LIMIT)",
+            detail,
+            "Aguarde alguns segundos e tente novamente, ou troque de modelo com /model.",
+        )
+    if "authentication failed" in lowered or "http 401" in lowered or "http 403" in lowered or "api key" in lowered:
+        return (
+            "ERRO DE AUTENTICAÇÃO",
+            detail,
+            "Verifique a chave de API/credenciais em /provider.",
+        )
+    if "timed out" in lowered or "timeout" in lowered or "http 408" in lowered or "http 504" in lowered:
+        return (
+            "TEMPO LIMITE EXCEDIDO",
+            detail,
+            "Verifique a conectividade ou tente novamente com um pedido menor.",
+        )
+    if (
+        "could not connect" in lowered
+        or "connection refused" in lowered
+        or "provider server error" in lowered
+        or "http 500" in lowered
+        or "http 502" in lowered
+        or "http 503" in lowered
+    ):
+        return (
+            "FALHA DE CONEXÃO COM O PROVEDOR",
+            detail,
+            "Verifique se o provedor/servidor local está ativo e acessível.",
+        )
+    if "not found" in lowered or "http 404" in lowered:
+        return (
+            "MODELO OU ENDPOINT NÃO ENCONTRADO",
+            detail,
+            "Verifique o modelo em /model ou a URL configurada em /provider.",
+        )
+    return ("PROCESSO FALHOU", detail, "")
 
 
 import time

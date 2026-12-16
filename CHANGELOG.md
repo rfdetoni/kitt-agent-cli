@@ -1,5 +1,14 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 1.2.0 — context resilience and efficiency
+
+- Detect provider context-overflow errors (HTTP 413/400/422 and inline stream errors) and retry once with a calibrated budget.
+- Fold middle turns proactively at 65% of the effective window; compact consumed tool results and history earlier.
+- Compact shell output built-in (ANSI strip, progress collapse, dedup); bound binary/large file reads with line numbers and next-range hints.
+- Structured, actionable error display in the TUI.
+- Add Anthropic/Gemini prompt caching and native tools, recursive-CTE session path, O(N) history builder, HTTP keep-alive pool, read deduplication.
+- No new dependencies.
+
 ## 1.1.1 — bounded shell-first reliability
 
 - Recover strictly framed read-only shell actions and bound malformed-action corrections.

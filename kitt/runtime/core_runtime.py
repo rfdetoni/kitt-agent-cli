@@ -1524,7 +1524,13 @@ class SafeRuntime:
             start_line = max(1, int(delegated.get("start_line", 1) or 1))
         except (TypeError, ValueError):
             start_line = 1
-        if delegated.get("end_line") is None and not delegated.get("around_symbol"):
+        if (
+            delegated.get("end_line") is None
+            and not delegated.get("around_symbol")
+            and "tail_lines" not in delegated
+            and "limit_lines" not in delegated
+            and "start_byte" not in delegated
+        ):
             delegated["end_line"] = start_line + READ_DEFAULT_WINDOW_LINES - 1
         delegated.setdefault("max_tokens", READ_DEFAULT_MAX_TOKENS)
 

@@ -28,9 +28,10 @@ from kitt.domain.providers import (
     ProviderRecoverableError,
     ProviderTimeoutError,
     ProviderConnectionError,
+    ProviderContextOverflowError,
 )
-from kitt.adapters.providers.http_security import secure_urlopen
-from kitt.adapters.providers.backends.base import handle_http_error
+from kitt.adapters.providers.http_security import secure_urlopen, sanitize_remote_text
+from kitt.adapters.providers.backends.base import handle_http_error, is_context_overflow_message
 from kitt.domain.providers import LLMRequest
 from kitt.domain.tool_protocol import MAX_PACKED_ACTIONS, format_tool_call_bridge
 
@@ -215,6 +216,11 @@ class OllamaAdapter:
                     if not line:
                         continue
                     data = json.loads(line.decode("utf-8"))
+                    if isinstance(data, dict) and data.get("error"):
+                        err_msg = sanitize_remote_text(data.get("error"))
+                        if is_context_overflow_message(err_msg):
+                            raise ProviderContextOverflowError(f"Provider context overflow ({err_msg})")
+                        raise ProviderProtocolError(f"Ollama error: {err_msg}")
                     msg = data.get("message", {}) if isinstance(data.get("message"), dict) else {}
                     if msg.get("tool_calls"):
                         pending_tool_calls = msg["tool_calls"]

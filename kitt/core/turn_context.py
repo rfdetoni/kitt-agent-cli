@@ -637,6 +637,7 @@ class TurnContextMixin:
                 "history_context": _tier.history_tokens,
             },
         )
+        allocated["history_tokens"] = TokenCounter.count_tokens(history_context)
 
         loop_action_budget = max(
             1,

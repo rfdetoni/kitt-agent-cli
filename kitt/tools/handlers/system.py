@@ -35,8 +35,18 @@ def _token_budget(args: Dict[str, Any], default: int) -> int:
 def _optimized_process_output(ctx: ToolContext, argv: list[str], result, token_budget: int):
     optimizer = getattr(ctx.registry, "output_optimizer", None)
     if optimizer is None:
-        output = result.stdout + (("\n" + result.stderr) if result.stderr else "")
-        return output, {}, False
+        from kitt.native.fallback import compress_output
+
+        compressed = compress_output(
+            argv, result.stdout, result.stderr, result.returncode, token_budget=token_budget
+        )
+        output = str(compressed.get("output") or "")
+        changed = bool(compressed.get("changed"))
+        meta = {
+            "output_family": compressed.get("family", "generic"),
+            "omitted_lines": compressed.get("omitted_lines", 0),
+        } if changed else {}
+        return output, meta, changed
 
     raw_total_bytes = (
         result.stdout_total_bytes

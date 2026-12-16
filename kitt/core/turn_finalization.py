@@ -173,14 +173,18 @@ class TurnFinalizationMixin:
                 )
 
         output_tokens = TokenCounter.count_tokens(full_response)
-        naive_tokens = sum(
+        history_tokens = allocated.get("history_tokens")
+        if history_tokens is None:
+            history_tokens = TokenCounter.count_tokens(
+                self._history_context(cmd.conversation_id, 100, cmd.prompt)
+            )
+        naive_tokens = history_tokens + sum(
             TokenCounter.count_tokens(part)
             for part in (
                 base_sys,
                 cmd.prompt,
                 context_map_str,
                 explicit_str,
-                self._history_context(cmd.conversation_id, 100, cmd.prompt),
             )
         )
         saved = max(0, naive_tokens - allocated["total_input_tokens"])
@@ -204,10 +208,10 @@ class TurnFinalizationMixin:
             output_tokens=output_tokens, saved_tokens=saved,
             estimated_usd=cost.estimated_usd,
         )
-        from kitt.domain.local_model import auxiliaries_allowed as _aux_allowed
-        if (_reverse_proxy_identity(exe_profile) is None and _aux_allowed(exe_profile, self.config) and self.compaction_service
+        if (_reverse_proxy_identity(exe_profile) is None and self.compaction_service
                 and self.history_service and hasattr(self.history_service, "tree")):
             try:
+                from kitt.domain.local_model import effective_context_window as _ecw
                 path = [
                     entry
                     for entry in self.history_service.tree.get_active_path(cmd.conversation_id)
@@ -224,8 +228,9 @@ class TurnFinalizationMixin:
                         )
                         for entry in path
                     )
-                    trigger_tokens = max(1, int(exe_profile.context_window) - compaction_reserve(exe_profile.context_window))
-                    if history_tokens >= int(trigger_tokens * 0.8):
+                    effective_window = _ecw(exe_profile) or exe_profile.context_window
+                    trigger_tokens = max(1, int(effective_window) - compaction_reserve(effective_window))
+                    if history_tokens >= int(trigger_tokens * 0.65):
                         self.compaction_service.request_compaction(cmd.conversation_id,
                             keep_recent=self.config.compaction_keep_recent)
 

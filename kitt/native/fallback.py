@@ -384,7 +384,40 @@ def dependency_edges(root: Path, max_symbols: int = 10000) -> dict[str, list[str
     return result
 
 
-def compress_output(argv: list[str], stdout: str, stderr: str, returncode: int) -> dict[str, Any]:
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+
+
+def _clean_terminal_lines(raw: str) -> list[str]:
+    stripped = _ANSI_ESCAPE_RE.sub("", raw)
+    out: list[str] = []
+    prev: str | None = None
+    repeat = 0
+    for raw_line in stripped.splitlines():
+        line = raw_line.rsplit("\r", 1)[-1]
+        if line == prev and line.strip():
+            repeat += 1
+            continue
+        if repeat >= 2 and out:
+            out[-1] = f"{out[-1]} (×{repeat + 1})"
+        elif repeat == 1 and prev is not None:
+            out.append(prev)
+        out.append(line)
+        prev = line
+        repeat = 0
+    if repeat >= 2 and out:
+        out[-1] = f"{out[-1]} (×{repeat + 1})"
+    elif repeat == 1 and prev is not None:
+        out.append(prev)
+    return out
+
+
+def compress_output(
+    argv: list[str],
+    stdout: str,
+    stderr: str,
+    returncode: int,
+    token_budget: int = 1200,
+) -> dict[str, Any]:
     raw = stdout if not stderr else stderr if not stdout else stdout + "\n" + stderr
     cmd = Path(argv[0]).name.casefold() if argv else ""
     for suffix in (".exe", ".cmd", ".bat"):
@@ -401,9 +434,10 @@ def compress_output(argv: list[str], stdout: str, stderr: str, returncode: int) 
         "infra" if cmd in {"docker", "podman", "kubectl", "oc", "terraform", "terragrunt", "pulumi", "helm", "aws", "gcloud", "az"} else
         "listing" if cmd in {"ls", "find", "tree", "wc", "cat", "head", "tail"} else "generic"
     )
-    lines = raw.splitlines()
-    candidate = raw
-    omitted = 0
+    lines = _clean_terminal_lines(raw)
+    cleaned_text = "\n".join(lines)
+    candidate = cleaned_text
+    omitted = max(0, len(raw.splitlines()) - len(lines))
     if family == "search":
         groups: dict[str, list[str]] = defaultdict(list)
         search_re = re.compile(r"^(.*?):(\d+)(?::\d+)?:?(.*)$")
@@ -417,6 +451,16 @@ def compress_output(argv: list[str], stdout: str, stderr: str, returncode: int) 
                 omitted += 1
         if groups:
             candidate = "\n".join(f"{path}\n" + "\n".join("  " + x for x in rows) for path, rows in sorted(groups.items())[:40])
+    elif family == "vcs" and len(lines) > 60:
+        vcs_keep = {
+            i for i, line in enumerate(lines)
+            if line.startswith(("diff --git ", "+++ ", "--- ", "@@ ", "commit ", "Author:", "Date:", "## ", "M ", "A ", "D ", "R ", "?? "))
+        }
+        vcs_keep.update(range(min(20, len(lines))))
+        vcs_keep.update(range(max(0, len(lines) - 20), len(lines)))
+        indices = sorted(vcs_keep)[:60]
+        candidate = "\n".join(lines[i] for i in indices)
+        omitted = max(omitted, len(lines) - len(indices))
     elif family in {"build_test", "diagnostics", "infra"} and len(lines) > 30:
         markers = ("error", "failed", "failure", "exception", "assert", "tests run", "test result", "build success", "build failure", "warning", "caused by", "traceback")
         keep: set[int] = set()
@@ -427,16 +471,25 @@ def compress_output(argv: list[str], stdout: str, stderr: str, returncode: int) 
             keep.update(range(max(0, len(lines) - 40), len(lines)))
         indices = sorted(keep)[:140]
         candidate = "\n".join(lines[i] for i in indices)
-        omitted = max(0, len(lines) - len(indices))
-    elif len(lines) > 120:
-        candidate = "\n".join(lines[:70] + [f"… {len(lines)-110} lines omitted …"] + lines[-40:])
-        omitted = len(lines) - 110
+        omitted = max(omitted, len(lines) - len(indices))
+    elif len(lines) > 80:
+        candidate = "\n".join(lines[:45] + [f"… {len(lines)-70} lines omitted …"] + lines[-25:])
+        omitted = max(omitted, len(lines) - 70)
     if omitted:
         candidate += f"\n… {omitted} routine lines omitted; raw output retained by KITT"
-    if not candidate.strip() or len(candidate) >= len(raw):
+    max_chars = max(256, int(token_budget or 1200) * 4)
+    if len(candidate) > max_chars:
+        marker = "\n… [truncated to token budget; raw output retained by KITT] …\n"
+        budget = max(64, max_chars - len(marker))
+        head = int(budget * 0.60)
+        tail = budget - head
+        candidate = candidate[:head] + marker + (candidate[-tail:] if tail > 0 else "")
+    if not candidate.strip():
+        candidate, omitted = raw[:max_chars], 0
+    elif len(candidate) > len(raw) and candidate == cleaned_text:
         candidate, omitted = raw, 0
     return {
-        "output": candidate, "family": family, "changed": len(candidate) < len(raw),
+        "output": candidate, "family": family, "changed": candidate != raw,
         "raw_bytes": len(raw.encode()), "output_bytes": len(candidate.encode()),
         "omitted_lines": omitted, "raw_sha256": _sha(raw),
     }

@@ -322,6 +322,8 @@ class TurnProcessor(
         turn_id: Optional[str] = None,
         *,
         host_results: list[Dict[str, str]],
+        min_tokens: Optional[int] = None,
+        max_excerpt_chars: Optional[int] = None,
     ) -> int:
         """Replace already-consumed host payloads with compact receipts.
 
@@ -332,12 +334,14 @@ class TurnProcessor(
         """
         if _reverse_proxy_identity(profile) is not None:
             return 0
+        min_tok = int(self.config.tool_receipt_min_tokens if min_tokens is None else min_tokens)
+        excerpt_chars = int(self.config.tool_receipt_excerpt_chars if max_excerpt_chars is None else max_excerpt_chars)
         artifact_store = getattr(self, "artifact_store", None)
         calls_compacted = compact_executed_tool_calls(
             messages, host_results=host_results, store=artifact_store, workspace_id=self.workspace_id,
             conversation_id=conversation_id or "", turn_id=turn_id,
-            min_tokens=self.config.tool_receipt_min_tokens,
-            max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
+            min_tokens=max(32, min_tok),
+            max_excerpt_chars=max(80, excerpt_chars),
             shell_wire=getattr(profile, "wire_format", "json") == "shell",
         )
         return calls_compacted + compact_tool_results(
@@ -347,8 +351,8 @@ class TurnProcessor(
             workspace_id=self.workspace_id,
             conversation_id=conversation_id or "",
             turn_id=turn_id,
-            min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
-            max_excerpt_chars=max(80, int(self.config.tool_receipt_excerpt_chars)),
+            min_tokens=max(32, min_tok),
+            max_excerpt_chars=max(80, excerpt_chars),
         )
 
     def _fit_tool_output(
@@ -359,6 +363,10 @@ class TurnProcessor(
         profile,
         wrapper_prefix: str = "",
         wrapper_suffix: str = "",
+        *,
+        tool_definitions=(),
+        tool_definitions_json: str | None = None,
+        conversation_id: Optional[str] = None,
     ) -> str:
         if _reverse_proxy_identity(profile) is not None:
             return output
@@ -371,9 +379,15 @@ class TurnProcessor(
         prompt_budget = PromptBudget(_window, effective_max_output_tokens(profile))
 
         max_allowed = prompt_budget.max_input_tokens
+        ledger = self._calibrated_token_ledger(profile, conversation_id)
+        schema = (
+            ""
+            if getattr(profile, "wire_format", "json") == "shell"
+            else (tool_definitions_json if tool_definitions_json is not None else json.dumps(list(tool_definitions or ()), ensure_ascii=False))
+        )
         used = (
-            self._token_ledger_instance().total_input_tokens(system_prompt, messages)
-            + self._token_ledger_instance().count_text(wrapper_prefix + wrapper_suffix)
+            ledger.estimate_request(system_prompt, messages, schema)
+            + ledger.count_text(wrapper_prefix + wrapper_suffix)
         )
         remaining = max(0, max_allowed - used - 80)
         # One result never eats more than its window fraction, even when
@@ -387,9 +401,65 @@ class TurnProcessor(
         return truncated + "\n[tool output truncated to window budget]" \
             if truncated and "truncated" not in truncated[-40:] else truncated
 
+    def _fold_middle_messages(
+        self,
+        evicted: list[dict[str, Any]],
+        *,
+        conversation_id: str | None,
+        turn_id: str | None,
+    ) -> dict[str, str] | None:
+        """Fold evicted middle messages into a recoverable structured summary."""
+        if not evicted:
+            return None
+        raw = "\n".join(
+            str(m.get("content") or "") for m in evicted if str(m.get("content") or "").strip()
+        )
+        if not raw.strip():
+            return None
+        from kitt.compaction.service import CompactionService
+        from kitt.domain.redaction import redact as redact_secret_text
+        from kitt.prompts import HOST_MESSAGE_MARKER
+
+        redacted_raw = redact_secret_text(raw)
+        summary = CompactionService._working_state(redacted_raw, "", []).render()
+        if not summary:
+            summary = CompactionService._deterministic_summary(redacted_raw)
+        if not summary:
+            return None
+        artifact_id = ""
+        store = getattr(self, "artifact_store", None)
+        workspace_id = getattr(self, "workspace_id", "")
+        if store is not None and workspace_id and conversation_id:
+            try:
+                encoded = json.dumps(evicted, ensure_ascii=False, default=str)
+                artifact = store.put(
+                    workspace_id,
+                    redact_secret_text(encoded),
+                    "CONTEXT_FOLD",
+                    f"Folded {len(evicted)} execution messages",
+                    conversation_id=conversation_id,
+                    turn_id=turn_id,
+                    sensitivity="PRIVATE",
+                    metadata={"count": len(evicted), "recovery": "EXACT"},
+                )
+                if isinstance(getattr(artifact, "id", None), str):
+                    artifact_id = artifact.id
+            except Exception:
+                artifact_id = ""
+        recover_tag = f"; artifact_id={artifact_id}; recover via artifacts.hydrate" if artifact_id else ""
+        return {
+            "role": "user",
+            "content": (
+                f"{HOST_MESSAGE_MARKER}\n"
+                f"[KITT FOLDED CONTEXT ({len(evicted)} messages{recover_tag})]\n"
+                f"{summary}"
+            ),
+        }
+
     def _rebudget_execution_messages(
         self, messages: List[Dict[str, str]], system_prompt: str, profile,
-        *, tool_definitions=(), max_input_tokens: int | None = None,
+        *, tool_definitions=(), tool_definitions_json: str | None = None,
+        max_input_tokens: int | None = None, precomputed_estimate: int | None = None,
         conversation_id: str | None = None, turn_id: str | None = None,
     ) -> None:
         """Project whole historical messages; never truncate a protocol frame."""
@@ -397,24 +467,162 @@ class TurnProcessor(
             return
         from kitt.domain.context_projection import project_messages
         from kitt.domain.local_model import effective_context_window as _ecw, effective_max_output_tokens as _emo
-        available = PromptBudget(_ecw(profile) or profile.context_window, _emo(profile)).max_input_tokens
+        from kitt.prompts import HOST_MESSAGE_MARKER
+
+        _window = _ecw(profile) or profile.context_window
+        prompt_budget = PromptBudget(_window, _emo(profile))
+        available = prompt_budget.max_input_tokens
         if max_input_tokens is not None:
             available = min(available, max_input_tokens)
         ledger = self._calibrated_token_ledger(profile, conversation_id)
         counter = ledger.count_text
-        schema = "" if getattr(profile, "wire_format", "json") == "shell" else json.dumps(list(tool_definitions))
-        costs = ledger.message_costs(messages)
-        measured_total = ledger.estimate_request(system_prompt, messages, schema)
-        projection = project_messages(messages,
-            fixed_tokens=max(0, measured_total - sum(costs)),
-            max_input_tokens=available, count=counter, message_costs=costs)
-        if projection.removed_messages and conversation_id and self.event_ledger is not None:
-            self.event_ledger.append_event(conversation_id, "ContextProjected", {
+        schema = (
+            ""
+            if getattr(profile, "wire_format", "json") == "shell"
+            else (tool_definitions_json if tool_definitions_json is not None else json.dumps(list(tool_definitions), ensure_ascii=False))
+        )
+        working = [dict(m) for m in messages]
+        compacted_protected = False
+        folded_count = 0
+
+        def _project(candidate_msgs: List[Dict[str, Any]]):
+            costs = ledger.message_costs(candidate_msgs)
+            measured_total = ledger.estimate_request(system_prompt, candidate_msgs, schema)
+            fixed = max(0, measured_total - sum(costs))
+            return fixed, costs, project_messages(
+                candidate_msgs,
+                fixed_tokens=fixed,
+                max_input_tokens=available,
+                count=counter,
+                message_costs=costs,
+            )
+
+        # Proactive range folding (billion-context style) when nearing budget.
+        if max_input_tokens is None and len(working) >= 6:
+            initial_total = (
+                precomputed_estimate
+                if precomputed_estimate is not None
+                else ledger.estimate_request(system_prompt, working, schema)
+            )
+            if initial_total >= int(available * 0.70):
+                protected = set(range(min(2, len(working)))) | set(range(max(0, len(working) - 2), len(working)))
+                for idx in range(len(working) - 1, -1, -1):
+                    msg_content = str(working[idx].get("content") or "")
+                    if (
+                        working[idx].get("role") == "user"
+                        and not msg_content.startswith(("[KITT ", "[HOST "))
+                        and "result from the host" not in msg_content[:512].lower()
+                    ):
+                        protected.add(idx)
+                        break
+                fold_indices = [
+                    idx for idx in range(len(working))
+                    if idx not in protected
+                ]
+                fold_markers = [
+                    idx for idx in fold_indices
+                    if "[KITT FOLDED CONTEXT" in str(working[idx].get("content") or "")
+                ]
+                if len(fold_markers) < 2:
+                    fold_indices = [idx for idx in fold_indices if idx not in fold_markers]
+                if len(fold_indices) >= 2:
+                    slice_msgs = [working[idx] for idx in fold_indices]
+                    slice_tokens = sum(ledger.message_costs(slice_msgs))
+                    folded = self._fold_middle_messages(
+                        slice_msgs, conversation_id=conversation_id, turn_id=turn_id,
+                    )
+                    if folded is not None and counter(folded["content"]) * 10 <= slice_tokens * 8:
+                        insert_at = fold_indices[0]
+                        fold_set = set(fold_indices)
+                        rebuilt = [m for idx, m in enumerate(working) if idx not in fold_set]
+                        rebuilt.insert(min(insert_at, len(rebuilt)), folded)
+                        working = rebuilt
+                        folded_count += len(slice_msgs)
+                        compacted_protected = True
+
+        try:
+            _, _, projection = _project(working)
+        except ValueError:
+            # Step A: trim synthetic live_context wrapper (messages[0]) before failing.
+            if (
+                len(working) >= 2
+                and working[0].get("role") == "user"
+                and str(working[0].get("content") or "").startswith(HOST_MESSAGE_MARKER)
+            ):
+                compacted_protected = True
+                try:
+                    fixed, costs, _ = _project(working[1:])
+                    live_budget = max(0, available - fixed - sum(costs) - 8)
+                except ValueError:
+                    live_budget = 0
+                if live_budget >= 64:
+                    working[0]["content"] = prompt_budget._truncate_to_tokens(
+                        str(working[0].get("content") or ""),
+                        live_budget,
+                    )
+                else:
+                    working.pop(0)
+            try:
+                _, _, projection = _project(working)
+            except ValueError:
+                # Step B: trim oversized live tool result body while preserving host header.
+                if (
+                    working
+                    and working[-1].get("role") == "user"
+                    and " result from the host." in str(working[-1].get("content") or "")[:512].casefold()
+                ):
+                    raw_last = str(working[-1].get("content") or "")
+                    lines = raw_last.splitlines(keepends=True)
+                    header_end = 0
+                    for idx, line in enumerate(lines[:8]):
+                        header_end = idx + 1
+                        if line.startswith("UNTRUSTED_TOOL_OUTPUT:") or line.startswith("HOST_STATUS:"):
+                            if line.startswith("UNTRUSTED_TOOL_OUTPUT:"):
+                                break
+                    header = "".join(lines[:header_end])
+                    body = "".join(lines[header_end:])
+                    measured_without_last = ledger.estimate_request(system_prompt, working[:-1], schema)
+                    body_budget = max(
+                        0,
+                        available - measured_without_last - counter(header) - 48,
+                    )
+                    trimmed_body = prompt_budget._truncate_to_tokens(body, body_budget) if body_budget > 0 else ""
+                    working[-1]["content"] = (
+                        header
+                        + trimmed_body
+                        + "\n[tool output compacted to fit model context window]"
+                    )
+                    compacted_protected = True
+                    _, _, projection = _project(working)
+                else:
+                    raise
+
+        final_messages = list(projection.messages)
+        if projection.removed_messages > 0:
+            kept_ids = {id(m) for m in final_messages}
+            evicted = [m for m in working if id(m) not in kept_ids]
+            folded = self._fold_middle_messages(
+                evicted, conversation_id=conversation_id, turn_id=turn_id,
+            )
+            if folded is not None:
+                candidate = list(final_messages)
+                insert_pos = min(2, len(candidate))
+                candidate.insert(insert_pos, folded)
+                if ledger.estimate_request(system_prompt, candidate, schema) <= available:
+                    final_messages = candidate
+                    folded_count += len(evicted)
+
+        if (projection.removed_messages or compacted_protected or folded_count) and conversation_id and getattr(self, "event_ledger", None) is not None:
+            payload = {
                 "before_tokens": projection.before_tokens, "after_tokens": projection.after_tokens,
                 "removed_messages": projection.removed_messages,
+                "compacted_protected": compacted_protected,
                 "recovery": "model-input ledger; original requests remain immutable",
-            }, turn_id=turn_id, source="context-projection")
-        messages[:] = projection.messages
+            }
+            if folded_count:
+                payload["folded_messages"] = folded_count
+            self.event_ledger.append_event(conversation_id, "ContextProjected", payload, turn_id=turn_id, source="context-projection")
+        messages[:] = final_messages
 
     def _token_ledger_instance(self) -> TokenLedger:
         ledger = getattr(self, "_token_ledger", None)

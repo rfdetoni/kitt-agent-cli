@@ -16,7 +16,7 @@ LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "rust
 # Backends whose adapter can emit native function calls today.
 NATIVE_TOOL_BACKENDS = frozenset({
     "ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm",
-    "openai", "openrouter", "deepseek", "groq", "together", "mistral",
+    "openai", "openrouter", "deepseek", "groq", "together", "mistral", "anthropic", "gemini",
 })
 DEFAULT_MAX_OUTPUT_TOKENS = 1200  # historical ModelProfile default
 DEFAULT_LOCAL_KEEP_ALIVE = "10m"
@@ -178,6 +178,7 @@ def native_tools_supported(profile: Any) -> bool:
         return bool(getattr(profile, "supports_tools", False))
     if backend in NATIVE_TOOL_BACKENDS or protocol in {
         "openai-chat-completions", "openai-responses", "openai-compatible",
+        "anthropic-messages", "gemini-native",
     }:
         return True
     return bool(getattr(profile, "supports_tools", False))

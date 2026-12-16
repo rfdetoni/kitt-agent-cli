@@ -176,4 +176,4 @@ class NativeCodeEngine:
                     argv, stdout, stderr, returncode, token_budget
                 )
             )
-        return fallback.compress_output(argv, stdout, stderr, returncode)
+        return fallback.compress_output(argv, stdout, stderr, returncode, token_budget=token_budget)

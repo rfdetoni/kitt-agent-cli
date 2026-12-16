@@ -289,7 +289,11 @@ class TurnModelMixin:
         schema_text = (
             ""
             if getattr(profile, "wire_format", "json") == "shell"
-            else json.dumps(list(tool_definitions or ()))
+            else (
+                tool_definitions.serialized_tool_definitions()
+                if hasattr(tool_definitions, "serialized_tool_definitions")
+                else json.dumps(list(tool_definitions or ()), ensure_ascii=False)
+            )
         )
         attempt_grant = 1
         attempt_settled = False

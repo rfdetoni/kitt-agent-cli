@@ -5,6 +5,7 @@ import contextvars
 import http.client
 import socket
 import threading
+import time
 from contextlib import contextmanager
 import re
 import urllib.error
@@ -119,20 +120,281 @@ class _CancellableHTTPSConnection(http.client.HTTPSConnection):
                 self.close()
                 raise
 
-class _CancellableHTTPHandler(urllib.request.HTTPHandler):
-    def http_open(self, req): return self.do_open(_CancellableHTTPConnection, req)
+class _ConnectionPool:
+    """Thread-safe bounded keep-alive pool for http.client connections."""
 
-class _CancellableHTTPSHandler(urllib.request.HTTPSHandler):
-    def https_open(self, req): return self.do_open(_CancellableHTTPSConnection, req, context=self._context)
+    def __init__(self, *, max_total: int = 8, max_per_key: int = 2, idle_ttl: float = 30.0):
+        self._max_total = max_total
+        self._max_per_key = max_per_key
+        self._idle_ttl = idle_ttl
+        self._lock = threading.Lock()
+        self._buckets: dict[tuple, list[tuple[float, http.client.HTTPConnection]]] = {}
 
-_CANCELLABLE_OPENER = urllib.request.build_opener(_NoRedirectHandler(), _CancellableHTTPHandler(), _CancellableHTTPSHandler())
+    def _prune_locked(self, now: float) -> list[http.client.HTTPConnection]:
+        stale: list[http.client.HTTPConnection] = []
+        empty_keys = []
+        for key, items in self._buckets.items():
+            kept = []
+            for ts, conn in items:
+                if now - ts > self._idle_ttl or conn.sock is None:
+                    stale.append(conn)
+                else:
+                    kept.append((ts, conn))
+            if kept:
+                self._buckets[key] = kept
+            else:
+                empty_keys.append(key)
+        for key in empty_keys:
+            self._buckets.pop(key, None)
+        return stale
 
-_OPENER = urllib.request.build_opener(_NoRedirectHandler())
-_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+    def acquire(self, key: tuple) -> http.client.HTTPConnection | None:
+        now = time.monotonic()
+        conn = None
+        with self._lock:
+            stale = self._prune_locked(now)
+            items = self._buckets.get(key)
+            if items:
+                _ts, conn = items.pop()
+                if not items:
+                    self._buckets.pop(key, None)
+        for dead in stale:
+            try:
+                dead.close()
+            except Exception:
+                pass
+        return conn
+
+    def release(self, key: tuple, conn: http.client.HTTPConnection) -> None:
+        if conn.sock is None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        now = time.monotonic()
+        to_close: list[http.client.HTTPConnection] = []
+        with self._lock:
+            to_close.extend(self._prune_locked(now))
+            bucket = self._buckets.setdefault(key, [])
+            if len(bucket) >= self._max_per_key:
+                _old_ts, old_conn = bucket.pop(0)
+                to_close.append(old_conn)
+            total = sum(len(items) for items in self._buckets.values())
+            if total >= self._max_total:
+                # Evict oldest idle connection across buckets.
+                oldest_key = None
+                oldest_ts = float("inf")
+                for b_key, items in self._buckets.items():
+                    if items and items[0][0] < oldest_ts:
+                        oldest_ts = items[0][0]
+                        oldest_key = b_key
+                if oldest_key is not None and self._buckets[oldest_key]:
+                    _ev_ts, ev_conn = self._buckets[oldest_key].pop(0)
+                    if not self._buckets[oldest_key]:
+                        self._buckets.pop(oldest_key, None)
+                    to_close.append(ev_conn)
+            self._buckets.setdefault(key, []).append((now, conn))
+        for dead in to_close:
+            try:
+                dead.close()
+            except Exception:
+                pass
+
+    def close_all(self) -> None:
+        with self._lock:
+            conns = [conn for items in self._buckets.values() for _ts, conn in items]
+            self._buckets.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+_HTTP_POOL = _ConnectionPool()
+
+
+def _pooled_do_open(
+    handler: urllib.request.AbstractHTTPHandler,
+    http_class,
+    req: urllib.request.Request,
+    *,
+    local_only: bool,
+    cancellable: bool,
+    **http_conn_args,
+):
+    if req.has_proxy() or getattr(req, "_tunnel_host", None):
+        return urllib.request.AbstractHTTPHandler.do_open(handler, http_class, req, **http_conn_args)
+    host = req.host
+    if not host:
+        raise urllib.error.URLError("no host given")
+
+    headers = dict(req.unredirected_hdrs)
+    headers.update({k: v for k, v in req.headers.items() if k not in headers})
+    if not any(k.lower() == "connection" for k in headers):
+        headers["Connection"] = "keep-alive"
+    headers = {name.title(): val for name, val in headers.items()}
+
+    timeout = req.timeout
+    scheme = "https" if issubclass(http_class, http.client.HTTPSConnection) else "http"
+    pool_key = (scheme, host, local_only, cancellable)
+    can_retry_stale = req.data is None or isinstance(req.data, (bytes, bytearray))
+    token = _ACTIVE_CANCELLATION.get()
+
+    for attempt in range(2):
+        conn = _HTTP_POOL.acquire(pool_key) if attempt == 0 else None
+        reused = conn is not None
+        if reused:
+            try:
+                if token:
+                    token.check()
+                conn.timeout = timeout
+                if conn.sock is not None:
+                    conn.sock.settimeout(timeout)
+                    if token:
+                        token.track(conn.sock)
+            except TransportCancelled:
+                conn.close()
+                raise
+            except OSError:
+                conn.close()
+                conn = None
+                reused = False
+        if conn is None:
+            conn = http_class(host, timeout=timeout, **http_conn_args)
+            conn.set_debuglevel(handler._debuglevel)
+
+        try:
+            try:
+                conn.request(
+                    req.get_method(),
+                    req.selector,
+                    req.data,
+                    headers,
+                    encode_chunked=req.has_header("Transfer-encoding"),
+                )
+            except OSError as err:
+                raise urllib.error.URLError(err) from err
+            r = conn.getresponse()
+            break
+        except TransportCancelled:
+            if token and conn.sock is not None:
+                token.untrack(conn.sock)
+            conn.close()
+            raise
+        except (
+            http.client.RemoteDisconnected,
+            http.client.BadStatusLine,
+            ConnectionResetError,
+            BrokenPipeError,
+            urllib.error.URLError,
+        ) as exc:
+            if token and conn.sock is not None:
+                token.untrack(conn.sock)
+            conn.close()
+            if reused and can_retry_stale and attempt == 0:
+                continue
+            raise
+        except BaseException:
+            if token and conn.sock is not None:
+                token.untrack(conn.sock)
+            conn.close()
+            raise
+
+    r.url = req.get_full_url()
+    r.msg = r.reason
+    if 200 <= r.status < 300 and not getattr(r, "will_close", True) and conn.sock is not None:
+        released = False
+        sock_ref = conn.sock
+
+        def _release(reusable: bool) -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            if token and sock_ref is not None:
+                token.untrack(sock_ref)
+            if (
+                reusable
+                and not getattr(r, "will_close", True)
+                and r.isclosed()
+                and conn.sock is not None
+            ):
+                _HTTP_POOL.release(pool_key, conn)
+            else:
+                conn.close()
+
+        r._kitt_pool_release = _release
+    else:
+        if token and conn.sock is not None:
+            token.untrack(conn.sock)
+        if conn.sock:
+            conn.sock.close()
+            conn.sock = None
+    return r
+
+
+class _PooledHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, *, local_only: bool = False, cancellable: bool = False):
+        super().__init__()
+        self._local_only = local_only
+        self._cancellable = cancellable
+
+    def http_open(self, req):
+        conn_cls = _CancellableHTTPConnection if self._cancellable else http.client.HTTPConnection
+        return _pooled_do_open(
+            self, conn_cls, req, local_only=self._local_only, cancellable=self._cancellable,
+        )
+
+
+class _PooledHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, *, local_only: bool = False, cancellable: bool = False):
+        super().__init__()
+        self._local_only = local_only
+        self._cancellable = cancellable
+
+    def https_open(self, req):
+        conn_cls = _CancellableHTTPSConnection if self._cancellable else http.client.HTTPSConnection
+        return _pooled_do_open(
+            self, conn_cls, req, local_only=self._local_only, cancellable=self._cancellable,
+            context=self._context,
+        )
+
+
+class _CancellableHTTPHandler(_PooledHTTPHandler):
+    def __init__(self, *, local_only: bool = False):
+        super().__init__(local_only=local_only, cancellable=True)
+
+
+class _CancellableHTTPSHandler(_PooledHTTPSHandler):
+    def __init__(self, *, local_only: bool = False):
+        super().__init__(local_only=local_only, cancellable=True)
+
+
+_CANCELLABLE_OPENER = urllib.request.build_opener(
+    _NoRedirectHandler(), _CancellableHTTPHandler(), _CancellableHTTPSHandler(),
+)
+_OPENER = urllib.request.build_opener(
+    _NoRedirectHandler(), _PooledHTTPHandler(), _PooledHTTPSHandler(),
+)
+_LOCAL_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _NoRedirectHandler(),
+    _PooledHTTPHandler(local_only=True), _PooledHTTPSHandler(local_only=True),
+)
 _LOCAL_CANCELLABLE_OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({}), _NoRedirectHandler(),
-    _CancellableHTTPHandler(), _CancellableHTTPSHandler(),
+    _CancellableHTTPHandler(local_only=True), _CancellableHTTPSHandler(local_only=True),
 )
+
+
+def _abort_response(response) -> None:
+    release_fn = vars(response).get("_kitt_pool_release") if hasattr(response, "__dict__") else None
+    try:
+        response.close()
+    finally:
+        if callable(release_fn):
+            release_fn(reusable=False)
 
 
 class BoundedHTTPResponse:
@@ -143,11 +405,12 @@ class BoundedHTTPResponse:
         self._max_body_bytes = max(1, int(max_body_bytes))
         self._max_line_bytes = max(1, int(max_line_bytes))
         self._seen = 0
+        self._poisoned = False
         length = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
         if length:
             try:
                 if int(length) > self._max_body_bytes:
-                    response.close()
+                    _abort_response(response)
                     raise ValueError("HTTP response exceeds configured size limit")
             except ValueError:
                 # Invalid Content-Length is not trusted; streaming accounting remains authoritative.
@@ -165,14 +428,39 @@ class BoundedHTTPResponse:
         return getattr(self._response, name)
 
     def close(self):
-        try: return self._response.close()
+        release_fn = vars(self._response).get("_kitt_pool_release") if hasattr(self._response, "__dict__") else None
+        drained = False
+        isclosed_fn = vars(type(self._response)).get("isclosed") or (
+            getattr(self._response, "isclosed", None) if release_fn is not None else None
+        )
+        if release_fn is not None and callable(isclosed_fn):
+            try:
+                drained = bool(self._response.isclosed())
+            except Exception:
+                drained = False
+        cancelled = bool(
+            self._cancellation
+            and getattr(self._cancellation, "_event", None) is not None
+            and self._cancellation._event.is_set()
+        )
+        try:
+            return self._response.close()
         finally:
-            if self._cancellation and self._socket: self._cancellation.untrack(self._socket)
+            if self._cancellation and self._socket:
+                self._cancellation.untrack(self._socket)
+            if callable(release_fn):
+                release_fn(reusable=(not self._poisoned and not cancelled and drained))
 
     def _account(self, data: bytes) -> bytes:
-        if self._cancellation: self._cancellation.check()
+        if self._cancellation:
+            try:
+                self._cancellation.check()
+            except BaseException:
+                self._poisoned = True
+                raise
         self._seen += len(data)
         if self._seen > self._max_body_bytes:
+            self._poisoned = True
             self.close()
             raise ValueError("HTTP response exceeds configured size limit")
         return data
@@ -194,6 +482,7 @@ class BoundedHTTPResponse:
             line_limit = min(line_limit, int(limit))
         data = self._response.readline(line_limit)
         if len(data) > self._max_line_bytes:
+            self._poisoned = True
             self.close()
             raise ValueError("HTTP response line exceeds configured size limit")
         return self._account(data)
@@ -227,7 +516,7 @@ def secure_urlopen(
             token.check()
             sock.settimeout(timeout)
         except BaseException:
-            response.close()
+            _abort_response(response)
             token.untrack(sock)
             raise
     return BoundedHTTPResponse(response, max_body_bytes, max_line_bytes)
