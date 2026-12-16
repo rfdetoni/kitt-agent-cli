@@ -36,7 +36,7 @@ class Client:
         yield next(self.responses, FinalResponse("Done."))
 
 
-def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read data.txt."):
+def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read data.txt.", completion_check=None):
     from kitt.history.service import HistoryService
 
     history = HistoryService(str(root), db=ledger.db, persistence_enabled=False) if ledger is not None else None
@@ -54,6 +54,8 @@ def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read 
             from kitt.core.agent_runtime import install_agent_engineering
 
             install_agent_engineering(processor, processor.registry)
+        if completion_check is not None:
+            processor._host_completion_check = completion_check
         return list(processor.run_turn(TurnCommand(conversation_id, prompt, turn_id="fixture-turn", no_history=True)))
     finally:
         processor.close()
@@ -368,3 +370,56 @@ def test_shell_small_local_guidance_and_discovery_checkpoint(tmp_path):
 
     json_cp = _tool_feedback_suffix(4, 6, "repo.read")
     assert "flow.execute" in json_cp
+
+
+def test_fenced_read_rescued_without_extra_inference(tmp_path):
+    (tmp_path / "data.txt").write_text("hello\n")
+    client = Client([ShellResponse("```bash\ncat data.txt\n```"), ShellResponse('final_response "Done."')])
+    events = run_turn(tmp_path, client)
+    assert len(client.requests) == 2
+    assert len([event for event in events if isinstance(event, ToolStarted)]) == 1
+    assert next(event for event in events if isinstance(event, ToolCompleted)).output == "hello\n"
+
+
+@pytest.mark.parametrize("raw", [
+    "Here is a command:\n```bash\ncat data.txt\n```",
+    "```bash\ncat a; cat b\n```",
+    "```bash\ncat a\ncat b\n```",
+    "```bash\ncat ../outside\n```",
+    "```bash\ncat a\n```\nExtra text",
+    "```bash\ncat > data.txt <<'EOF'\nhello\nEOF\n```",
+    "```bash\nfinal_response \"cat data.txt\"\n```",
+])
+def test_shell_read_rescue_refuses_ambiguous_or_unsafe_action(raw):
+    from kitt.domain.shell_facade import rescue_shell_read
+    assert rescue_shell_read(raw) is None
+
+
+def test_shell_correction_recovers_after_valid_action_but_has_turn_cap(tmp_path):
+    (tmp_path / "data.txt").write_text("hello")
+    client = Client([
+        ShellResponse("unknown"), ShellResponse("cat data.txt"),
+        ShellResponse("unknown"), ShellResponse("head data.txt"),
+        ShellResponse("unknown"), ShellResponse("tail data.txt"),
+    ])
+    events = run_turn(tmp_path, client)
+    assert len(client.requests) == 5
+    assert sum(isinstance(event, ToolCompleted) for event in events) == 2
+    assert any(isinstance(event, TurnFailed) for event in events)
+
+
+def test_shell_completion_validation_retries_inside_same_turn_without_emitting_rejected_final(tmp_path):
+    from kitt.core.turn_events import TurnCompleted
+    (tmp_path / "data.txt").write_text("hello")
+    results = iter(["AssertionError: expected 5", None])
+    client = Client([
+        ShellResponse("cat data.txt"),
+        ShellResponse('final_response "Premature."'),
+        ShellResponse("head data.txt"),
+        ShellResponse('final_response "Verified."'),
+    ])
+    events = run_turn(tmp_path, client, completion_check=lambda cmd: next(results))
+    assert len(client.requests) == 4
+    assert "AssertionError: expected 5" in str(client.requests[2][0])
+    assert "Premature." not in "".join(event.delta for event in events if isinstance(event, TextDelta))
+    assert isinstance(events[-1], TurnCompleted)

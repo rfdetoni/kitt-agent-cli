@@ -31,6 +31,7 @@ def compact_executed_tool_calls(
     store: ArtifactStore | None, workspace_id: str,
     conversation_id: str, turn_id: str | None = None,
     min_tokens: int = 160, max_excerpt_chars: int = 320,
+    shell_wire: bool = False,
 ) -> int:
     """Evict only completed mutation calls with a durable recovery locator.
 
@@ -54,7 +55,19 @@ def compact_executed_tool_calls(
         if _HOST_RESULT_MARKER not in result[:512].casefold() and not result.startswith("[KITT TOOL RECEIPT]"):
             continue
         try:
-            call = parse_tool_call(content, explicit_only=True)
+            if shell_wire:
+                # Only the exact, confirmed shell write is eligible. Never
+                # interpret fenced text or a final answer as a mutation.
+                if not result.startswith(("kitt_runtime result from the host.\nHOST_STATUS: success\n",
+                                          HOST_MESSAGE_MARKER + "\nkitt_runtime result from the host.\nHOST_STATUS: success\n")):
+                    continue
+                from kitt.domain.shell_facade import SPEC, parse_shell_action
+                if not content.startswith(SPEC.write.prefix):
+                    continue
+                action = parse_shell_action(content)
+                call = ("kitt_runtime", {"operation": action.operation, "arguments": action.arguments})
+            else:
+                call = parse_tool_call(content, explicit_only=True)
         except ValueError:
             continue
         if call is None or not is_file_mutation(*call):
@@ -66,6 +79,15 @@ def compact_executed_tool_calls(
         redacted = (redact_secret_text(content) if clean_arguments == arguments else
             json.dumps({"name": name, "arguments": clean_arguments}, ensure_ascii=False))
         digest = hashlib.sha256(redacted.encode("utf-8")).hexdigest()
+        receipt = {"op": operation, "path": redact_secret_text(str(args.get("path", ""))),
+            "sha256": digest, "artifact_id": "art_" + "0" * 32, "status": "executed",
+            "preview": _excerpt(redacted, max(32, max_excerpt_chars)),
+            "recover": ("Read current file with cat; original action retained by host"
+                        if shell_wire else "artifacts.hydrate artifact_id, offset, max_bytes")}
+        if shell_wire and TokenCounter.count_tokens(
+            "[KITT TOOL CALL RECEIPT]\n" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
+        ) >= TokenCounter.count_tokens(content):
+            continue
         try:
             artifact = store.put(workspace_id, redacted, "TOOL_CALL",
                 f"Executed {operation} arguments", conversation_id=conversation_id,
@@ -74,10 +96,7 @@ def compact_executed_tool_calls(
         except Exception:
             # Retain the original when durable offload fails; never lose evidence.
             continue
-        receipt = {"op": operation, "path": redact_secret_text(str(args.get("path", ""))),
-            "sha256": digest, "artifact_id": artifact.id, "status": "executed",
-            "preview": _excerpt(redacted, max(32, max_excerpt_chars)),
-            "recover": "artifacts.hydrate artifact_id, offset, max_bytes"}
+        receipt["artifact_id"] = artifact.id
         message["content"] = "[KITT TOOL CALL RECEIPT]\n" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
         changed += 1
     return changed

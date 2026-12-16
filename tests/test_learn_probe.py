@@ -226,3 +226,55 @@ def test_coding_probe_refuses_missing_strong_sandbox_before_model_calls(tmp_path
     with pytest.raises(RuntimeError, match="strong OS sandbox"):
         run_coding_trial(client, {"calc.py": "broken", "test_calc.py": "test"}, "Fix", "short")
     assert not list((tmp_path / "private" / "workspaces").iterdir())
+
+
+def test_coding_trial_can_correct_failed_completion_within_original_budget(tmp_path, monkeypatch):
+    from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+    from kitt.composition.learn import run_coding_trial
+    from kitt.domain.entities import ModelProfile
+    from kitt.domain.providers import ShellResponse
+    from kitt.security.execution_sandbox import ExecutionSandbox
+    from pathlib import Path
+    from kitt.tools.process_runner import ProcessRunner, ProcessResult
+
+    # Deterministic sandbox result double: no real command executes in this
+    # test, which isolates the host feedback and original budget accounting.
+    monkeypatch.setattr(ExecutionSandbox, "is_strong_available", lambda *args: True)
+
+    def run_fixture(self, argv, **kwargs):
+        assert argv[-4:] == ["-m", "unittest", "discover", "-v"]
+        assert kwargs["require_strong_sandbox"] is True
+        correct = "return a+b" in (Path(kwargs["cwd"]) / "calc.py").read_text()
+        stderr = ("Ran 1 test in 0.001s\nOK" if correct else
+                  "AssertionError: expected 5\nRan 1 test in 0.001s\nFAILED")
+        return ProcessResult(argv, 0 if correct else 1, "", stderr, 1.0, sandbox_strong=True)
+
+    monkeypatch.setattr(ProcessRunner, "run", run_fixture)
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+
+    class Client:
+        profile = ModelProfile(backend="rustingstrata", model="fixture", supports_grammar=True,
+                               supports_json=True, wire_format="shell", context_window=16384)
+        retry_policy = RetryPolicy(RetryConfig(max_retries=0))
+        calls = 0
+
+        def chat_stream(self, messages, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                yield ShellResponse("cat > calc.py <<'EOF'\ndef add(a,b): return 0\nEOF")
+            elif self.calls == 2:
+                yield ShellResponse('final_response "Done."')
+            elif self.calls == 3:
+                assert "AssertionError" in str(messages)
+                yield ShellResponse("cat > calc.py <<'EOF'\ndef add(a,b): return a+b\nEOF")
+            else:
+                yield ShellResponse('final_response "Verified."')
+
+    result = run_coding_trial(Client(), {
+        "calc.py": "def add(a,b): return a-b\n",
+        "test_contract.py": "import unittest\nfrom calc import add\nclass Tests(unittest.TestCase):\n def test_add(self): self.assertEqual(add(2,3),5)\n",
+    }, "Fix calc.py", "Read and fix arithmetic.", verify_before_final=True)
+    assert result["validation_ok"], result
+    assert result["completion_validation_runs"] == 2
+    assert result["model_calls"] == 4
+    assert result["unchanged_tests"] and result["unchanged_layout"]

@@ -382,3 +382,25 @@ def parse_shell_response(raw: str) -> ShellAction | str:
     except (UnicodeEncodeError, json.JSONDecodeError, RecursionError):
         raise ShellFacadeError("final_response requires one valid UTF-8 JSON string", category="invalid_final_response") from None
     return parse_shell_action(raw)
+
+
+def rescue_shell_read(raw: str) -> ShellAction | None:
+    """Recover only one fully fenced read in an explicitly typed shell response.
+
+    Do not scan prose, repair operands, unwrap writes, or interpret final answers.
+    The original dialect parser and downstream runtime still validate authority.
+    """
+    if not isinstance(raw, str) or len(raw) > SPEC.max_input_bytes:
+        return None
+    if not raw.startswith(("```bash\n", "```sh\n", "```shell\n")):
+        return None
+    if len(raw.encode("utf-8", "surrogatepass")) > SPEC.max_input_bytes:
+        return None
+    lines = raw.removesuffix("\n").split("\n")
+    if len(lines) != 3 or lines[-1] != "```":
+        return None
+    try:
+        action = parse_shell_action(lines[1])
+    except ShellFacadeError:
+        return None
+    return action if action.operation in {"repo.read", "repo.list", "repo.search"} else None

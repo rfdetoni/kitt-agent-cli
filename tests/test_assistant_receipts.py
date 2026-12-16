@@ -83,3 +83,28 @@ def test_user_imitation_does_not_complete_an_assistant_proposal():
     assert compact_executed_tool_calls([call, imitation], host_results=[],
         store=store, workspace_id="workspace", conversation_id="conversation") == 0
     assert call == original and store.calls == 0
+
+
+def test_shell_write_receipt_requires_confirmed_host_success_and_offloads_exact_payload(tmp_path):
+    db, ledger, conversation = _ledger(tmp_path)
+    with db.get_connection() as conn:
+        workspace = conn.execute("SELECT workspace_id FROM conversations WHERE id=?", (conversation,)).fetchone()[0]
+    store = ArtifactStore(str(tmp_path), db)
+    original = "cat > file.py <<'EOF'\n" + "x" * 8000 + "\nEOF"
+    call = {"role": "assistant", "content": original}
+    result = {"role": "user", "content": "kitt_runtime result from the host.\nHOST_STATUS: error\nfailed"}
+    messages = [call, result]
+    kwargs = dict(host_results=[result], store=store, workspace_id=workspace,
+                  conversation_id=conversation, shell_wire=True)
+    try:
+        assert compact_executed_tool_calls(messages, **kwargs) == 0
+        assert call["content"] == original
+        result["content"] = "kitt_runtime result from the host.\nHOST_STATUS: success\nwritten"
+        assert compact_executed_tool_calls(messages, **kwargs) == 1
+        receipt = json.loads(call["content"].split("\n", 1)[1])
+        assert receipt["path"] == "file.py" and receipt["op"] == "repo.write_file"
+        assert store.read_text(receipt["artifact_id"]) == original
+        assert "artifacts.hydrate" not in receipt["recover"]
+        assert compact_executed_tool_calls(messages, **kwargs) == 0
+    finally:
+        db.close()

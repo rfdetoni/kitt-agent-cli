@@ -570,3 +570,43 @@ Next gate: restore the green full-suite baseline without weakening runtime
 eligibility/security checks, then complete Phase 1 acceptance before Phase 2.
 The operator has been asked whether to include the pre-existing evaluator fix;
 it is not silently suppressed or counted as a successful evaluation.
+
+## Reliability guardrails (Forge-inspired, 2026-12-16)
+
+Independent implementation; no Forge runtime dependency, new tool schema,
+permission, subprocess route, or default-format change.
+
+- The strict parser remains authoritative. A typed shell response may recover
+  exactly one read-only command inside a complete `bash`, `sh` or `shell`
+  Markdown fence. Prose, fenced writes, multiple commands, invalid operands,
+  and opaque final answers never enter the recovery path. Recovery is recorded
+  on the existing `ShellActionMapped` observation as `recovery=fenced_read`.
+- One consecutive malformed action may receive a correction; a valid frame
+  resets the consecutive counter, not the existing total turn error budget.
+  Every new inference still consumes the original turn budget.
+- Consumed, successful heredoc writes can use the existing durable assistant
+  receipt mechanism. Failed/pending writes and unrecoverable payloads remain
+  verbatim. Shell receipts point the model to `cat` for current file contents;
+  the original redacted artifact remains available to the operator.
+- Shell request budgeting no longer includes the unused JSON tool schema.
+- Typed shell final text is emitted only after the existing host completion
+  checks accept it, rather than before a possible correction.
+
+### Controlled completion-validation experiment
+
+`kitt.composition.learn.run_coding_trial(..., verify_before_final=True)`
+adds an opt-in arm to the existing disposable Python fixture experiment.
+Use the same fixture, model, quantization, sampling, and budgets for each arm.
+The unchanged `False` arm scores tests after the turn, as before.
+The candidate checks the operator-owned unittest command before accepting the
+final response, protects immutable tests and fixture layout, returns bounded
+redacted diagnostics on failure, and allows correction within the same limits.
+The validated snapshot is cached to avoid repeating tests on unchanged Python
+content. Each actual check consumes one existing tool-budget unit; its timeout
+and cancellation use the existing turn budget. An independent final score is
+still computed. Trial results include `completion_validation_runs`,
+`verify_before_final`, and `action_metrics.shell_rescued`.
+
+This is not a new general command-execution capability or a production default.
+The real strong-sandbox/model comparison remains a separate acceptance gate:
+the previous 3/4 versus 4/4 result must not be silently reclassified.

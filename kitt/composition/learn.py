@@ -26,7 +26,7 @@ from kitt.security.workspace_fs import WorkspaceFileSystem
 from kitt.security.private_state import workspace_state_dir
 
 
-def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -> dict:
+def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *, verify_before_final: bool = False) -> dict:
     """Run one bounded Python/unittest trial; caller owns the two-arm comparison."""
     if (not isinstance(fixture, dict) or not 2 <= len(fixture) <= 16
             or any(not isinstance(path, str) or not isinstance(text, str)
@@ -90,6 +90,56 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
                   "The host will run the unchanged unittest tests after completion. "
                   "Do not run test commands yourself.")
         command = TurnCommand(conversation["id"], prompt)
+        # Optional experiment arm: use the exact same operator-owned fixture
+        # checks before accepting a final response, rather than only scoring
+        # the already-completed turn. Never execute model-supplied commands.
+        validation_runs = 0
+        last_validation = None
+        last_snapshot = None
+
+        def fixture_snapshot():
+            actual = set()
+            for path in root.rglob("*.py"):
+                actual.add(path.relative_to(root).as_posix())
+                if len(actual) > 16:
+                    break
+            if actual != set(normalized):
+                return None
+            try:
+                contents = {path: fs.read_text(path, max_bytes=16000, errors="strict")[0] for path in normalized}
+            except (OSError, ValueError, PermissionError):
+                return None
+            if any(contents[path] != text for path, text in tests.items()):
+                return None
+            return hashlib.sha256(json.dumps(contents, sort_keys=True).encode()).hexdigest()
+
+        def completion_check(cmd):
+            nonlocal validation_runs, last_validation, last_snapshot
+            from kitt.domain.redaction import redact
+            snapshot = fixture_snapshot()
+            if snapshot is None:
+                return "Immutable test files or fixture layout changed. Restore them."
+            if snapshot != last_snapshot or last_validation is None:
+                budget = processor.execution_budgets[cmd.turn_id]
+                budget.reserve_tool_call(stage="completion-validation")
+                timeout = min(30, budget.remaining_duration_ms() // 1000)
+                if timeout <= 0:
+                    return "Validation time budget exhausted."
+                last_validation = runner.run(argv, timeout_seconds=timeout, cwd=root,
+                    sandbox_profile="workspace-write", require_strong_sandbox=True,
+                    cancellation=processor.cancellation_registry.token(cmd.turn_id))
+                validation_runs += 1
+                last_snapshot = snapshot
+                budget.check()
+            result = last_validation
+            if (result.returncode == 0 and result.sandbox_strong and not result.timed_out
+                    and not result.cancelled and test_count(result) == test_count(initial)
+                    and fixture_snapshot() == snapshot):
+                return None
+            return redact((result.stderr + "\n" + result.stdout)[-1600:]) or "Tests did not pass."
+
+        if verify_before_final:
+            processor._host_completion_check = completion_check
         started = time.perf_counter()
         events = list(processor.run_turn(command))
         duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
@@ -130,6 +180,8 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
         terminal_err = str(getattr(events[-1], "error", getattr(events[-1], "reason", "")))[:2000] if events else ""
         return {"validation_ok": passed, "model_calls": budget["usage"]["direct_model_calls"],
             "duration_ms": duration_ms,
+            "completion_validation_runs": validation_runs,
+            "verify_before_final": verify_before_final,
             "execution_budget": budget,
             "input_tokens": sum(TokenCounter.count_tokens(json.dumps(request, ensure_ascii=False)) for request in requests),
             "measured_prompt_tokens": _sum_measured("prompt_tokens"),
@@ -144,6 +196,7 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str) -
                 "write_failed": sum(1 for e in completed if not e.success and started_ops.get(e.call_id) in write_ops)
                     + sum(1 for p in rejected_shell if str(p.get("command", "")).startswith("cat >")),
                 "shell_rejected": len(rejected_shell),
+                "shell_rescued": sum(e.event_type == "ShellActionMapped" and e.payload.get("recovery") == "fenced_read" for e in ledger_events),
                 "hallucination_rejections": hallucinations,
                 "terminal_hallucination": int(bool(rejected_shell) and "invalid after one correction" in terminal_err and rejected_shell[-1].get("error_category") in {"unknown_command", "invalid_flag"}),
             },

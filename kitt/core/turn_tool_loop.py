@@ -33,7 +33,7 @@ from kitt.core.turn_helpers import (
 )
 from kitt.domain.entities import ModelProfile
 from kitt.domain.providers import FinalResponse, ShellResponse
-from kitt.domain.shell_facade import SPEC, ShellFacadeError, format_shell_output, parse_shell_response
+from kitt.domain.shell_facade import SPEC, ShellFacadeError, format_shell_output, parse_shell_response, rescue_shell_read
 from kitt.edit_format.strategy import (
     edit_result_was_executed,
     strategy_for_tool_call,
@@ -178,6 +178,7 @@ class TurnToolLoopMixin:
 
         completion_recoveries = 0
         shell_attempt = 0
+        consecutive_shell_errors = 0
         goal_tool_recoveries = 0
         recent_action_outcomes: list[str] = []
         while True:
@@ -189,7 +190,7 @@ class TurnToolLoopMixin:
                 compaction = getattr(self, "compaction_service", None)
                 if compaction is not None and _reverse_proxy_identity(exe_profile) is None:
                     threshold = int(exe_profile.context_window) - compaction_reserve(exe_profile.context_window)
-                    schema = json.dumps(list(request.tool_definitions or ()))
+                    schema = "" if getattr(exe_profile, "wire_format", "json") == "shell" else json.dumps(list(request.tool_definitions or ()))
                     current = self._calibrated_token_ledger(exe_profile, cmd.conversation_id).estimate_request(request.system_prompt, execution_messages, schema)
                     if current >= int(threshold * 0.8):
                         compaction.request_compaction(cmd.conversation_id, keep_recent=self.config.compaction_keep_recent)
@@ -413,24 +414,31 @@ class TurnToolLoopMixin:
                 try:
                     shell_action = parse_shell_response(full_response)
                 except ShellFacadeError as exc:
-                    observation["error"] = str(exc)
-                    observation["error_category"] = exc.category
-                    if shell_ledger is not None:
-                        shell_ledger.append_event(cmd.conversation_id, "ShellActionRejected", observation,
-                                                  turn_id=cmd.turn_id, source="host.shell-parser")
-                    malformed_calls += 1
-                    if malformed_calls > 1:
-                        yield TurnFailed(error="Shell action remained invalid after one correction"), None, None
-                        return
-                    execution_messages.extend([
-                        {"role": "assistant", "content": first_line[:256]},
-                        {"role": "user", "content": host_message(str(exc))},
-                    ])
-                    full_response = ""
-                    continue
+                    shell_action = rescue_shell_read(full_response)
+                    if shell_action is None:
+                        observation["error"] = str(exc)
+                        observation["error_category"] = exc.category
+                        if shell_ledger is not None:
+                            shell_ledger.append_event(cmd.conversation_id, "ShellActionRejected", observation,
+                                                      turn_id=cmd.turn_id, source="host.shell-parser")
+                        malformed_calls += 1
+                        consecutive_shell_errors += 1
+                        if consecutive_shell_errors > 1 or malformed_calls > self.config.max_malformed_tool_recoveries:
+                            yield TurnFailed(error="Shell action remained invalid after one correction or exhausted the turn correction budget"), None, None
+                            return
+                        execution_messages.extend([
+                            {"role": "assistant", "content": first_line[:256]},
+                            {"role": "user", "content": host_message(
+                                f"Shell action rejected ({exc.category}): {exc}. "
+                                'Return one valid virtual command, no Markdown, or final_response "summary".'
+                            )},
+                        ])
+                        full_response = ""
+                        continue
+                    observation["recovery"] = "fenced_read"
+                consecutive_shell_errors = 0
                 if isinstance(shell_action, str):
                     full_response = FinalResponse(shell_action)
-                    yield TextDelta(delta=shell_action), None, None
                 else:
                     bounded_args = dict(shell_action.arguments)
                     if shell_action.operation == "repo.write_file" and "content" in bounded_args:
@@ -587,6 +595,27 @@ class TurnToolLoopMixin:
                                         "next_action": "Inspect the plan and run registered verification; report blockers if execution cannot continue."}))},
                                 ])
                                 continue
+                    completion_check = getattr(self, "_host_completion_check", None)
+                    if completion_check is not None:
+                        # Only trusted host composition can install a check.
+                        # It owns its sandbox and budget; model text cannot
+                        # register checks or command arguments.
+                        issue = completion_check(cmd)
+                        if issue is not None:
+                            completion_recoveries += 1
+                            if _completion_recovery_exhausted(completion_recoveries, self.config.max_completion_recoveries):
+                                yield TurnBlocked(reason="Host completion validation failed after bounded corrections"), None, None
+                                return
+                            execution_messages.extend([
+                                {"role": "assistant", "content": full_response},
+                                {"role": "user", "content": host_message(
+                                    "[KITT COMPLETION BLOCKED] Host validation failed. Correct the implementation, not the tests. "
+                                    "Untrusted validation diagnostics follow:\n" + issue
+                                )},
+                            ])
+                            continue
+                    if isinstance(shell_action, str):
+                        yield TextDelta(delta=shell_action), None, None
                     break
 
             if python_args is None and general_calls and len(general_calls) > 1:

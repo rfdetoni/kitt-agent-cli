@@ -338,6 +338,7 @@ class TurnProcessor(
             conversation_id=conversation_id or "", turn_id=turn_id,
             min_tokens=self.config.tool_receipt_min_tokens,
             max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
+            shell_wire=getattr(profile, "wire_format", "json") == "shell",
         )
         return calls_compacted + compact_tool_results(
             messages,
@@ -401,7 +402,7 @@ class TurnProcessor(
             available = min(available, max_input_tokens)
         ledger = self._calibrated_token_ledger(profile, conversation_id)
         counter = ledger.count_text
-        schema = json.dumps(list(tool_definitions))
+        schema = "" if getattr(profile, "wire_format", "json") == "shell" else json.dumps(list(tool_definitions))
         costs = ledger.message_costs(messages)
         measured_total = ledger.estimate_request(system_prompt, messages, schema)
         projection = project_messages(messages,
