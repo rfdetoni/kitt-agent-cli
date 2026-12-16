@@ -8,6 +8,10 @@ from typing import Any, Callable
 _THINKING = re.compile(r"^\s*<(think|thought)>.*?</\1>\s*", re.DOTALL | re.IGNORECASE)
 
 
+class ContextBudgetExceeded(ValueError):
+    """Mandatory user input and current tool evidence cannot fit."""
+
+
 @dataclass(frozen=True)
 class MessageProjection:
     messages: tuple[dict[str, Any], ...]
@@ -60,7 +64,7 @@ def project_messages(
             used -= sum(costs[position] for position in unit)
         index = unit[-1] + 1
     if used > max_input_tokens:
-        raise ValueError("Protected user intent and live tool evidence exceed the model input budget")
+        raise ContextBudgetExceeded("Protected user intent and live tool evidence exceed the model input budget")
     return MessageProjection(tuple(message for index, message in enumerate(projected) if index not in removed),
                              before, used, len(removed))
 

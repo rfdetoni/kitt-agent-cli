@@ -229,7 +229,7 @@ class ReadFileHandler:
                 offsets = [0]
                 for line in lines: offsets.append(offsets[-1] + len(line.encode("utf-8")))
             else:
-                raise ValueError("line_mode must be lf")
+                raise ValueError('line_mode must be lf; omit line_mode for normal reads')
             total_lines = len(offsets) - 1
             if "tail_lines" in args:
                 count = int(args["tail_lines"])

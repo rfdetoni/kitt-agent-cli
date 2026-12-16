@@ -291,6 +291,17 @@ class TurnToolLoopMixin:
                     ),
                 )
             except Exception as exc:
+                from kitt.domain.context_projection import ContextBudgetExceeded
+                if isinstance(exc, ContextBudgetExceeded):
+                    yield TurnFailed(
+                        error="The user request and current tool evidence exceed the model context budget. "
+                              "Use a larger context window or shorten the request and retry.",
+                        turn_id=cmd.turn_id,
+                        conversation_id=cmd.conversation_id,
+                        recoverable=True,
+                        recovery_action="retry",
+                    ), None, None
+                    return
                 logger.exception(
                     "tool loop pre-dispatch failed",
                     extra={

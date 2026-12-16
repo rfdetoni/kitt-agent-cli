@@ -123,6 +123,20 @@ def _ok_execute(record):
     return execute
 
 
+def test_context_budget_failure_is_recoverable():
+    from kitt.core.turn_events import TurnFailed
+    from kitt.domain.context_projection import ContextBudgetExceeded
+
+    loop = _FakeLoop([], _ok_execute([]))
+    def over_budget(*_args, **_kwargs):
+        raise ContextBudgetExceeded("Protected user intent and live tool evidence exceed the model input budget")
+    loop._rebudget_execution_messages = over_budget
+    events, _, _ = _run(loop)
+    failure = next(event for event in events if isinstance(event, TurnFailed))
+    assert failure.recoverable
+    assert "shorten the request" in failure.error
+
+
 # --- parser / classifier ------------------------------------------------------
 
 def test_parse_tool_calls_pack_and_bounds():

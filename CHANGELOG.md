@@ -1,5 +1,10 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.0.1 — tool arguments and context recovery
+
+- Decode bounded JSON and Python-literal operation arguments while preserving validation and authorization.
+- Describe the supported line mode and report context budget exhaustion as a recoverable turn failure.
+
 ## 2.0.0 — open shell scripts
 
 - Replace the shell wire format with a typed JSON envelope for POSIX scripts and final responses; this is incompatible with previous shell formats.

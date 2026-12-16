@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import ast
 import json
 import logging
+import math
 from typing import Any, Dict, Optional
+
+from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES, decode_json_object
 
 from kitt.domain.tokens import TokenCounter
 from kitt.runtime.progressive import compact_model_result
@@ -12,6 +16,43 @@ from kitt.tools.handlers import ToolContext, ToolHandler
 from kitt.tools.handlers.system import PATCH_INTEGRITY_KEY
 
 logger = logging.getLogger(__name__)
+
+
+def _decode_operation_arguments(raw: str) -> dict:
+    """Accept JSON or a bounded Python literal containing JSON-compatible values."""
+    if len(raw.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
+        raise ValueError("operation arguments too large")
+    try:
+        return decode_json_object(raw)
+    except ValueError:
+        tree = ast.parse(raw, mode="eval")
+        nodes = [(tree.body, 0)]
+        count = 0
+        while nodes:
+            node, depth = nodes.pop()
+            count += 1
+            if count > 10000 or depth > 32:
+                raise ValueError("operation arguments too complex")
+            if isinstance(node, ast.Dict):
+                keys = [key.value if isinstance(key, ast.Constant) else None for key in node.keys]
+                if any(not isinstance(key, str) for key in keys) or len(set(keys)) != len(keys):
+                    raise ValueError("object keys must be unique strings")
+                nodes.extend((value, depth + 1) for value in node.values)
+            elif isinstance(node, ast.List):
+                nodes.extend((item, depth + 1) for item in node.elts)
+            elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+                nodes.append((node.operand, depth + 1))
+            elif isinstance(node, ast.Constant):
+                if type(node.value) not in (str, int, float, bool, type(None)):
+                    raise ValueError("invalid literal")
+                if isinstance(node.value, float) and not math.isfinite(node.value):
+                    raise ValueError("non-finite number")
+            else:
+                raise ValueError("invalid literal")
+        result = ast.literal_eval(tree)
+        if not isinstance(result, dict):
+            raise ValueError("operation arguments must be an object")
+        return result
 
 
 class SafeRuntimeHandler(ToolHandler):
@@ -51,8 +92,13 @@ class SafeRuntimeHandler(ToolHandler):
         operation_args = args.get("arguments", {})
         if not operation:
             return ToolResult(False, "", "Argument 'operation' is required for kitt_runtime")
+        if isinstance(operation_args, str):
+            try:
+                operation_args = _decode_operation_arguments(operation_args)
+            except (ValueError, TypeError, SyntaxError, UnicodeError, RecursionError, MemoryError):
+                pass
         if not isinstance(operation_args, dict):
-            return ToolResult(False, "", "Argument 'arguments' must be an object")
+            return ToolResult(False, "", "Argument 'arguments' must be an object (for example, {\"path\":\"file.txt\"})")
 
         security_context = ctx.security_context
         if security_context is None:

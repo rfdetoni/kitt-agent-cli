@@ -68,7 +68,7 @@ READ_ARGUMENTS = _object({
         "description": f"Inclusive; defaults to start_line + {READ_DEFAULT_WINDOW_LINES - 1}.",
     },
     "start_byte": _integer(0, READ_MAX_BYTES),
-    "line_mode": {"enum": ["lf"]},
+    "line_mode": {"type": "string", "enum": ["lf"], "description": "Optional: use lf for LF-delimited lines; otherwise omit."},
     "limit_lines": _integer(0, 5000),
     "tail_lines": _integer(0, 5000),
     "count_lines": {"type": "boolean"},
@@ -204,6 +204,7 @@ _TYPE_SHORT = {
 # One minimal valid example per frequent operation; field lists above stay
 # generated from the contracts so examples cannot drift from the schemas.
 _GUIDANCE_EXAMPLES = (
+    'Omit line_mode for normal reads; if specified, its only valid value is "lf". '
     'Examples: repo.read {"path":"src/app.py"}; '
     'repo.search {"query":"TODO"}; '
     'patch.apply {"patch":"path\\n<<<<<<< SEARCH\\nold\\n=======\\nnew\\n>>>>>>> REPLACE"}; '

@@ -138,6 +138,8 @@ def test_inline_guidance_tracks_the_execution_contract_source(monkeypatch):
         assert f"{operation}: " in guidance
     # Required fields are marked and typed, generated from the contracts.
     assert "path*:str" in guidance and "argv*:arr" in guidance
+    assert 'line_mode:str' in guidance
+    assert 'its only valid value is "lf"' in guidance
     assert "Examples:" in guidance
     changed = {"properties": {"sentinel_from_handler": {"type": "string"}},
                "required": ["sentinel_from_handler"]}

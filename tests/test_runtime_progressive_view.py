@@ -253,6 +253,28 @@ class CompactModelResultTests(unittest.TestCase):
 
 
 class SafeRuntimeHandlerModelViewTests(unittest.TestCase):
+    def test_json_encoded_operation_arguments_are_decoded_before_dispatch(self):
+        received = []
+        runtime = SimpleNamespace(
+            workspace_id="ws", conversation_id="conv",
+            execute=lambda **kwargs: received.append(kwargs) or SafeRuntimeResult(True, "repo.read", data="ok"),
+        )
+        security = SimpleNamespace(assert_scope=lambda *_args: None, trace_id="trace",
+                                   principal_type="user", principal_id="user1")
+        context = ToolContext(SimpleNamespace(_safe_runtime_instance=runtime, artifacts=MemoryArtifacts(),
+                                              event_bus=None), "turn", "conv", "ws", "test", security)
+        handler = SafeRuntimeHandler()
+        result = handler.execute({"operation": "repo.read", "arguments": '{"path":"a.txt"}'}, context)
+        self.assertTrue(result.success)
+        self.assertEqual(received[0]["arguments"], {"path": "a.txt"})
+        result = handler.execute({"operation": "repo.read", "arguments": "{'path': 'b.txt'}"}, context)
+        self.assertTrue(result.success)
+        self.assertEqual(received[1]["arguments"], {"path": "b.txt"})
+        for invalid in ('[]', '{"path":"a","path":"b"}', '{bad', 'null',
+                        "{'path': 'a', 'path': 'b'}", "{'path': __import__('os')}"):
+            self.assertFalse(handler.execute({"operation": "repo.read", "arguments": invalid}, context).success)
+        self.assertEqual(len(received), 2)
+
     def test_handler_projects_output_only_and_keeps_scoped_artifact_in_metadata(self):
         data = _search_data()
         store = MemoryArtifacts()
