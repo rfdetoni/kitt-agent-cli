@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 1.1.1 — bounded shell-first reliability
+
+- Recover strictly framed read-only shell actions and bound malformed-action corrections.
+- Compact consumed successful heredoc writes and exclude unused JSON schema from shell token budgeting.
+- Delay final shell text until host completion checks accept it; add opt-in pre-final validation to coding trials.
+- Retain JSON default, existing permission checks and Protocol 0.14.4; no new dependencies. Align release verification with the existing Assistant Runtime 0.4.54 commit.
+
 ## 1.1.0 — local-first runtime, RustingStrata, and opt-in shell facade
 
 - Add first-class `RustingStrata` backend, constrained decoding (`schema`/`grammar`), llama.cpp slot routing, action packing, and lazy runtime composition (`PR #232`, `PR #233`).
