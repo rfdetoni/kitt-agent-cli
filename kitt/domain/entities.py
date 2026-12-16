@@ -247,7 +247,7 @@ class ModelProfile:
     # persisted token calibration and the think-off action-round default.
     supports_thinking: bool = False
     quantization: Optional[str] = None
-    wire_format: str = "json"
+    wire_format: str = "shell"
 
 
 @dataclass

@@ -253,6 +253,7 @@ class ModelSelectionService:
                     "request_timeout_seconds",
                     getattr(current_profile, "request_timeout_seconds", 300),
                 ),
+                wire_format=getattr(current_profile, "wire_format", "shell"),
             )
             self.router.config.profiles[profile_name] = updated_profile
             self.router.save_config(self.workspace_path)

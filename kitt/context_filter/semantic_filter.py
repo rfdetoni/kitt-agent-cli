@@ -230,6 +230,7 @@ class SemanticFilter:
                 "response_format": "json",
                 "response_schema": SEMANTIC_TASK_SCHEMA,
                 "session_key": session_key,
+                "think": False,
             }
             if attempt_callback is not None:
                 kwargs["attempt_callback"] = attempt_callback

@@ -33,7 +33,7 @@ from kitt.core.turn_helpers import (
 )
 from kitt.domain.entities import ModelProfile
 from kitt.domain.providers import FinalResponse, ShellResponse
-from kitt.domain.shell_facade import SPEC, ShellFacadeError, format_shell_output, parse_shell_response, rescue_shell_read
+from kitt.domain.shell_facade import SPEC, ShellFacadeError, format_shell_output, parse_shell_response, rescue_shell_read, shell_wire_enabled
 from kitt.edit_format.strategy import (
     edit_result_was_executed,
     strategy_for_tool_call,
@@ -187,7 +187,7 @@ class TurnToolLoopMixin:
         seen_reads: dict = {}
         schema_json = (
             ""
-            if getattr(exe_profile, "wire_format", "json") == "shell"
+            if shell_wire_enabled(exe_profile)
             else (
                 request.serialized_tool_definitions()
                 if hasattr(request, "serialized_tool_definitions")
@@ -642,6 +642,12 @@ class TurnToolLoopMixin:
                                 reason="Durable goal step has no host tool evidence after bounded JSON tool requests."
                             ), None, None
                             return
+                        is_shell_wire = shell_wire_enabled(exe_profile)
+                        example_action = (
+                            '{"type":"shell","content":"ls -la"}'
+                            if is_shell_wire
+                            else '{"action":"use_tool","tool":"kitt_runtime","tool_input":{"operation":"repo.list","arguments":{"path":"."}},"content":null,"reasoning_summary":"Inspect the workspace.","loop":null}'
+                        )
                         execution_messages.extend([
                             {"role": "assistant", "content": full_response},
                             {"role": "user", "content": host_message(
@@ -650,12 +656,16 @@ class TurnToolLoopMixin:
                                 "ChatGPT Web's own container/tools are not the KITT workspace. "
                                 "Do not inspect them or claim kitt_runtime is unavailable "
                                 "because it is not in the web UI. "
-                                "The KITT host executes JSON use_tool actions. "
-                                "Start by requesting one permitted read-only action, for example:\n"
-                                "{\"action\":\"use_tool\",\"tool\":\"kitt_runtime\",\"tool_input\":{\"operation\":\"repo.list\",\"arguments\":{\"path\":\".\"}},\"content\":null,\"reasoning_summary\":\"Inspect the workspace.\",\"loop\":null}\n"
-                                "Use only a real operation from TOOLS_AVAILABLE and wait for "
-                                "the host's result before preparing a final_response completion report. "
-                                "Do not fabricate observations, execute code in an unrelated "
+                                "The KITT host executes "
+                                + ("shell actions" if is_shell_wire else "JSON use_tool actions")
+                                + ".\nStart by requesting one permitted read-only action, for example:\n"
+                                f"{example_action}\n"
+                                + (
+                                    "Wait for the command output before preparing a final completion report. "
+                                    if is_shell_wire
+                                    else "Use only a real operation from TOOLS_AVAILABLE and wait for the host's result before preparing a final_response completion report. "
+                                )
+                                + "Do not fabricate observations, execute code in an unrelated "
                                 "sandbox, or repeat the same final report."
                             )},
                         ])

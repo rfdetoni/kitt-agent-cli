@@ -31,6 +31,7 @@ from kitt.router.features import TaskFeatureExtractor
 from kitt.domain.routing import RoutingDecision
 from kitt.domain.tool_protocol import TOOL_CALL_OPEN
 from kitt.domain.providers import FinalResponse, ShellResponse, ProviderProtocolError
+from kitt.domain.shell_facade import shell_wire_enabled
 from kitt.tools.safe_python import PYTHON_TOOL_CALL_OPEN
 from kitt.adapters.providers.http_security import TransportCancellation
 from kitt_protocol import KittRequestMetadata
@@ -288,7 +289,7 @@ class TurnModelMixin:
         token_ledger = None if is_proxy else self._calibrated_token_ledger(profile, conversation_id)
         schema_text = (
             ""
-            if getattr(profile, "wire_format", "json") == "shell"
+            if shell_wire_enabled(profile)
             else (
                 tool_definitions.serialized_tool_definitions()
                 if hasattr(tool_definitions, "serialized_tool_definitions")
@@ -760,11 +761,25 @@ class TurnModelMixin:
                 policy_version="specialist-model-v1", created_at=str(time.time()),
             )
             return name, selected, decision, None
+        principal_type = str(getattr(cmd.security_context, "principal_type", "") or "").upper()
+        if task is not None:
+            task_route = self._agent_route_for_task(
+                task, cmd.mode, cmd.prompt, principal_type=principal_type
+            )
+        elif principal_type == "CONTRACT_PLANNER":
+            task_route = "code-generation"
+        elif principal_type == "CONTRACT_VALIDATOR":
+            task_route = "validate-diff"
+        else:
+            task_route = "context-gather" if cmd.mode == "plan" else "code-generation"
+        routed_name, routed_profile = self.router.resolve_profile_for_task(task_route)
         configured_exe_name, configured_exe = self.router.resolve_profile_for_task("code-generation")
         explicit_client_profile = getattr(self.execution_client, "profile", None)
         llm_first_profile = (
             explicit_client_profile
             if _reverse_proxy_identity(explicit_client_profile) is not None
+            else routed_profile
+            if _reverse_proxy_identity(routed_profile) is not None
             else configured_exe
             if _reverse_proxy_identity(configured_exe) is not None
             else None
@@ -774,7 +789,9 @@ class TurnModelMixin:
             if policy_mode in {"offline", "local_only"}:
                 raise PermissionError("Reverse proxy performs remote processing and is blocked by the privacy policy")
             profile_name = (
-                configured_exe_name
+                routed_name
+                if llm_first_profile is routed_profile
+                else configured_exe_name
                 if llm_first_profile is configured_exe
                 else str(getattr(llm_first_profile, "model", "") or "reverse-proxy")
             )
@@ -797,17 +814,27 @@ class TurnModelMixin:
             return profile_name, llm_first_profile, decision, None
 
         features = TaskFeatureExtractor.from_task(task, prompt=cmd.prompt, explicit_files=tuple(cmd.explicit_files)) if task else TaskFeatureExtractor.extract(cmd.prompt, explicit_files=tuple(cmd.explicit_files))
+        caps = self._routing_capabilities()
+        privacy_mode = getattr(self.config, "privacy_mode", "hybrid_redacted")
         routing_decision = self.routing_policy.select_route(
             features,
-            self._routing_capabilities(),
-            privacy_mode=getattr(self.config, "privacy_mode", "hybrid_redacted"),
-            user_override_profile=configured_exe_name,
+            caps,
+            privacy_mode=privacy_mode,
+            user_override_profile=routed_name,
         )
+        if not routing_decision.selected_profile and routed_name != configured_exe_name:
+            routing_decision = self.routing_policy.select_route(
+                features,
+                caps,
+                privacy_mode=privacy_mode,
+                user_override_profile=configured_exe_name,
+            )
         if not routing_decision.selected_profile:
             reason = "; ".join(routing_decision.reasons) or "No eligible execution profile"
             return None, None, routing_decision, reason
         exe_profile_name = routing_decision.selected_profile
-        exe_profile = self.router.config.profiles.get(exe_profile_name, configured_exe)
+        fallback_profile = routed_profile if exe_profile_name == routed_name else configured_exe
+        exe_profile = self.router.config.profiles.get(exe_profile_name, fallback_profile)
         if exe_profile:
             desired_output = max(
                 exe_profile.max_output_tokens,

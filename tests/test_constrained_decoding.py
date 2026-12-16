@@ -331,7 +331,8 @@ def test_decode_rejects_as_recoverable_never_executes(sample):
 
 def _profile(**kw):
     base = dict(backend="ollama", model="mock:7b",
-                base_url="http://localhost:11434", context_window=16384)
+                base_url="http://localhost:11434", context_window=16384,
+                wire_format="json")
     base.update(kw)
     return ModelProfile(**base)
 

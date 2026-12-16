@@ -32,7 +32,7 @@ from kitt.domain.providers import (
 )
 from kitt.adapters.providers.http_security import secure_urlopen, sanitize_remote_text
 from kitt.adapters.providers.backends.base import handle_http_error, is_context_overflow_message
-from kitt.domain.providers import LLMRequest
+from kitt.domain.providers import LLMRequest, ShellResponse
 from kitt.domain.tool_protocol import MAX_PACKED_ACTIONS, format_tool_call_bridge
 
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
@@ -151,7 +151,9 @@ class OllamaAdapter:
     """Adapter for Ollama local daemon (/api/chat, /api/tags, /api/show)."""
 
     def stream(self, request: LLMRequest) -> Iterator[str]:
-        if request.wire_format == "shell":
+        if request.wire_format == "shell" and not (
+            isinstance(request.response_schema, dict) and request.response_schema
+        ):
             raise ProviderProtocolError("Ollama does not expose the required shell GBNF constraint")
         from kitt.adapters.providers.tool_messages import (
             normalize_ollama_tool_messages, openai_tools_from_definitions,
@@ -210,6 +212,7 @@ class OllamaAdapter:
         # buffer it and convert to the internal bridge at the end
         # instead of streaming raw envelope fragments to the loop.
         structured_parts: List[str] = []
+        structured_bytes = 0
         try:
             with secure_urlopen(req, timeout=request.timeout_seconds) as resp:
                 for line in resp:
@@ -236,6 +239,12 @@ class OllamaAdapter:
                             in_thinking = False
                             yield "</think>\n"
                         if content and request.structured_action:
+                            if request.wire_format == "shell":
+                                from kitt.domain.shell_facade import SPEC
+
+                                structured_bytes += len(content.encode("utf-8"))
+                                if structured_bytes > SPEC.max_input_bytes:
+                                    raise ProviderProtocolError("Shell response exceeds the byte limit")
                             structured_parts.append(content)
                         elif content:
                             yield content
@@ -255,11 +264,14 @@ class OllamaAdapter:
                 if pending_tool_calls:
                     yield _bridge_from_tool_calls(pending_tool_calls, allowed_names)
                 elif request.structured_action:
-                    from kitt.adapters.providers.constrained import (
-                        bridge_from_action_envelope,
-                    )
+                    if request.wire_format == "shell":
+                        yield ShellResponse("".join(structured_parts))
+                    else:
+                        from kitt.adapters.providers.constrained import (
+                            bridge_from_action_envelope,
+                        )
 
-                    yield bridge_from_action_envelope("".join(structured_parts))
+                        yield bridge_from_action_envelope("".join(structured_parts))
         except socket.timeout as exc:
             raise ProviderTimeoutError(f"Ollama request timed out after {request.timeout_seconds}s") from exc
         except urllib.error.HTTPError as e:

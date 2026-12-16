@@ -4,6 +4,7 @@ from __future__ import annotations
 from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
 from kitt.domain.tool_protocol import MAX_TOOL_ARGUMENT_BYTES
 
+import ipaddress
 import json
 import math
 import re
@@ -11,6 +12,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Dict, Iterator, List, Optional, Tuple
 
@@ -289,6 +291,22 @@ def _response_usage(body: dict) -> dict:
     return result
 
 
+def _is_local_or_private_url(base_url: Optional[str]) -> bool:
+    """True only for localhost or non-link-local RFC1918/ULA private endpoints."""
+    if not base_url:
+        return False
+    host = urllib.parse.urlparse(base_url).hostname
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or (ip.is_private and not ip.is_link_local)
+
+
 class OpenAIChatAdapter:
     """Adapter for OpenAI Chat Completions API (/v1/chat/completions)."""
 
@@ -299,6 +317,17 @@ class OpenAIChatAdapter:
 
     def _prepare_payload(self, request: LLMRequest, payload: dict) -> None:
         """Server-family payload adjustments (think fields, schema subset)."""
+        if request.think is None or not _is_local_or_private_url(request.base_url):
+            return
+        from kitt.adapters.providers.backends.local_server import probe_llamacpp
+
+        if probe_llamacpp(request.base_url, request.api_key) is None:
+            return
+        kwargs = dict(payload.get("chat_template_kwargs") or {})
+        kwargs["enable_thinking"] = bool(request.think)
+        payload["chat_template_kwargs"] = kwargs
+        if request.think is False:
+            payload.setdefault("reasoning_effort", "none")
 
     def _acquire_cache_lease(self, request: LLMRequest, payload: dict):
         """Pin server prompt-cache state for this request, or None.
@@ -470,9 +499,15 @@ class OpenAIChatAdapter:
         if request.wire_format == "shell":
             if not request.structured_action or request.native_tools:
                 raise ProviderProtocolError("Shell wire format requires a constrained non-native action request")
-            from kitt.domain.shell_facade import shell_grammar
+            if isinstance(request.response_schema, dict) and request.response_schema:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "kitt_shell", "schema": request.response_schema},
+                }
+            else:
+                from kitt.domain.shell_facade import shell_grammar
 
-            payload["grammar"] = shell_grammar()
+                payload["grammar"] = shell_grammar()
         elif isinstance(request.response_schema, dict) and request.response_schema:
             payload["response_format"] = {
                 "type": "json_schema",
@@ -537,7 +572,9 @@ class OpenAIChatAdapter:
                 has_optional = "stream_options" in payload or "parallel_tool_calls" in payload
                 if e.code == 400 and isinstance(payload.get("response_format"), dict) and payload["response_format"].get("type") == "json_schema":
                     compat_payload = dict(payload)
-                    if request.structured_action:
+                    if request.wire_format == "shell":
+                        compat_payload["response_format"] = {"type": "json_object"}
+                    elif request.structured_action:
                         # Degrading a constrained action to free-form
                         # json_object would silently lose the guarantee;
                         # retry with the equivalent GBNF grammar instead.

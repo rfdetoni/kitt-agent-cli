@@ -14,7 +14,7 @@ try:
     __version__ = version("kitt-agent-cli")
 except PackageNotFoundError:
     # Source-tree fallback for direct execution before installation.
-    __version__ = "2.0.1"
+    __version__ = "2.1.0"
 
 KITT_VERSION = __version__
 STATE_SCHEMA_VERSION = 12

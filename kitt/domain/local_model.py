@@ -113,14 +113,34 @@ def tool_output_token_cap(context_window: int) -> int:
     return max(256, min(8000, window // 8))
 
 
-def auxiliaries_allowed(profile: Any, config: Any = None) -> bool:
+def has_dedicated_context_profile(context_profile: Any, execution_profile: Any) -> bool:
+    """Return whether ``context_profile`` targets a distinct model/endpoint."""
+    if context_profile is None or execution_profile is None:
+        return False
+
+    def _identity(profile: Any) -> tuple[str, str, str]:
+        return (
+            str(getattr(profile, "backend", "") or "").strip().lower(),
+            str(getattr(profile, "model", "") or "").strip(),
+            str(getattr(profile, "base_url", "") or "").strip().rstrip("/"),
+        )
+
+    return _identity(context_profile) != _identity(execution_profile)
+
+
+def auxiliaries_allowed(
+    profile: Any, config: Any = None, *, context_profile: Any = None,
+) -> bool:
     """Whether auxiliary LLM calls (classifier/architect/summary/compaction)
     may run. ``local_aux_llm``: auto (default) disables them for small local
-    models, on forces them, off disables everywhere."""
+    models unless a dedicated context profile is configured, on forces them,
+    off disables everywhere."""
     mode = str(getattr(config, "local_aux_llm", "auto") or "auto").strip().lower()
     if mode == "off":
         return False
     if mode == "on":
+        return True
+    if context_profile is not None and has_dedicated_context_profile(context_profile, profile):
         return True
     return not is_small_local(profile)
 

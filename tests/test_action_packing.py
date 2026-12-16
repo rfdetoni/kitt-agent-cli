@@ -322,7 +322,8 @@ def test_constrained_bridge_packs_and_rejects_final_mix():
 def test_schema_and_grammar_routes_generate_packed_envelope():
     profile = ModelProfile(backend="ollama", model="mock:7b",
                            base_url="http://localhost:11434",
-                           context_window=16384, supports_json=True)
+                           context_window=16384, supports_json=True,
+                           wire_format="json")
     route = select_action_route(profile, [{"name": "kitt_runtime"}])
     assert route.kind == "schema"
     actions = route.schema["properties"]["actions"]

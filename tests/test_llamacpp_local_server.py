@@ -242,11 +242,13 @@ def test_selection_applies_llamacpp_discovery(tmp_path):
 def test_grammar_preferred_over_schema_for_llamacpp():
     profile = ModelProfile(
         backend="llamacpp", model="qwen", base_url="http://localhost:8080/v1",
-        supports_tools=False, supports_json=True, supports_grammar=True)
+        supports_tools=False, supports_json=True, supports_grammar=True,
+        wire_format="json")
     assert select_action_route(profile, DEFS).kind == "grammar"
     generic = ModelProfile(
         backend="my-local", model="qwen", base_url="http://localhost:8080/v1",
-        supports_tools=False, supports_json=False, supports_grammar=True)
+        supports_tools=False, supports_json=False, supports_grammar=True,
+        wire_format="json")
     assert select_action_route(generic, DEFS).kind == "grammar"
 
 

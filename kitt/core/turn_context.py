@@ -45,8 +45,9 @@ from kitt.prompts import (
 )
 from kitt.domain.local_model import (
     auxiliaries_allowed, effective_context_window, effective_max_output_tokens,
-    is_small_local, native_tools_supported, tier_for_window,
+    has_dedicated_context_profile, is_small_local, native_tools_supported, tier_for_window,
 )
+from kitt.domain.shell_facade import shell_wire_enabled
 
 
 
@@ -159,6 +160,7 @@ class TurnContextMixin:
                 kwargs = {
                     "system_prompt": CONTEXT_SUMMARY_PROMPT,
                     "session_key": session_key,
+                    "think": False,
                     "attempt_callback": reserve_condenser_retry,
                     "usage_callback": observe_usage,
                 }
@@ -245,7 +247,7 @@ class TurnContextMixin:
             execution_profile = ctx_profile
         execution_client_profile = getattr(self.execution_client, "profile", None)
         shell_process = (
-            getattr(execution_profile, "wire_format", "json") == "shell"
+            shell_wire_enabled(execution_profile)
             and getattr(getattr(self.registry.policy, "autonomy", None),
                         "level", "supervised") != "read_only"
         )
@@ -338,7 +340,7 @@ class TurnContextMixin:
         filter_res = semantic_filter.filter_and_plan(
             cmd.prompt,
             deterministic_only=deterministic_contract_step or not auxiliaries_allowed(
-                execution_profile, self.config
+                execution_profile, self.config, context_profile=ctx_profile
             ),
             session_key=self._provider_session_key(
                 ctx_profile,
@@ -524,20 +526,49 @@ class TurnContextMixin:
                 f"Repository map:\n{context_map_str}" if context_map_str else "",
                 f"Source excerpts:\n{sources}" if sources else "",
             ) if part)
-            # A deterministic bypass leaves sf_client unset; keep the summarizer
-            # LLM-free so it cannot reopen the reverse-proxy chat we deliberately skipped.
-            if sf_client is not None and auxiliaries_allowed(exe_profile, self.config):
-                context_map_str = self._summarize_project_context(
-                    sf_client,
-                    cmd.prompt,
-                    context_map_str,
-                    session_key=self._provider_session_key(
-                        getattr(sf_client, "profile", None),
-                        cmd.conversation_id,
-                        isolated_turn_id=cmd.turn_id if cmd.no_history else None,
-                    ),
-                    turn_id=cmd.turn_id,
+            _, ctx_profile = self.router.resolve_profile_for_task("context-gather")
+            if auxiliaries_allowed(exe_profile, self.config, context_profile=ctx_profile):
+                summary_session_key = self._provider_session_key(
+                    getattr(sf_client, "profile", None) or ctx_profile,
+                    cmd.conversation_id,
+                    isolated_turn_id=cmd.turn_id if cmd.no_history else None,
                 )
+                if sf_client is not None:
+                    context_map_str = self._summarize_project_context(
+                        sf_client,
+                        cmd.prompt,
+                        context_map_str,
+                        session_key=summary_session_key,
+                        turn_id=cmd.turn_id,
+                    )
+                elif (
+                    self.execution_client is None
+                    and has_dedicated_context_profile(ctx_profile, exe_profile)
+                    and _reverse_proxy_identity(ctx_profile) is None
+                    and context_map_str
+                    and not (
+                        "## Context v" in context_map_str
+                        and TokenCounter.count_tokens(context_map_str) <= 4096
+                    )
+                ):
+                    from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+
+                    with LLMClient(
+                        ctx_profile,
+                        retry_policy=RetryPolicy(RetryConfig(
+                            max_retries=1,
+                            base_delay_ms=250,
+                            max_delay_ms=1000,
+                            retry_timeouts=False,
+                        )),
+                    ) as dedicated_ctx_client:
+                        context_map_str = self._summarize_project_context(
+                            dedicated_ctx_client,
+                            cmd.prompt,
+                            context_map_str,
+                            session_key=summary_session_key,
+                            turn_id=cmd.turn_id,
+                        )
 
         working_context = "" if cmd.no_history else self.working_set.context(cmd.conversation_id)
         if working_context:
@@ -615,7 +646,7 @@ class TurnContextMixin:
         # Browser-backed execution is LLM-first: the original human request is
         # authoritative and is never replaced by a KITT-generated semantic summary.
         llm_first_proxy = _reverse_proxy_identity(exe_profile) is not None
-        shell_wire = not llm_first_proxy and getattr(exe_profile, "wire_format", "json") == "shell"
+        shell_wire = not llm_first_proxy and shell_wire_enabled(exe_profile)
         # The original request is authoritative; semantic metadata only hints
         # routing and retrieval, even when classifier confidence is high.
         principal_task_prompt = cmd.prompt

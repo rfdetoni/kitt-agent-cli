@@ -42,6 +42,7 @@ from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES, decode_json_object
 
 from kitt.domain.local_model import LOCAL_BACKENDS, is_local_profile, native_tools_supported
 from kitt.domain.providers import FinalResponse, ProviderProtocolError, ProviderRecoverableError
+from kitt.domain.shell_facade import shell_envelope_schema, shell_wire_supported
 from kitt.domain.tool_protocol import MAX_PACKED_ACTIONS, format_tool_call_bridge
 
 FINAL_OPERATION = "final_response"
@@ -326,14 +327,17 @@ def select_action_route(profile: Any, tool_definitions: Any) -> ActionRoute:
         return ActionRoute("text")
     backend = str(getattr(profile, "backend", "") or "").strip().lower()
     protocol = str(getattr(profile, "protocol", "") or "").strip().lower()
-    wire_format = getattr(profile, "wire_format", "json")
+    wire_format = getattr(profile, "wire_format", "shell")
     if not isinstance(wire_format, str) or wire_format not in {"json", "shell"}:
         raise ProviderProtocolError("Unsupported action wire_format")
-    if wire_format == "shell":
-        backend = str(getattr(profile, "backend", "") or "").lower()
-        if backend not in _GRAMMAR_BACKENDS or not getattr(profile, "supports_grammar", False) or not _single_runtime_tool(tool_definitions):
-            raise ProviderProtocolError("Shell wire format requires a supported GBNF provider")
-        return ActionRoute("shell")
+    if wire_format == "shell" and _single_runtime_tool(tool_definitions) and shell_wire_supported(profile):
+        if (
+            getattr(profile, "supports_grammar", False)
+            and backend != "ollama"
+            and protocol != "ollama-chat"
+        ):
+            return ActionRoute("shell")
+        return ActionRoute("shell", schema=shell_envelope_schema())
     if native_tools_supported(profile):
         return ActionRoute("native")
     if "proxy" in backend or "proxy" in protocol:

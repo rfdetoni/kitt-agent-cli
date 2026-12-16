@@ -102,20 +102,26 @@ def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read 
         processor.registry.close()
 
 
-@pytest.mark.parametrize("explicit", [False, True])
-def test_json_actual_frozen_request_matches_pre_change_bytes(tmp_path, explicit):
+def test_json_actual_frozen_request_matches_pre_change_bytes(tmp_path):
     client = Client(["Done."], wire_format="json")
-    if not explicit:
-        del client.profile.wire_format
     run_turn(tmp_path, client, prompt="List files.")
     expected = {
-        "system_prompt": "6136542e975b7d76beb07590f023c8aecf0e5074a53742bbd688e8f053a700d7",
+        "system_prompt": "e1989598456692605dcb9b4f16bf556fea04bba1e15a2617360349a04bd6bbe5",
         "tool_definitions": "a5dfdbd3307b49ca1692be396fdf158b40de89e00893aad389b9de03635fc82c",
         "native_tools": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
     }
     for key, digest in expected.items():
         encoded = json.dumps(client.requests[0][1].get(key), sort_keys=True, ensure_ascii=False).encode()
         assert hashlib.sha256(encoded).hexdigest() == digest
+
+
+def test_default_model_profile_uses_shell_first_contract(tmp_path):
+    default_profile = ModelProfile(backend="rustingstrata", model="fixture", supports_grammar=True)
+    assert default_profile.wire_format == "shell"
+    client = Client([ShellResponse('final_response "Done."')], wire_format="shell")
+    run_turn(tmp_path, client, prompt="Create out.txt using shell.")
+    prefix = client.requests[0][1]["system_prompt"]
+    assert shell_contract() in prefix and '"definitions"' not in prefix
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -164,19 +170,38 @@ def test_shell_mapping_and_model_inputs_keep_deterministic_replay(tmp_path):
 
 @pytest.mark.parametrize("backend", ["rustingstrata", "strata", "llamacpp", "llama.cpp"])
 def test_shell_route_overrides_native_only_with_supported_grammar(backend):
+    from kitt.domain.shell_facade import shell_envelope_schema
+
     profile = ModelProfile(backend=backend, model="fixture", supports_tools=True, supports_grammar=True, wire_format="shell")
     route = select_action_route(profile, DEFS)
-    assert route.kind == "shell" and route.structured
+    assert route.kind == "shell" and route.structured and route.schema is None
     assert select_action_route(profile, []).kind == "text"
-    with pytest.raises(ProviderProtocolError):
-        select_action_route(replace(profile, supports_grammar=False), DEFS)
+    schema_route = select_action_route(replace(profile, supports_grammar=False, supports_json=True), DEFS)
+    assert schema_route.kind == "shell" and schema_route.schema == shell_envelope_schema()
+    assert select_action_route(replace(profile, supports_grammar=False, supports_json=False), DEFS).kind == "native"
 
 
 @pytest.mark.parametrize("backend", ["ollama", "openai", "freellmapi"])
-def test_unsupported_shell_provider_fails_closed(backend):
+def test_shell_route_adapts_by_capability_and_rejects_invalid_wire_format(backend):
+    from kitt.domain.shell_facade import shell_envelope_schema
+
+    ollama_route = select_action_route(
+        ModelProfile(backend="ollama", model="fixture", supports_tools=True, supports_grammar=False, wire_format="shell"),
+        DEFS,
+    )
+    assert ollama_route.kind == "shell" and ollama_route.schema == shell_envelope_schema()
+    openai_json_route = select_action_route(
+        ModelProfile(backend="openai", model="fixture", supports_tools=True, supports_json=True, supports_grammar=False, wire_format="shell"),
+        DEFS,
+    )
+    assert openai_json_route.kind == "shell" and openai_json_route.schema == shell_envelope_schema()
+    unconstrained_route = select_action_route(
+        ModelProfile(backend="freellmapi", model="fixture", supports_tools=True, supports_json=False, supports_grammar=False, wire_format="shell"),
+        DEFS,
+    )
+    assert unconstrained_route.kind != "shell"
     with pytest.raises(ProviderProtocolError):
-        select_action_route(ModelProfile(backend=backend, model="fixture", supports_tools=True, supports_grammar=True,
-                                        wire_format="shell"), DEFS)
+        select_action_route(ModelProfile(backend=backend, model="fixture", wire_format="bogus"), DEFS)
 
 
 @pytest.mark.parametrize("raw", ['final_response null', 'final_response "ok" cat a',

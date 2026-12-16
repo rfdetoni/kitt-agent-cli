@@ -256,6 +256,9 @@ class TaskRouter:
                     "enforce_local_limits": item.get("enforce_local_limits", True),
                 }
                 if "wire_format" in item:
+                    if item["wire_format"] not in {"shell", "json"}:
+                        item["wire_format"] = "shell"
+                        changed = True
                     sanitized_profiles[name]["wire_format"] = item["wire_format"]
                 profiles[name] = ModelProfile(**item)
 
@@ -336,7 +339,7 @@ class TaskRouter:
                 "enforce_local_limits": getattr(profile, "enforce_local_limits", True),
             }
 
-            if getattr(profile, "wire_format", "json") != "json":
+            if getattr(profile, "wire_format", "shell") != "shell":
                 profiles_data[name]["wire_format"] = profile.wire_format
 
         custom, _ = _sanitize_custom_provider_credentials(

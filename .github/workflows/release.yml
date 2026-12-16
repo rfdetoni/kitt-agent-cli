@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  ASSISTANT_RUNTIME_REF: 05cf3c4408158eb3a45450466bd3135af563dad3
+  ASSISTANT_RUNTIME_REF: a93c613313277a045b32294a95875292cecf049d
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:

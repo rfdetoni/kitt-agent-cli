@@ -377,7 +377,8 @@ class LLMClient:
         import ipaddress
 
         try:
-            return ipaddress.ip_address(host).is_loopback
+            ip = ipaddress.ip_address(host)
+            return ip.is_loopback or (ip.is_private and not ip.is_link_local)
         except ValueError:
             return False
 

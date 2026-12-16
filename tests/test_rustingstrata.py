@@ -78,6 +78,7 @@ def profile(**overrides):
         supports_json=True,
         supports_grammar=True,
         supports_thinking=True,
+        wire_format="json",
     )
     values.update(overrides)
     return ModelProfile(**values)

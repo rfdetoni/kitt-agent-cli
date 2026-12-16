@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.1.0 — shell-first default, context routing and sandbox fallback
+
+- Make `shell` the official default `wire_format` on `ModelProfile`, supporting GBNF grammar servers, JSON-Schema local/LAN OpenAI-compatible servers, and Ollama `format` while keeping cloud/proxy backends on JSON.
+- Route contract planning (`CONTRACT_PLANNER`) to `code-generation` (`execute`), contract validation (`CONTRACT_VALIDATOR`) to `validate-diff`, and `USER` semantic filtering/summarization to a dedicated `context` profile with `think=False` (`enable_thinking=False` / `reasoning_effort="none"` on local/LAN `llama.cpp`).
+- Fail closed to `json` wire format before client creation when automatic turns (`GOAL`/background) lack a strong `workspace-write` sandbox.
+
 ## 2.0.1 — tool arguments and context recovery
 
 - Decode bounded JSON and Python-literal operation arguments while preserving validation and authorization.

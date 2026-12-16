@@ -107,5 +107,43 @@ def parse_shell_response(raw: str) -> ShellAction | str:
         raise ShellFacadeError("response requires a valid shell or final JSON envelope", category="invalid_action") from None
 
 
+def shell_envelope_schema() -> dict[str, Any]:
+    """Return the JSON Schema equivalent of ``shell_grammar()``."""
+    return {
+        "type": "object",
+        "properties": {
+            "type": {"type": "string", "enum": ["shell", "final"]},
+            "content": {"type": "string"},
+        },
+        "required": ["type", "content"],
+        "additionalProperties": False,
+    }
+
+
+def shell_wire_supported(profile: Any) -> bool:
+    """Return whether ``profile`` can enforce the shell/final envelope."""
+    if profile is None:
+        return False
+    backend = str(getattr(profile, "backend", "") or "").strip().lower()
+    protocol = str(getattr(profile, "protocol", "") or "").strip().lower()
+    if "proxy" in backend or "proxy" in protocol:
+        return False
+    if backend in {"anthropic", "gemini", "google"} or protocol in {
+        "anthropic-messages", "gemini-generate-content",
+    }:
+        return False
+    if backend == "ollama" or protocol == "ollama-chat":
+        return True
+    return bool(
+        getattr(profile, "supports_grammar", False)
+        or getattr(profile, "supports_json", False)
+    )
+
+
+def shell_wire_enabled(profile: Any) -> bool:
+    """Return whether shell-first framing is active for ``profile``."""
+    return getattr(profile, "wire_format", None) == "shell" and shell_wire_supported(profile)
+
+
 def rescue_shell_read(raw: str) -> ShellAction | None:
     return None

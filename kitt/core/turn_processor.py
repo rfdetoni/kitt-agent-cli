@@ -25,6 +25,8 @@ from kitt.edit_format.strategy import (
     infer_edit_strategy_context,
 )
 from kitt.domain.providers import ProviderRecoverableError
+from kitt.domain.shell_facade import shell_wire_enabled
+from kitt.security.risk_budget import is_automatic_origin
 from kitt.adapters.providers.http_security import TransportCancelled
 from kitt.core.session_state import SessionState
 from kitt.core.turn_command import TurnCommand
@@ -213,8 +215,15 @@ class TurnProcessor(
         return conversation_id
 
     @staticmethod
-    def _agent_route_for_task(task, mode: str = "", prompt: str = "") -> str:
+    def _agent_route_for_task(
+        task, mode: str = "", prompt: str = "", principal_type: str = ""
+    ) -> str:
         """Route only from explicit KITT task state; natural-language intent belongs to the LLM."""
+        normalized_principal = str(principal_type or "").upper()
+        if normalized_principal == "CONTRACT_PLANNER":
+            return "code-generation"
+        if normalized_principal == "CONTRACT_VALIDATOR":
+            return "validate-diff"
         if mode == "plan":
             return "context-gather"
         raw_intent = getattr(task, "intent", "")
@@ -342,7 +351,7 @@ class TurnProcessor(
             conversation_id=conversation_id or "", turn_id=turn_id,
             min_tokens=max(32, min_tok),
             max_excerpt_chars=max(80, excerpt_chars),
-            shell_wire=getattr(profile, "wire_format", "json") == "shell",
+            shell_wire=shell_wire_enabled(profile),
         )
         return calls_compacted + compact_tool_results(
             messages,
@@ -382,7 +391,7 @@ class TurnProcessor(
         ledger = self._calibrated_token_ledger(profile, conversation_id)
         schema = (
             ""
-            if getattr(profile, "wire_format", "json") == "shell"
+            if shell_wire_enabled(profile)
             else (tool_definitions_json if tool_definitions_json is not None else json.dumps(list(tool_definitions or ()), ensure_ascii=False))
         )
         used = (
@@ -478,7 +487,7 @@ class TurnProcessor(
         counter = ledger.count_text
         schema = (
             ""
-            if getattr(profile, "wire_format", "json") == "shell"
+            if shell_wire_enabled(profile)
             else (tool_definitions_json if tool_definitions_json is not None else json.dumps(list(tool_definitions), ensure_ascii=False))
         )
         working = [dict(m) for m in messages]
@@ -1238,6 +1247,33 @@ class TurnProcessor(
                 yield TurnCancelled(reason="Turn cancelled before prompt budgeting")
                 return
 
+            role_policy = getattr(self, "_agent_role_policies", {}).get(cmd.turn_id)
+            autonomy = getattr(self.registry.policy, "autonomy", None)
+            origin = str(getattr(cmd.security_context, "origin", "") or "")
+            sandbox = getattr(
+                getattr(self.registry, "process_runner", None), "sandbox", None
+            )
+            automatic_sandbox_blocked = (
+                bool(getattr(autonomy, "allow_run_command_auto", False))
+                and is_automatic_origin(origin)
+                and sandbox is not None
+                and hasattr(sandbox, "is_strong_available")
+                and not sandbox.is_strong_available("workspace-write")
+            )
+            shell_disallowed = (
+                cmd.mode in {"plan", "ask"}
+                or getattr(autonomy, "level", "supervised") == "read_only"
+                or (role_policy is not None and not role_policy.allows_tool("run_command"))
+                or automatic_sandbox_blocked
+            )
+            if shell_disallowed and shell_wire_enabled(exe_profile):
+                if automatic_sandbox_blocked:
+                    logger.warning(
+                        "shell_wire.downgraded turn=%s reason=strong_sandbox_unavailable",
+                        cmd.turn_id,
+                    )
+                exe_profile = replace(exe_profile, wire_format="json")
+
             client_factory = getattr(self, "provider_client_factory", None)
             exe_client = self.execution_client or (
                 client_factory(exe_profile)
@@ -1301,11 +1337,8 @@ class TurnProcessor(
                 cmd, exe_client, exe_profile
             )
             planned_authorities = list(plan.enabled_tools)
-            role_policy = getattr(self, "_agent_role_policies", {}).get(cmd.turn_id)
-            if (getattr(exe_profile, "wire_format", "json") == "shell"
-                    and cmd.mode not in {"plan", "ask"}
-                    and getattr(getattr(self.registry.policy, "autonomy", None), "level", "supervised") != "read_only"
-                    and (role_policy is None or role_policy.allows_tool("run_command"))
+            if (shell_wire_enabled(exe_profile)
+                    and not shell_disallowed
                     and "run_command" not in planned_authorities):
                 planned_authorities.append("run_command")
             for authority in browser_authorities:
@@ -1358,7 +1391,14 @@ class TurnProcessor(
             agent_route = (
                 "agent-loop"
                 if llm_first_proxy
-                else self._agent_route_for_task(task, cmd.mode, cmd.prompt)
+                else self._agent_route_for_task(
+                    task,
+                    cmd.mode,
+                    cmd.prompt,
+                    principal_type=str(
+                        getattr(cmd.security_context, "principal_type", "") or ""
+                    ),
+                )
             )
             request = replace(request, agent_route=agent_route)
             for ev, resp, msgs in self._execute_tool_loop(
