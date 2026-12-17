@@ -142,6 +142,7 @@ class TurnToolLoopMixin:
         # Text cannot register itself as host evidence. Strong references keep
         # object identities valid through projection and this bounded tool loop.
         host_results = []
+        consumed_host_count = 0
         snapshots = getattr(self, "_execution_message_snapshots", None)
         if snapshots is None:
             snapshots = {}
@@ -217,13 +218,14 @@ class TurnToolLoopMixin:
                         precomputed = current
                     else:
                         current = TokenCounter.count_tokens(request.system_prompt) + sum(TokenCounter.count_tokens(str(m.get("content") or "")) for m in execution_messages)
-                    if current >= int(available_input * 0.65):
+                    consumed_results = host_results[:consumed_host_count]
+                    if consumed_results and current >= int(available_input * 0.65):
                         compacted_n = self._compact_consumed_tool_results(
                             execution_messages,
                             exe_profile,
                             conversation_id=cmd.conversation_id,
                             turn_id=cmd.turn_id,
-                            host_results=host_results,
+                            host_results=consumed_results,
                             min_tokens=64 if current >= int(available_input * 0.80) else None,
                             max_excerpt_chars=160 if current >= int(available_input * 0.80) else None,
                         )
@@ -330,6 +332,7 @@ class TurnToolLoopMixin:
                         if isinstance(event, ThinkingCompleted):
                             thinking_completed = True
                         yield event, None, None
+                consumed_host_count = len(host_results)
             except ProviderContextOverflowError as exc:
                 if context_overflow_retried or _reverse_proxy_identity(exe_profile) is not None:
                     yield TurnFailed(
@@ -341,12 +344,14 @@ class TurnToolLoopMixin:
                     ), None, None
                     return
                 context_overflow_retried = True
-                self._compact_consumed_tool_results(
-                    execution_messages, exe_profile,
-                    conversation_id=cmd.conversation_id, turn_id=cmd.turn_id,
-                    host_results=host_results,
-                    min_tokens=48, max_excerpt_chars=120,
-                )
+                consumed_results = host_results[:consumed_host_count]
+                if consumed_results:
+                    self._compact_consumed_tool_results(
+                        execution_messages, exe_profile,
+                        conversation_id=cmd.conversation_id, turn_id=cmd.turn_id,
+                        host_results=consumed_results,
+                        min_tokens=48, max_excerpt_chars=120,
+                    )
                 compaction = getattr(self, "compaction_service", None)
                 if compaction is not None:
                     compaction.request_compaction(
@@ -806,12 +811,17 @@ class TurnToolLoopMixin:
                     args=display_args,
                 ), None, None
 
-            compacted_receipts = self._compact_consumed_tool_results(
-                execution_messages,
-                exe_profile,
-                conversation_id=cmd.conversation_id,
-                turn_id=cmd.turn_id,
-                host_results=host_results,
+            consumed_results = host_results[:consumed_host_count]
+            compacted_receipts = (
+                self._compact_consumed_tool_results(
+                    execution_messages,
+                    exe_profile,
+                    conversation_id=cmd.conversation_id,
+                    turn_id=cmd.turn_id,
+                    host_results=consumed_results,
+                )
+                if consumed_results
+                else 0
             )
             if compacted_receipts:
                 seen_reads.clear()

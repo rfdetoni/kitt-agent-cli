@@ -325,3 +325,156 @@ def test_error_formatting_and_tui_reducer_visibility():
     assert "LIMITE DE CONTEXTO ATINGIDO" in err_block.text
     assert "Dica:" in err_block.text
     assert state.active_toasts()[-1].text.startswith("↻ LIMITE DE CONTEXTO ATINGIDO")
+
+
+def test_rebudget_preserves_dict_identity_and_atomic_rollback(tmp_path):
+    from kitt.application.evict_payloads import compact_consumed_tool_results
+    from kitt.artifacts.store import ArtifactStore
+    from kitt.history.service import HistoryService
+
+    history = HistoryService(str(tmp_path))
+    conv = history.new_conversation()["id"]
+    artifacts = ArtifactStore(str(tmp_path), history.db)
+
+    class Client:
+        profile = ModelProfile(backend="ollama", model="local", context_window=4096, max_output_tokens=1024)
+
+    processor = build_turn_processor(
+        str(tmp_path),
+        execution_client=Client(),
+        history_service=history,
+        config=RuntimeConfig(history_enabled=False, persistence_enabled=False),
+    )
+    processor.artifact_store = artifacts
+    try:
+        host_msg = {
+            "role": "user",
+            "content": f"{HOST_MESSAGE_MARKER}\nkitt_runtime result from the host.\nHOST_STATUS: success\n" + ("evidence " * 250),
+        }
+        msgs = [
+            {"role": "user", "content": HOST_MESSAGE_MARKER + "\n" + ("context " * 200)},
+            {"role": "user", "content": "Inspect repo"},
+            {"role": "assistant", "content": '{"type":"shell","content":"cat a"}'},
+            host_msg,
+        ]
+        processor._rebudget_execution_messages(
+            msgs, "system", Client.profile, conversation_id=conv, turn_id="t1"
+        )
+        # Surviving dict must retain exact identity so host_results matches in later rounds.
+        assert msgs[-1] is host_msg
+        assert compact_consumed_tool_results(
+            msgs,
+            host_results=[host_msg],
+            store=artifacts,
+            workspace_id=processor.workspace_id,
+            conversation_id=conv,
+            turn_id="t1",
+            shell_wire=True,
+        ) == 1
+        assert msgs[-1]["content"].startswith("[KITT TOOL RECEIPT]\n")
+
+        # Failed rebudget must leave caller's messages and context[0] untouched.
+        ctx_msg = {"role": "user", "content": HOST_MESSAGE_MARKER + "\n" + ("context " * 1200)}
+        intent_msg = {"role": "user", "content": "intent " * 3500}
+        orig_ctx = ctx_msg["content"]
+        orig_intent = intent_msg["content"]
+        failing_msgs = [ctx_msg, intent_msg]
+        with pytest.raises(ValueError, match="Protected user intent"):
+            processor._rebudget_execution_messages(
+                failing_msgs, "system", Client.profile, conversation_id=conv, turn_id="t2"
+            )
+        assert failing_msgs == [ctx_msg, intent_msg]
+        assert ctx_msg["content"] == orig_ctx
+        assert intent_msg["content"] == orig_intent
+    finally:
+        processor.close()
+        processor.registry.close()
+        history.close()
+
+
+def test_tool_loop_never_evicts_unconsumed_result_before_model_sees_it(tmp_path):
+    from kitt.artifacts.store import ArtifactStore
+    from kitt.core.execution_request import ExecutionRequest
+    from kitt.domain.providers import ShellResponse
+    from kitt.history.service import HistoryService
+    from kitt.security.context import ExecutionSecurityContext
+    from kitt.tools.models import ToolResult
+
+    history = HistoryService(str(tmp_path))
+    conv = history.new_conversation()["id"]
+    artifacts = ArtifactStore(str(tmp_path), history.db)
+
+    seen_batches: list[list[dict[str, str]]] = []
+    responses = [
+        ShellResponse('{"type":"shell","content":"cat first.txt"}'),
+        ShellResponse('{"type":"shell","content":"cat second.txt"}'),
+        ShellResponse('{"type":"final","content":"done"}'),
+    ]
+
+    class FakeClient:
+        profile = ModelProfile(
+            backend="openai",
+            model="minicpm5",
+            base_url="http://192.168.100.51:8080/v1",
+            context_window=4096,
+            max_output_tokens=1024,
+            supports_json=True,
+            wire_format="shell",
+        )
+
+    processor = build_turn_processor(
+        str(tmp_path),
+        execution_client=FakeClient(),
+        history_service=history,
+        config=RuntimeConfig(history_enabled=False, persistence_enabled=False),
+    )
+    processor.artifact_store = artifacts
+    try:
+        def fake_stream(_client, messages, *_a, **_kw):
+            seen_batches.append([dict(m) for m in messages])
+            yield responses.pop(0), None
+
+        def fake_execute(_name, args, **_kw):
+            cmd_txt = " ".join((args.get("arguments") or {}).get("argv") or [])
+            marker = "FIRST_PAYLOAD " if "first.txt" in cmd_txt else "SECOND_PAYLOAD "
+            return ToolResult(success=True, output=json.dumps({"stdout": marker * 350, "returncode": 0}))
+
+        processor._stream_execution_response = fake_stream
+        processor.registry.execute_tool = fake_execute
+
+        cmd = TurnCommand(conversation_id=conv, prompt="inspect two files")
+        req = ExecutionRequest(
+            system_prompt="sys",
+            messages=[{"role": "user", "content": "inspect two files"}],
+            enabled_tools=["kitt_runtime"],
+            tool_definitions=[],
+            agent_route="code-generation",
+        )
+        sec = ExecutionSecurityContext(
+            workspace_id=processor.workspace_id,
+            conversation_id=conv,
+            turn_id=cmd.turn_id,
+            origin="MODEL",
+            principal_type="USER",
+            principal_id="u1",
+            capabilities=frozenset(),
+            trace_id="trace_unconsumed",
+        )
+        events = [ev for ev, _, _ in processor._execute_tool_loop_core(
+            cmd, req, FakeClient.profile, FakeClient(), processor.workspace_id, sec
+        ) if ev is not None]
+        assert len(seen_batches) == 3, events
+
+        # Round 2 sees FIRST_PAYLOAD verbatim (never evicted before the model consumes it).
+        assert "FIRST_PAYLOAD" in seen_batches[1][-1]["content"]
+        assert "[KITT TOOL RECEIPT]" not in seen_batches[1][-1]["content"]
+
+        # Round 3: FIRST_PAYLOAD (now consumed) was compacted, while brand-new SECOND_PAYLOAD stays verbatim.
+        contents_r3 = [m["content"] for m in seen_batches[2]]
+        assert any("[KITT TOOL RECEIPT]" in c for c in contents_r3)
+        assert "SECOND_PAYLOAD" in seen_batches[2][-1]["content"]
+        assert "[KITT TOOL RECEIPT]" not in seen_batches[2][-1]["content"]
+    finally:
+        processor.close()
+        processor.registry.close()
+        history.close()

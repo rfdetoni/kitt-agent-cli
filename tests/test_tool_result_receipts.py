@@ -200,3 +200,22 @@ def test_unrecognized_framing_is_never_compacted(content):
     messages = [{"role": "user", "content": content}]
     assert _compact(messages, store) == 0
     assert messages[0]["content"] == content and not store.contents
+
+
+def test_shell_wire_receipt_avoids_artifacts_hydrate_hint():
+    store = MemoryArtifacts()
+    messages = [_marked_result()]
+    original = messages[0]["content"]
+    assert compact_consumed_tool_results(
+        messages,
+        host_results=messages,
+        store=store,
+        workspace_id="workspace",
+        conversation_id="conversation",
+        shell_wire=True,
+    ) == 1
+    receipt = _receipt(messages[0])
+    assert "artifacts.hydrate" not in receipt["recover"]
+    assert "retained by host" in receipt["recover"]
+    assert store.contents[receipt["artifact_id"]] == original
+    assert receipt["sha256"] == hashlib.sha256(original.encode()).hexdigest()

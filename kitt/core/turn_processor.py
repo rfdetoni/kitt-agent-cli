@@ -362,6 +362,7 @@ class TurnProcessor(
             turn_id=turn_id,
             min_tokens=max(32, min_tok),
             max_excerpt_chars=max(80, excerpt_chars),
+            shell_wire=shell_wire_enabled(profile),
         )
 
     def _fit_tool_output(
@@ -416,6 +417,7 @@ class TurnProcessor(
         *,
         conversation_id: str | None,
         turn_id: str | None,
+        shell_wire: bool = False,
     ) -> dict[str, str] | None:
         """Fold evicted middle messages into a recoverable structured summary."""
         if not evicted:
@@ -455,7 +457,14 @@ class TurnProcessor(
                     artifact_id = artifact.id
             except Exception:
                 artifact_id = ""
-        recover_tag = f"; artifact_id={artifact_id}; recover via artifacts.hydrate" if artifact_id else ""
+        if artifact_id:
+            recover_tag = (
+                f"; artifact_id={artifact_id}; retained by host"
+                if shell_wire
+                else f"; artifact_id={artifact_id}; recover via artifacts.hydrate"
+            )
+        else:
+            recover_tag = ""
         return {
             "role": "user",
             "content": (
@@ -490,7 +499,10 @@ class TurnProcessor(
             if shell_wire_enabled(profile)
             else (tool_definitions_json if tool_definitions_json is not None else json.dumps(list(tool_definitions), ensure_ascii=False))
         )
-        working = [dict(m) for m in messages]
+        working = list(messages)
+        orig_last: dict[str, Any] | None = None
+        trimmed_last: dict[str, Any] | None = None
+        shell_wire = shell_wire_enabled(profile)
         compacted_protected = False
         folded_count = 0
 
@@ -539,6 +551,7 @@ class TurnProcessor(
                     slice_tokens = sum(ledger.message_costs(slice_msgs))
                     folded = self._fold_middle_messages(
                         slice_msgs, conversation_id=conversation_id, turn_id=turn_id,
+                        shell_wire=shell_wire,
                     )
                     if folded is not None and counter(folded["content"]) * 10 <= slice_tokens * 8:
                         insert_at = fold_indices[0]
@@ -565,10 +578,13 @@ class TurnProcessor(
                 except ValueError:
                     live_budget = 0
                 if live_budget >= 64:
-                    working[0]["content"] = prompt_budget._truncate_to_tokens(
-                        str(working[0].get("content") or ""),
-                        live_budget,
-                    )
+                    working[0] = {
+                        **working[0],
+                        "content": prompt_budget._truncate_to_tokens(
+                            str(working[0].get("content") or ""),
+                            live_budget,
+                        ),
+                    }
                 else:
                     working.pop(0)
             try:
@@ -596,11 +612,16 @@ class TurnProcessor(
                         available - measured_without_last - counter(header) - 48,
                     )
                     trimmed_body = prompt_budget._truncate_to_tokens(body, body_budget) if body_budget > 0 else ""
-                    working[-1]["content"] = (
-                        header
-                        + trimmed_body
-                        + "\n[tool output compacted to fit model context window]"
-                    )
+                    orig_last = working[-1]
+                    trimmed_last = {
+                        **orig_last,
+                        "content": (
+                            header
+                            + trimmed_body
+                            + "\n[tool output compacted to fit model context window]"
+                        ),
+                    }
+                    working[-1] = trimmed_last
                     compacted_protected = True
                     _, _, projection = _project(working)
                 else:
@@ -612,6 +633,7 @@ class TurnProcessor(
             evicted = [m for m in working if id(m) not in kept_ids]
             folded = self._fold_middle_messages(
                 evicted, conversation_id=conversation_id, turn_id=turn_id,
+                shell_wire=shell_wire,
             )
             if folded is not None:
                 candidate = list(final_messages)
@@ -631,6 +653,12 @@ class TurnProcessor(
             if folded_count:
                 payload["folded_messages"] = folded_count
             self.event_ledger.append_event(conversation_id, "ContextProjected", payload, turn_id=turn_id, source="context-projection")
+        if trimmed_last is not None and orig_last is not None:
+            for idx, msg in enumerate(final_messages):
+                if msg is trimmed_last:
+                    orig_last["content"] = trimmed_last["content"]
+                    final_messages[idx] = orig_last
+                    break
         messages[:] = final_messages
 
     def _token_ledger_instance(self) -> TokenLedger:
@@ -1130,12 +1158,19 @@ class TurnProcessor(
             # 1. Semantic Filter
             semantic_started_at = time.perf_counter()
             task, plan, filter_res, sf_client, ctx_profile, agent_addressed = self._run_semantic_filter(cmd)
+            enriched_brief = str(getattr(task, "enriched_brief", "") or "")
+            semantic_detail: Dict[str, Any] = {
+                "source": str(getattr(filter_res, "source", "")),
+                "enriched": bool(enriched_brief),
+            }
+            if enriched_brief:
+                semantic_detail["enriched_chars"] = len(enriched_brief)
             self._record_latency(
                 cmd.turn_id,
                 "semantic",
                 (time.perf_counter() - semantic_started_at) * 1000,
                 elapsed_ms=(time.time() - turn_started_at) * 1000,
-                detail={"source": str(getattr(filter_res, "source", ""))},
+                detail=semantic_detail,
             )
             if cmd.turn_id in self.cancelled_turns:
                 self.cancelled_turns.discard(cmd.turn_id)

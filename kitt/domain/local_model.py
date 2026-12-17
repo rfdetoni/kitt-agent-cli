@@ -94,13 +94,17 @@ def effective_max_output_tokens(profile: Any, intent: str = "") -> int:
     """Scale the historical 1200-token default; respect explicit config.
 
     A configured value different from the historical default is treated as
-    explicit and returned unchanged. Implementation-like intents get the
-    tier budget; questions get half of it (floor 512).
+    explicit, capped to at most 25% of the context window (floor 256) so large
+    output configs cannot starve input/tool-output budgets. Implementation-like
+    intents get the tier budget; questions get half of it (floor 512).
     """
+    window = effective_context_window(profile)
     configured = int(getattr(profile, "max_output_tokens", 0) or 0)
     if configured and configured != DEFAULT_MAX_OUTPUT_TOKENS:
+        if window > 0:
+            return min(configured, max(256, window // 4))
         return configured
-    tier = tier_for_window(effective_context_window(profile) or 32768)
+    tier = tier_for_window(window or 32768)
     base = tier.default_max_output_tokens
     if str(intent or "").upper() in {"ASK", "DOCUMENT"}:
         return max(512, base // 2)

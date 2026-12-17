@@ -29,6 +29,18 @@ def _env_recovery_limit(name: str, default: int) -> int:
     return value
 
 
+def _env_clamped_int(name: str, default: int, *, low: int, high: int) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        value = int(default)
+    else:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise ValueError(f"{name} must be an integer") from exc
+    return max(low, min(high, value))
+
+
 @dataclass(frozen=True)
 class RuntimeConfig:
     history_enabled: bool = True
@@ -96,6 +108,9 @@ class RuntimeConfig:
 
     semantic_mode: str = "off"  # off | auto | local (semantic step only)
     local_aux_llm: str = "auto"  # auto | on | off (auxiliary LLM calls on small local models)
+    prompt_enrichment: str = "auto"  # auto | off (context model expands short prompts into advisory brief)
+    prompt_enrichment_min_chars: int = 8
+    prompt_enrichment_max_chars: int = 240
     context_window_default: int = DEFAULT_CONTEXT_WINDOW
     reserved_output_tokens: int = 1200
     max_tool_output_chars: int = 4000
@@ -158,6 +173,24 @@ class RuntimeConfig:
         values["semantic_mode"] = mode if mode in {"off", "auto", "local"} else "off"
         aux = os.getenv("KITT_LOCAL_AUX_LLM", str(values.get("local_aux_llm", "auto"))).strip().lower()
         values["local_aux_llm"] = aux if aux in {"auto", "on", "off"} else "auto"
+        enrich = os.getenv("KITT_PROMPT_ENRICHMENT", str(values.get("prompt_enrichment", "auto"))).strip().lower()
+        values["prompt_enrichment"] = enrich if enrich in {"auto", "off"} else "auto"
+        enrich_max = _env_clamped_int(
+            "KITT_PROMPT_ENRICHMENT_MAX_CHARS",
+            int(values.get("prompt_enrichment_max_chars", defaults.prompt_enrichment_max_chars)),
+            low=40,
+            high=2000,
+        )
+        enrich_min = _env_clamped_int(
+            "KITT_PROMPT_ENRICHMENT_MIN_CHARS",
+            int(values.get("prompt_enrichment_min_chars", defaults.prompt_enrichment_min_chars)),
+            low=1,
+            high=200,
+        )
+        if enrich_min >= enrich_max:
+            enrich_min = max(1, enrich_max - 1)
+        values["prompt_enrichment_min_chars"] = enrich_min
+        values["prompt_enrichment_max_chars"] = enrich_max
         return cls(**values)
 
     @property

@@ -109,6 +109,7 @@ class SemanticTask:
     risk: RiskLevel = "LOW"
     confidence: float = 1.0
     semantic_confidence: SemanticConfidence = field(default_factory=SemanticConfidence)
+    enriched_brief: str = ""
 
     def fingerprint(self) -> str:
         import hashlib

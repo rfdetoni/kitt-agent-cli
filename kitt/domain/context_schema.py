@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any, Tuple
 from kitt.domain.entities import (
     SemanticTask,
@@ -11,6 +12,35 @@ from kitt.domain.entities import (
 VALID_INTENTS = {'ASK', 'PLAN', 'IMPLEMENT', 'DEBUG', 'TEST', 'REVIEW', 'DOCUMENT', 'REFACTOR', 'UNKNOWN'}
 VALID_RISKS = {'LOW', 'MEDIUM', 'HIGH'}
 VALID_KINDS = {'NEGATIVE', 'MANDATORY', 'LIMIT', 'SCOPE'}
+
+_MAX_ENRICHED_BRIEF_CHARS = 600
+_MIN_ENRICHED_BRIEF_CHARS = 12
+_BRIEF_INJECTION_RE = re.compile(
+    r"\[CTX:|\[KITT\b|<system\b|</system>|\bSYSTEM\s*:|"
+    r"\bignore\s+(?:all\s+)?previous\s+instructions\b|"
+    r"\boverride\s+(?:system|policy|instructions)\b",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_enriched_brief(raw: Any, intent: str) -> str:
+    """Validate and bound an optional context-model brief; drop unsafe or empty outputs."""
+    if not isinstance(raw, str) or intent == "UNKNOWN":
+        return ""
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", raw)
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if not cleaned or _BRIEF_INJECTION_RE.search(cleaned):
+        return ""
+    if len(cleaned) > _MAX_ENRICHED_BRIEF_CHARS:
+        cut = cleaned[:_MAX_ENRICHED_BRIEF_CHARS]
+        last_ws = cut.rfind(" ")
+        if last_ws > _MAX_ENRICHED_BRIEF_CHARS // 2:
+            cut = cut[:last_ws]
+        cleaned = cut.rstrip()
+    if len(cleaned) < _MIN_ENRICHED_BRIEF_CHARS:
+        return ""
+    return cleaned
 
 class ContextFilterSchemaValidator:
     """Validates raw LLM JSON responses against SemanticTask and ContextPlan contracts."""
@@ -264,7 +294,8 @@ class ContextFilterSchemaValidator:
                 constraints=valid_constraints[:12],
                 validation_hints=validation_hints,
                 risk=risk,
-                confidence=confidence
+                confidence=confidence,
+                enriched_brief=_sanitize_enriched_brief(data.get("enriched_brief"), intent),
             )
 
             if confidence < 0.6:

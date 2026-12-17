@@ -189,6 +189,10 @@ def test_effective_max_output_scales_and_respects_explicit():
     assert effective_max_output_tokens(_profile(context_window=32768), "ASK") == 1024
     assert effective_max_output_tokens(
         _profile(context_window=8192, max_output_tokens=555)) == 555
+    assert effective_max_output_tokens(
+        _profile(context_window=16384, max_output_tokens=8192)) == 4096
+    assert effective_max_output_tokens(
+        _profile(context_window=4096, max_output_tokens=2048)) == 1024
 
 
 def test_tool_output_cap_is_window_fraction():

@@ -112,6 +112,7 @@ def compact_consumed_tool_results(
     turn_id: str | None = None,
     min_tokens: int = 160,
     max_excerpt_chars: int = 320,
+    shell_wire: bool = False,
 ) -> int:
     """Persist before eviction; factor only identical, already-consumed evidence.
 
@@ -165,7 +166,11 @@ def compact_consumed_tool_results(
         identity = (tool_name, digest, preview)
         receipt = {"tool": tool_name, "sha256": digest,
             "artifact_id": "art_" + "0" * 32,
-            "recover": "artifacts.hydrate"}
+            "recover": (
+                "Original output retained by host; re-run targeted shell read if needed"
+                if shell_wire
+                else "artifacts.hydrate"
+            )}
         if identity in seen:
             receipt["same_as"] = seen[identity]
         else:

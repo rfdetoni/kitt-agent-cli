@@ -60,9 +60,48 @@ SEMANTIC_TASK_SCHEMA = {
         "validation_hints": {"type": "array", "items": {"type": "string"}},
         "risk": {"type": "string", "enum": ["LOW", "MEDIUM", "HIGH"]},
         "confidence": {"type": "number"},
+        "enriched_brief": {"type": "string"},
     },
     "required": ["intent", "goal", "actions", "risk", "confidence"],
 }
+
+ENRICHMENT_PROMPT_ADDENDUM = """7. When the user's request is short or underspecified, also emit "enriched_brief" (<= 600 chars, in the user's language): clarify actionable scope, relevant existing workspace paths/modules strictly from <workspace_facts>, and concrete verification criteria.
+8. NEVER invent files, symbols, or requirements absent from the prompt or <workspace_facts>, and NEVER replace or contradict user constraints. If the prompt is already concrete, purely conversational, or needs no expansion, set "enriched_brief": ""."""
+
+_NON_ACTIONABLE_SHORT_PROMPTS = frozenset({
+    "ok", "sim", "nao", "não", "isso", "yes", "no", "blz", "beleza", "certo",
+    "obrigado", "obrigada", "valeu", "thanks", "thank you",
+    "bom dia", "boa tarde", "boa noite", "tudo bem",
+    "continuar", "continue", "pode continuar", "pode fazer",
+})
+
+
+def should_enrich_prompt(
+    prompt: str,
+    *,
+    mode: str = "auto",
+    min_chars: int = 8,
+    max_chars: int = 240,
+    principal_type: str = "",
+    extractor: Optional[DeterministicExtractor] = None,
+) -> bool:
+    """Return whether a short prompt qualifies for advisory expansion by the context model."""
+    if mode != "auto":
+        return False
+    if str(principal_type or "").strip().upper() in {"CONTRACT_PLANNER", "CONTRACT_VALIDATOR", "GOAL"}:
+        return False
+    clean = str(prompt or "").strip()
+    if len(clean) < min_chars or len(clean) >= max_chars:
+        return False
+    if clean.startswith("/") or "[KITT" in clean:
+        return False
+    normalized = clean.rstrip(".,!?").strip().casefold()
+    if normalized in _NON_ACTIONABLE_SHORT_PROMPTS:
+        return False
+    ext = extractor or DeterministicExtractor()
+    if ext.is_trivial_prompt(clean) or ext.is_linguistic_task(clean):
+        return False
+    return True
 
 FilterSource = Literal['LLM', 'LLM_FIRST', 'DETERMINISTIC_BYPASS', 'FALLBACK', 'LOCAL', 'ABSTAIN']
 
@@ -147,6 +186,8 @@ class SemanticFilter:
         deterministic_only: bool = False,
         attempt_callback=None,
         usage_callback=None,
+        enrich_prompt: bool = False,
+        repo_facts: str = "",
     ) -> SemanticFilterResult:
         start_t = time.time()
 
@@ -224,9 +265,19 @@ class SemanticFilter:
                         retry_timeouts=False,
                     )),
                 )
-            messages = [{"role": "user", "content": prompt}]
+            system_prompt = SYSTEM_CONTEXT_FILTER_PROMPT
+            user_content = prompt
+            if enrich_prompt:
+                system_prompt = f"{SYSTEM_CONTEXT_FILTER_PROMPT}\n{ENRICHMENT_PROMPT_ADDENDUM}"
+                clean_facts = str(repo_facts or "").strip()[:1200]
+                if clean_facts:
+                    user_content = (
+                        f"<user_prompt>\n{prompt}\n</user_prompt>\n"
+                        f"<workspace_facts>\n{clean_facts}\n</workspace_facts>"
+                    )
+            messages = [{"role": "user", "content": user_content}]
             kwargs: dict[str, Any] = {
-                "system_prompt": SYSTEM_CONTEXT_FILTER_PROMPT,
+                "system_prompt": system_prompt,
                 "response_format": "json",
                 "response_schema": SEMANTIC_TASK_SCHEMA,
                 "session_key": session_key,
@@ -264,6 +315,8 @@ class SemanticFilter:
                         source="FALLBACK", fallback_reason="fidelity_rejected:" + reason,
                         latency_ms=latency,
                     )
+                if not enrich_prompt:
+                    task.enriched_brief = ""
                 plan = self.planner.build_plan(task)
                 return SemanticFilterResult(
                     task=task,

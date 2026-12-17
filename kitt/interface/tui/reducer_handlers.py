@@ -450,7 +450,18 @@ def handle_context_events(state: UIState, event: object) -> None:
             state.context_stats.filter_fallback_reason = str(res.fallback_reason or "")
             state.context_stats.filter_latency_ms = float(res.latency_ms)
             state.context_stats.intent = str(getattr(res.task, "intent", ""))
-            if res.source == "FALLBACK":
+            if res.source == "LLM":
+                brief = str(getattr(getattr(res, "task", None), "enriched_brief", "") or "").strip()
+                if brief:
+                    preview = safe_text(" ".join(brief.split()))
+                    if len(preview) > 220:
+                        preview = preview[:217].rstrip() + "..."
+                    state.transcript.append(TranscriptBlock(
+                        f"ctx-{len(state.transcript)+1}",
+                        "context",
+                        f"◐ Contexto (brief): {preview}",
+                    ))
+            elif res.source == "FALLBACK":
                 reason_str = f" ({res.fallback_reason})" if res.fallback_reason else ""
                 state.transcript.append(TranscriptBlock(
                     f"ctx-{len(state.transcript)+1}",
