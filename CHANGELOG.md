@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.1.2 — shell context compaction, output retention and call budgeting
+
+- Prevent recursive bullet/header noise in `CompactionService._working_state`, skip host/folded markers, filter truncated path fragments, and cap folded-context artifacts (`max_artifacts=20`) in `_fold_middle_messages`.
+- Strip host status/untrusted wrappers and unpack JSON `stdout`/`stderr` before generating tool-result receipt previews; ignore injected `[KITT PREVIOUS HOST READ EVIDENCE` blocks and escaped-newline prefixes during path/feature extraction.
+- Align shell output retention and budget defaults (`_tool_cap * 4` cap, `shell_wire=True` recovery guidance pointing to `sed -n A,Bp`/`grep` instead of `artifacts.hydrate`, `3000`-token budget for `sh -c`, budget-aware fallback line compression, and `HeadlessUI` non-zero exit on `TurnBlocked`).
+- Guard `execute_tool_with_engineering` with thread-local nesting depth so internal `run_command` calls are not double-counted against the tool-call budget.
+
 ## 2.1.1 — compaction guard, output-budget cap and prompt enrichment
 
 - Prevent evicting unconsumed tool outputs into `[KITT TOOL RECEIPT]` placeholders before the model reads them (`consumed_host_count` tracking), preserve message dict identity and atomic rollback in `_rebudget_execution_messages`, and emit shell-compatible receipt recovery text when `shell_wire=True`.
