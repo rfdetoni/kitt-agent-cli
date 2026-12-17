@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.1.1 — compaction guard, output-budget cap and prompt enrichment
+
+- Prevent evicting unconsumed tool outputs into `[KITT TOOL RECEIPT]` placeholders before the model reads them (`consumed_host_count` tracking), preserve message dict identity and atomic rollback in `_rebudget_execution_messages`, and emit shell-compatible receipt recovery text when `shell_wire=True`.
+- Cap explicit `max_output_tokens` reservations to at most `max(256, context_window // 4)` in `effective_max_output_tokens` so oversized output configurations cannot starve input/tool-output budgets.
+- Add repo-grounded advisory short-prompt enrichment (`enriched_brief`) inside `SemanticFilter` with zero extra LLM round-trips and strict untrusted-evidence boundary isolation.
+
 ## 2.1.0 — shell-first default, context routing and sandbox fallback
 
 - Make `shell` the official default `wire_format` on `ModelProfile`, supporting GBNF grammar servers, JSON-Schema local/LAN OpenAI-compatible servers, and Ollama `format` while keeping cloud/proxy backends on JSON.
