@@ -310,12 +310,25 @@ class CompactionService:
         raw: str,
         narrative: str,
         mandatory_facts: list[str],
+        *,
+        max_artifacts: int | None = None,
     ) -> WorkingState:
-        lines = [
-            " ".join(line.split()).strip()
-            for line in (raw + "\n" + narrative).splitlines()
-            if line.strip()
-        ]
+        from kitt.prompts import HOST_MESSAGE_MARKER
+
+        bullet_re = re.compile(r"^(?:-\s+)+")
+        lines: list[str] = []
+        for raw_line in (raw + "\n" + narrative).splitlines():
+            normalized = " ".join(raw_line.split()).strip()
+            normalized = bullet_re.sub("", normalized).strip()
+            if (
+                not normalized
+                or normalized == HOST_MESSAGE_MARKER
+                or normalized.startswith("[HOST ")
+                or normalized.startswith("[KITT FOLDED CONTEXT")
+                or normalized.startswith("## ")
+            ):
+                continue
+            lines.append(normalized)
         objective = next(
             (
                 line
@@ -368,17 +381,23 @@ class CompactionService:
             if any(key in lower for key in ("test", "lint", "compile", "build", "validate", "passed", "green", "quality gate")):
                 validation.append(clipped)
                 matched = True
-            paths = path_re.findall(line)
+            paths = [
+                p for p in path_re.findall(line)
+                if not p.startswith("...") and not p.endswith("...") and ".." not in p
+            ]
             if paths:
                 artifacts.extend(paths)
                 matched = True
             if not matched:
                 current.append(clipped)
+        deduped_artifacts = tuple(dict.fromkeys(artifacts))
+        if max_artifacts is not None:
+            deduped_artifacts = deduped_artifacts[:max(0, max_artifacts)]
         return WorkingState(
             objective=objective[:500],
             current_state=cls._dedupe(current, 10),
             constraints_and_decisions=cls._dedupe(decisions, 12),
-            affected_artifacts=tuple(dict.fromkeys(artifacts)),
+            affected_artifacts=deduped_artifacts,
             errors_and_corrections=cls._dedupe(errors, 10),
             pending_work=cls._dedupe(pending, 10),
             validation_state=cls._dedupe(validation, 10),

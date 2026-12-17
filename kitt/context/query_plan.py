@@ -20,7 +20,11 @@ def task_retrieval_text(value: str) -> str:
             return body
     # Goal progress/checklists are not repository symbols. Keep the actual
     # implementation request preceding those delimiters.
-    for marker in ("[KITT CONTRACT PROGRESS]", "[KITT AUTONOMOUS COMPLETION CONTRACT]"):
+    for marker in (
+        "[KITT CONTRACT PROGRESS]",
+        "[KITT PREVIOUS HOST READ EVIDENCE",
+        "[KITT AUTONOMOUS COMPLETION CONTRACT]",
+    ):
         if marker in text:
             text = text.split(marker, 1)[0]
     return text.strip()

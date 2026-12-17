@@ -22,6 +22,7 @@ def retain_tool_output(
     conversation_id: str,
     turn_id: str,
     tool_name: str,
+    shell_wire: bool = False,
 ) -> RetainedOutput:
     """Persist the complete raw payload before substituting a bounded locator."""
     text = redact(str(raw_output))
@@ -35,13 +36,20 @@ def retain_tool_output(
         conversation_id=conversation_id,
         turn_id=turn_id,
     )
-    excerpt_size = min(1400, max(200, int(threshold_chars) // 2))
+    excerpt_cap = 4000 if shell_wire else 1400
+    excerpt_size = min(excerpt_cap, max(200, int(threshold_chars) // 2))
     half = excerpt_size // 2
+    footer = (
+        "[Preview only; output exceeded inline limit. Re-run with targeted "
+        "'sed -n A,Bp <file>' or 'grep' for specific lines instead of dumping everything at once.]"
+        if shell_wire
+        else "[Preview only; use artifacts.hydrate with artifact_id and offset "
+        "for bounded pages. Do not re-read an entire large artifact.]"
+    )
     preview = (
         f"[Large tool output saved to Artifact ID {artifact.id} "
         f"({len(text)} chars).]\n"
         f"{text[:half]}\n[... omitted ...]\n{text[-half:]}\n"
-        "[Preview only; use artifacts.hydrate with artifact_id and offset "
-        "for bounded pages. Do not re-read an entire large artifact.]"
+        f"{footer}"
     )
     return RetainedOutput(preview, artifact.id, len(text), True)

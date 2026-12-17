@@ -120,6 +120,8 @@ class AutonomousCompletionEngine:
         goal,
         base_prompt: str,
         previous_state: Optional[Dict[str, Any]] = None,
+        *,
+        shell_wire: bool = False,
     ) -> str:
         state = previous_state if isinstance(previous_state, dict) else {}
         if not self.has_contract(goal) and not str(state.get("feedback") or "").strip():
@@ -171,6 +173,20 @@ class AutonomousCompletionEngine:
                     )
                 )
             return "\n".join(delta).strip()
+        if shell_wire:
+            action_rules = [
+                'EXECUTION FIRST: request workspace actions as {"type":"shell","content":"<POSIX sh script>"} and wait for the host output before finishing.',
+                "Reuse files already in context or previous host read evidence; batch any missing reads into one shell script and do not repeat unchanged reads.",
+                "Apply concrete edits and run build/test verification via shell before returning {\"type\":\"final\",\"content\":\"...\"}.",
+            ]
+        else:
+            action_rules = [
+                structured_result_instruction(),
+                "EXECUTION FIRST: when host tools are available and work requires workspace evidence, emit a JSON use_tool action and wait for its host result. Do not emit a completion report before executing the necessary host tools.",
+                "ChatGPT Web's own Python, terminal, or browser environment is not the KITT workspace. A missing native kitt_runtime button is not evidence that the host tool is unavailable: request it as a JSON use_tool object; the KITT host executes it.",
+                "Example host action:\n{\"action\":\"use_tool\",\"tool\":\"kitt_runtime\",\"tool_input\":{\"operation\":\"repo.list\",\"arguments\":{\"path\":\".\"}},\"content\":null,\"reasoning_summary\":\"Inspect the workspace.\",\"loop\":null}\nUse only operations actually listed in TOOLS_AVAILABLE; never invent tool results.",
+            ]
+
         blocks = [
             str(base_prompt or "").strip(),
             "",
@@ -179,10 +195,7 @@ class AutonomousCompletionEngine:
             "Inspect the current workspace state, validate the implementation, and correct any problem you can find before finishing this turn.",
             "Never fabricate test results or evidence. Deterministic quality gates are authoritative over your own assessment.",
             "After objective verification passes, KITT may run an independent adversarial senior code review. Required reviewer findings are completion gaps, not optional suggestions.",
-            structured_result_instruction(),
-            "EXECUTION FIRST: when host tools are available and work requires workspace evidence, emit a JSON use_tool action and wait for its host result. Do not emit a completion report before executing the necessary host tools.",
-            "ChatGPT Web's own Python, terminal, or browser environment is not the KITT workspace. A missing native kitt_runtime button is not evidence that the host tool is unavailable: request it as a JSON use_tool object; the KITT host executes it.",
-            "Example host action:\n{\"action\":\"use_tool\",\"tool\":\"kitt_runtime\",\"tool_input\":{\"operation\":\"repo.list\",\"arguments\":{\"path\":\".\"}},\"content\":null,\"reasoning_summary\":\"Inspect the workspace.\",\"loop\":null}\nUse only operations actually listed in TOOLS_AVAILABLE; never invent tool results.",
+            *action_rules,
         ]
 
         if criteria:
@@ -215,7 +228,7 @@ class AutonomousCompletionEngine:
                     "Escalate diagnosis: inspect additional runtime evidence and delegate a focused diagnostic child task when child capability is available."
                 )
 
-        if criteria:
+        if criteria and not shell_wire:
             blocks.extend(
                 [
                     "",
@@ -225,6 +238,13 @@ class AutonomousCompletionEngine:
                     "include all criteria and actual host evidence. Final example:",
                     '{"status":"SUCCEEDED","criteria":[{"criterion":"exact criterion text above","satisfied":true,"evidence":"specific command/test/file/runtime evidence"}],"summary":"concise completion summary"}',
                     "Use status INCOMPLETE and satisfied=false for any criterion that is not actually proven; KITT will iterate automatically. Do not substitute repeated final reports for available host tool actions.",
+                ]
+            )
+        elif criteria:
+            blocks.extend(
+                [
+                    "",
+                    'After running verification via shell, return {"type":"final","content":"<summary of changes and verified results>"}.',
                 ]
             )
 

@@ -26,6 +26,37 @@ def _excerpt(value: str, max_chars: int) -> str:
     return compact[:half] + " ... " + compact[-half:]
 
 
+def _tool_result_preview_source(payload: str) -> str:
+    """Strip host status/untrusted wrappers and unpack stdout/stderr JSON for receipt previews."""
+    lines = payload.splitlines()
+    while lines:
+        head = lines[0].lstrip()
+        if head.startswith("HOST_STATUS:") or head.startswith("UNTRUSTED_TOOL_OUTPUT:"):
+            lines.pop(0)
+            continue
+        break
+    stripped = "\n".join(lines).strip() or payload
+    if stripped.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+        except (ValueError, TypeError, RecursionError):
+            parsed = None
+        if isinstance(parsed, dict) and ("stdout" in parsed or "stderr" in parsed):
+            parts: list[str] = []
+            rc = parsed.get("returncode")
+            if isinstance(rc, int) and rc != 0:
+                parts.append(f"rc={rc}")
+            stdout = str(parsed.get("stdout") or "").strip()
+            stderr = str(parsed.get("stderr") or "").strip()
+            if stdout:
+                parts.append(stdout)
+            if stderr:
+                parts.append(f"stderr: {stderr}")
+            if parts:
+                return "\n".join(parts)
+    return stripped
+
+
 def compact_executed_tool_calls(
     messages: list[dict[str, Any]], *, host_results: Sequence[dict[str, Any]],
     store: ArtifactStore | None, workspace_id: str,
@@ -162,7 +193,7 @@ def compact_consumed_tool_results(
         redacted_content = redact_secret_text(content)
         payload = redact_secret_text(rest).split(_SUFFIX_MARKER, 1)[0].strip()
         digest = hashlib.sha256(redacted_content.encode("utf-8", errors="replace")).hexdigest()
-        preview = _excerpt(payload, excerpt_chars)
+        preview = _excerpt(_tool_result_preview_source(payload), excerpt_chars)
         identity = (tool_name, digest, preview)
         receipt = {"tool": tool_name, "sha256": digest,
             "artifact_id": "art_" + "0" * 32,

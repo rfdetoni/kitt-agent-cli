@@ -289,8 +289,9 @@ class RunCommandHandler:
             )
         except (NotADirectoryError, PermissionError, OSError, ValueError) as exc:
             return ToolResult(False, "", f"Command execution failed: {exc}")
+        default_budget = 3000 if (len(argv) == 3 and argv[0] == "sh" and argv[1] == "-c") else 1200
         output, metadata, compacted = _optimized_process_output(
-            ctx, argv, result, _token_budget(args, 1200)
+            ctx, argv, result, _token_budget(args, default_budget)
         )
         metadata = {
             **metadata,

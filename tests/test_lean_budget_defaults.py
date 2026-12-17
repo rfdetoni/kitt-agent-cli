@@ -10,7 +10,7 @@ from kitt_protocol import CacheRegion, ContextKind, ContextStability, ContextTru
 
 def test_lean_defaults_preserve_explicit_small_model_windows():
     config = RuntimeConfig()
-    assert (config.max_model_calls_per_turn, config.max_tool_calls_per_turn, config.max_cost_per_turn) == (8, 24, 2)
+    assert (config.max_model_calls_per_turn, config.max_tool_calls_per_turn, config.max_cost_per_turn) == (16, 24, 2)
     assert (config.max_harness_chars, config.max_skills_per_prompt, config.max_skill_body_chars) == (2000, 1, 4000)
     assert config.context_window_default == ModelProfile("ollama", "unknown").context_window == 32768
     assert ModelProfile("ollama", "small", context_window=8192).context_window == 8192

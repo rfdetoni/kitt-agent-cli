@@ -438,6 +438,7 @@ def compress_output(
     cleaned_text = "\n".join(lines)
     candidate = cleaned_text
     omitted = max(0, len(raw.splitlines()) - len(lines))
+    max_chars = max(256, int(token_budget or 1200) * 4)
     if family == "search":
         groups: dict[str, list[str]] = defaultdict(list)
         search_re = re.compile(r"^(.*?):(\d+)(?::\d+)?:?(.*)$")
@@ -472,12 +473,36 @@ def compress_output(
         indices = sorted(keep)[:140]
         candidate = "\n".join(lines[i] for i in indices)
         omitted = max(omitted, len(lines) - len(indices))
-    elif len(lines) > 80:
-        candidate = "\n".join(lines[:45] + [f"… {len(lines)-70} lines omitted …"] + lines[-25:])
-        omitted = max(omitted, len(lines) - 70)
+    elif len(lines) > 80 and len(cleaned_text) > max_chars:
+        head_budget = int(max_chars * 0.55)
+        tail_budget = int(max_chars * 0.35)
+        head_lines: list[str] = []
+        used = 0
+        for line in lines:
+            cost = len(line) + 1
+            if head_lines and used + cost > head_budget:
+                break
+            head_lines.append(line)
+            used += cost
+        tail_lines: list[str] = []
+        used = 0
+        for line in reversed(lines[len(head_lines):]):
+            cost = len(line) + 1
+            if tail_lines and used + cost > tail_budget:
+                break
+            tail_lines.append(line)
+            used += cost
+        tail_lines.reverse()
+        dropped = max(0, len(lines) - len(head_lines) - len(tail_lines))
+        if dropped > 0:
+            candidate = "\n".join(
+                head_lines
+                + [f"… {dropped} lines omitted (use targeted 'sed -n A,Bp <file>' to read omitted lines) …"]
+                + tail_lines
+            )
+            omitted = max(omitted, dropped)
     if omitted:
         candidate += f"\n… {omitted} routine lines omitted; raw output retained by KITT"
-    max_chars = max(256, int(token_budget or 1200) * 4)
     if len(candidate) > max_chars:
         marker = "\n… [truncated to token budget; raw output retained by KITT] …\n"
         budget = max(64, max_chars - len(marker))

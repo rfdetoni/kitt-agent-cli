@@ -1152,8 +1152,9 @@ class SafeRuntime:
                 stdout_total_bytes=getattr(result, "stdout_total_bytes", len(value.encode())) if name == "stdout" else 0,
                 stderr_total_bytes=getattr(result, "stderr_total_bytes", len(value.encode())) if name == "stderr" else 0,
             )
+            shell_budget = 3000 if (len(argv) == 3 and argv[0] == "sh" and argv[1] == "-c") else 1200
             streams[name], stream_metadata, changed = _optimized_process_output(
-                context, argv, stream_result, 1200,
+                context, argv, stream_result, shell_budget,
             )
             if stream_metadata:
                 metadata[f"{name}_optimization"] = stream_metadata

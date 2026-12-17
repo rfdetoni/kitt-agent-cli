@@ -54,11 +54,18 @@ class ContextQualityGate:
         partial: bool = False,
     ) -> ContextQuality:
         present_paths = {atom.path for atom in atoms if atom.path}
+        basename_counts: Dict[str, int] = {}
+        for present in present_paths:
+            base = present.rsplit("/", 1)[-1]
+            basename_counts[base] = basename_counts.get(base, 0) + 1
         text = "\n".join(atom.content for atom in atoms).lower()
         missing: List[str] = []
         for path in plan.exact_paths:
-            if path not in present_paths:
-                missing.append(f"path:{path}")
+            if path in present_paths:
+                continue
+            if "/" not in path.replace("\\", "/") and basename_counts.get(path) == 1:
+                continue
+            missing.append(f"path:{path}")
         for symbol in plan.exact_symbols[:5]:
             if symbol.lower() not in text:
                 missing.append(f"symbol:{symbol}")

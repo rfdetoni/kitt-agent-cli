@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from kitt.core.turn_command import TurnCommand
+from kitt.domain.shell_facade import shell_wire_enabled
 from kitt.core.turn_events import (
     ApprovalRequired,
     EditApplied,
@@ -128,7 +129,18 @@ class GoalStepExecutor:
             runtime, goal, contract_step, resume,
             previous_evidence=evidence_journal.context() if evidence_journal else "",
         )
-        prompt = completion.build_execution_prompt(step_goal, prompt, completion_state)
+        shell_wire = False
+        try:
+            router = getattr(runtime, "router", None)
+            if router is not None and hasattr(router, "resolve_profile_for_task"):
+                shell_wire = shell_wire_enabled(
+                    router.resolve_profile_for_task("code-generation")
+                )
+        except Exception:
+            shell_wire = False
+        prompt = completion.build_execution_prompt(
+            step_goal, prompt, completion_state, shell_wire=shell_wire
+        )
 
         security = ExecutionSecurityContext(
             workspace_id=runtime.workspace_id,

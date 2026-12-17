@@ -20,7 +20,7 @@ def test_autonomous_shell_commands_keep_input_validation():
 
 def test_sandbox_output_is_optimized():
     result = SimpleNamespace(
-        stdout="\n".join(f"line {i}" for i in range(300)), stderr="failure detail",
+        stdout="\n".join(f"line {i}" for i in range(700)), stderr="failure detail",
         returncode=1, timed_out=False, cancelled=False, truncated=False,
         sandbox_backend="test",
     )

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from dataclasses import dataclass
 from typing import Any
 
@@ -55,6 +57,9 @@ def shell_contract() -> str:
         "Pipes, expansions, redirections and multiline scripts are supported. "
         "The shell retains its working directory, variables and functions across actions in this conversation. "
         "Execution uses the host's process permissions and sandbox. "
+        "Reuse files already in context instead of rereading them. "
+        "Batch small related reads into one shell script (use targeted sed -n A,Bp ranges for larger files), "
+        "then apply focused edits and verify in as few shell actions as possible. "
         "Inspect command results before reporting success. "
         'When finished, return {"type":"final","content":"summary"}. '
         'Escape newlines and quotes in JSON strings.'
@@ -147,3 +152,133 @@ def shell_wire_enabled(profile: Any) -> bool:
 
 def rescue_shell_read(raw: str) -> ShellAction | None:
     return None
+
+
+_READONLY_SHELL_CMDS = frozenset({
+    "ls", "find", "cat", "head", "tail", "nl", "wc", "grep", "egrep", "fgrep",
+    "rg", "awk", "cut", "sort", "uniq", "pwd", "tree", "stat", "file",
+    "printf", "echo", "true", "sed", "git", "which", "whereis", "uname", "df",
+})
+_READONLY_GIT_SUBCMDS = frozenset({
+    "status", "diff", "log", "show", "rev-parse", "--version", "branch",
+})
+_FIND_FORBIDDEN_FLAGS = frozenset({
+    "-exec", "-execdir", "-ok", "-okdir", "-delete",
+    "-fprint", "-fprint0", "-fprintf", "-fls",
+})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SED_PRINT_EXPR_RE = re.compile(
+    r"^(?:(?:\d+|\$)(?:,(?:\d+|\$))?p(?:\s*;\s*(?:\d+|\$)(?:,(?:\d+|\$))?p)*|/[^/\r\n;]+/p)$"
+)
+_AWK_FORBIDDEN_RE = re.compile(r"(?i)\b(system|getline|close)\b|[>|]")
+
+
+def _is_safe_readonly_segment(tokens: list[str]) -> bool:
+    idx = 0
+    while idx < len(tokens) and _ENV_ASSIGN_RE.match(tokens[idx]):
+        idx += 1
+    args = tokens[idx:]
+    if not args:
+        return False
+    cmd = args[0].rsplit("/", 1)[-1]
+    if cmd not in _READONLY_SHELL_CMDS:
+        return False
+
+    if cmd == "find":
+        return not any(arg in _FIND_FORBIDDEN_FLAGS for arg in args[1:])
+
+    if cmd == "sort":
+        return not any(arg == "-o" or arg.startswith("--output") for arg in args[1:])
+
+    if cmd == "rg":
+        return not any(arg == "--pre" or arg.startswith("--pre=") for arg in args[1:])
+
+    if cmd == "awk":
+        for arg in args[1:]:
+            if (
+                arg in {"-i", "--include", "-f", "--file"}
+                or arg.startswith(("-i", "--include=", "-f", "--file="))
+                or _AWK_FORBIDDEN_RE.search(arg)
+            ):
+                return False
+        return True
+
+    if cmd == "git":
+        if len(args) < 2 or args[1] not in _READONLY_GIT_SUBCMDS:
+            return False
+        if any(
+            arg == "--output" or arg.startswith("--output=") or arg == "--ext-diff"
+            for arg in args[2:]
+        ):
+            return False
+        if args[1] == "branch":
+            bad = {"-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy", "--force"}
+            return not any(arg in bad or arg.startswith("--edit-description") for arg in args[2:])
+        return True
+
+    if cmd == "sed":
+        quiet = False
+        expressions: list[str] = []
+        positionals: list[str] = []
+        i = 1
+        while i < len(args):
+            arg = args[i]
+            if arg in {"-n", "--quiet", "--silent"}:
+                quiet = True
+            elif arg in {"-E", "-r", "-u", "--posix"}:
+                pass
+            elif arg == "-e":
+                i += 1
+                if i >= len(args):
+                    return False
+                expressions.append(args[i])
+            elif arg.startswith("-e") and len(arg) > 2:
+                expressions.append(arg[2:])
+            elif arg.startswith("-"):
+                return False
+            else:
+                positionals.append(arg)
+            i += 1
+        if not quiet:
+            return False
+        if not expressions:
+            if not positionals:
+                return False
+            expressions.append(positionals.pop(0))
+        return all(_SED_PRINT_EXPR_RE.match(expr.strip()) for expr in expressions)
+
+    return True
+
+
+def is_readonly_shell_script(script: str) -> bool:
+    """Conservatively return True only when ``script`` is provably read-only."""
+    if not isinstance(script, str) or not script.strip() or len(script) > 8192 or "\x00" in script:
+        return False
+    try:
+        lex = shlex.shlex(script, posix=True, punctuation_chars=True)
+        lex.whitespace = " \t\r"
+        lex.whitespace_split = False
+        tokens = list(lex)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for tok in tokens:
+        if "$(" in tok or "`" in tok:
+            return False
+        if tok in {";", "&&", "||", "|", "\n"}:
+            if current:
+                segments.append(current)
+                current = []
+            elif tok in {"&&", "||", "|"}:
+                return False
+            continue
+        if tok in {"(", ")", "{", "}"} or tok[0] in "&<>":
+            return False
+        current.append(tok)
+    if current:
+        segments.append(current)
+    return bool(segments) and all(_is_safe_readonly_segment(seg) for seg in segments)

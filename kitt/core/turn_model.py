@@ -813,7 +813,14 @@ class TurnModelMixin:
             )
             return profile_name, llm_first_profile, decision, None
 
-        features = TaskFeatureExtractor.from_task(task, prompt=cmd.prompt, explicit_files=tuple(cmd.explicit_files)) if task else TaskFeatureExtractor.extract(cmd.prompt, explicit_files=tuple(cmd.explicit_files))
+        from kitt.context.query_plan import task_retrieval_text
+
+        retrieval_prompt = task_retrieval_text(cmd.prompt)
+        features = (
+            TaskFeatureExtractor.from_task(task, prompt=retrieval_prompt, explicit_files=tuple(cmd.explicit_files))
+            if task
+            else TaskFeatureExtractor.extract(retrieval_prompt, explicit_files=tuple(cmd.explicit_files))
+        )
         caps = self._routing_capabilities()
         privacy_mode = getattr(self.config, "privacy_mode", "hybrid_redacted")
         routing_decision = self.routing_policy.select_route(

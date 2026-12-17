@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from urllib.parse import urlsplit
 
 from kitt.security.context import ExecutionSecurityContext
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
+from kitt.domain.shell_facade import is_readonly_shell_script
 from kitt.prompts import HOST_MESSAGE_MARKER
 
 
@@ -285,12 +287,32 @@ _OBSERVATIONAL_ACTIONS = frozenset(
 )
 
 
+def _shell_script_from_args(tool_args: object) -> str | None:
+    if not isinstance(tool_args, dict):
+        return None
+    if "operation" in tool_args:
+        if tool_args.get("operation") != "process.run":
+            return None
+        args = tool_args.get("arguments")
+    else:
+        args = tool_args
+    if not isinstance(args, dict):
+        return None
+    argv = args.get("argv")
+    if isinstance(argv, list) and len(argv) == 3 and argv[0] == "sh" and argv[1] == "-c" and isinstance(argv[2], str):
+        return argv[2]
+    return None
+
+
 def _is_environment_discovery(operation: str, tool_args: object) -> bool:
     """Count environment probes, not Git mutations or productive commands."""
     if operation in {"repo.list", "repo.context_map"}:
         return True
     if operation != "process.run" or not isinstance(tool_args, dict):
         return False
+    script = _shell_script_from_args(tool_args)
+    if script is not None and is_readonly_shell_script(script):
+        return True
     args = tool_args.get("arguments")
     argv = args.get("argv") if isinstance(args, dict) else None
     if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
@@ -427,12 +449,46 @@ def _task_plan_context(
     return plans.context(envelope, conversation_id, turn_id)
 
 
+_VOLATILE_ARTIFACT_ID_RE = re.compile(r"art_[0-9a-f]{16,}")
+
+
+def _normalize_volatile_ids(text: str) -> str:
+    return _VOLATILE_ARTIFACT_ID_RE.sub("art_<id>", text)
+
+
+def _dedup_shell_read_output(
+    script: str,
+    output_str: str,
+    round_num: int,
+    seen_shell_reads: dict | None,
+) -> str:
+    """Replace repeated identical read-only shell outputs within the same turn."""
+    if seen_shell_reads is None or len(output_str) <= 300 or not is_readonly_shell_script(script):
+        return output_str
+    key = " ".join(script.split())
+    digest = hashlib.sha256(_normalize_volatile_ids(output_str).encode("utf-8", errors="replace")).hexdigest()
+    prev = seen_shell_reads.get(key)
+    if prev is not None and prev[0] == digest:
+        return (
+            f"[SHELL OUTPUT UNCHANGED since round {prev[1]} (sha256={digest[:12]}); "
+            "content is already in context above. Do NOT repeat this read — proceed to editing or verification.]"
+        )
+    seen_shell_reads[key] = (digest, round_num)
+    return output_str
+
+
 def _observational_fingerprint(
     tool_name: str,
     tool_args: object,
     output: object,
 ) -> str | None:
     operation = _runtime_operation_name(tool_name, tool_args)
+    if operation == "process.run":
+        script = _shell_script_from_args(tool_args)
+        if script is not None and is_readonly_shell_script(script):
+            raw = "process.run.ro\0" + " ".join(script.split()) + "\0" + _normalize_volatile_ids(str(output or ""))
+            return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+        return None
     if operation not in _OBSERVATIONAL_ACTIONS:
         return None
     source_args = (
@@ -523,23 +579,52 @@ def _browser_trace_result(
     }
 
 
-def _tool_feedback_suffix(discovery_streak: int, tool_calls: int, operation: str, *, shell_wire: bool = False) -> str:
+def _tool_feedback_suffix(
+    discovery_streak: int,
+    tool_calls: int,
+    operation: str,
+    *,
+    shell_wire: bool = False,
+    remaining_model_calls: int | None = None,
+) -> str:
     """Avoid replaying generic completion instructions after every tool call."""
-    if discovery_streak >= 4:
-        if shell_wire:
-            return (
-                '\n[KITT DISCOVERY CHECKPOINT] Reuse previous host receipts. '
-                'Do not repeat discovery commands; edit the target file or reply with '
-                '{"type":"final","content":"summary"} when done or blocked.'
+    parts: list[str] = []
+    if shell_wire and discovery_streak >= 3:
+        parts.append(
+            '\n[KITT DISCOVERY CHECKPOINT] Reuse previous host receipts. '
+            'Use small targeted reads (1-2 files or sed -n A,Bp <file>) to avoid truncation, '
+            'or start editing/verifying now; do not repeat discovery commands, or reply with '
+            '{"type":"final","content":"summary"} if done or blocked.'
+        )
+    elif discovery_streak >= 4:
+        parts.append(
+            "\n[KITT DISCOVERY CHECKPOINT] Reuse previous host receipts. "
+            "If several independent lookups remain, use the existing read-only "
+            "flow.execute graph with bounded projected output; otherwise use "
+            "repo.batch_read, structured symbol tools or handles.resolve. "
+            "Execute a permitted next step or report the blocker; "
+            "do not repeat discovery commands."
+        )
+    elif tool_calls == 1 and operation in _OBSERVATIONAL_ACTIONS:
+        parts.append("\nA requested write still requires confirmed host mutation.")
+
+    if remaining_model_calls is not None:
+        if remaining_model_calls <= 1:
+            if shell_wire:
+                parts.append(
+                    '\n[KITT TURN BUDGET: FINAL model call for this turn. '
+                    'Apply the pending change or return {"type":"final","content":"summary"} with verified progress and any remaining work.]'
+                )
+            else:
+                parts.append(
+                    "\n[KITT TURN BUDGET: FINAL model call for this turn. "
+                    "Apply the pending change or return the final response with verified progress and any remaining work.]"
+                )
+        elif remaining_model_calls == 2:
+            parts.append(
+                "\n[KITT TURN BUDGET: 2 model calls left. "
+                "Stop reading files — apply the next concrete edit or run verification now.]"
             )
-        return ("\n[KITT DISCOVERY CHECKPOINT] Reuse previous host receipts. "
-                "If several independent lookups remain, use the existing read-only "
-                "flow.execute graph with bounded projected output; otherwise use "
-                "repo.batch_read, structured symbol tools or handles.resolve. "
-                "Execute a permitted next step or report the blocker; "
-                "do not repeat discovery commands.")
-    if tool_calls == 1 and operation in _OBSERVATIONAL_ACTIONS:
-        return "\nA requested write still requires confirmed host mutation."
-    return ""
+    return "".join(parts)
 
 

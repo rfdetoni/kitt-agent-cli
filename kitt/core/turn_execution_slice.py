@@ -23,10 +23,24 @@ class ExecutionSlice:
     target_hints: tuple[str, ...] = ()
     reason: str = ""
 
-    def render(self) -> str:
-        operations = ", ".join(self.preferred_operations)
+    def render(self, *, shell_wire: bool = False) -> str:
         targets = ", ".join(self.target_hints) if self.target_hints else "workspace root and project manifests"
         milestones = " -> ".join(self.milestones)
+        if shell_wire:
+            return (
+                "[KITT EXECUTION SLICE: DISCOVERY]\n"
+                "The objective is the user's own message in this request; it is not "
+                "repeated here. The current model action is bounded.\n"
+                f"Host milestones: {milestones}\n"
+                f"Evidence targets: {targets}\n"
+                "FIRST ACTION RULE: skip files already provided in context; if essential target files are missing, "
+                "inspect them together in one batched read-only shell script via "
+                '{"type":"shell","content":"..."}. Do not mutate the workspace, run a build, '
+                "restate the full architecture, or return a final answer before evidence arrives.\n"
+                "AFTER EVIDENCE: do not repeat unchanged reads. Apply focused edits to the smallest "
+                "evidence-backed milestone and run verification in as few shell actions as possible."
+            )
+        operations = ", ".join(self.preferred_operations)
         return (
             "[KITT EXECUTION SLICE: DISCOVERY]\n"
             "The objective is the user's own message in this request; it is not "

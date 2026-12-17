@@ -30,6 +30,7 @@ from kitt.validation.orchestrator import VerificationOrchestrator
 from kitt_protocol import ExecutionBudget
 
 TERMINAL = {"COMPLETED", "FAILED", "BLOCKED", "CANCELLED"}
+_TOOL_EXEC_STATE = threading.local()
 EVENT_STATE = {
     "TurnStarted": "RUNNING", "FilterCompleted": "FILTERING",
     "ModelSelected": "ROUTING", "ContextBuildCompleted": "RETRIEVING",
@@ -947,7 +948,8 @@ def execute_tool_with_engineering(
     conv = str(kwargs.get("conversation_id") or "")
     turn = str(kwargs.get("turn_id") or "")
     budget = getattr(processor, "execution_budgets", {}).get(turn)
-    if budget is not None:
+    depth = int(getattr(_TOOL_EXEC_STATE, "depth", 0))
+    if budget is not None and depth == 0:
         operation = (
             str(arguments.get("operation") or "")
             if name == "kitt_runtime" and isinstance(arguments, dict)
@@ -956,238 +958,242 @@ def execute_tool_with_engineering(
         stage = "validator" if operation == "plan.verify" else "tools"
         budget.reserve_tool_call(stage=stage)
 
-    role_policy = getattr(processor, "_agent_role_policies", {}).get(turn)
-    if role_policy is not None and not role_policy.allows_tool(name, arguments):
-        from kitt.tools.models import ToolResult
+    _TOOL_EXEC_STATE.depth = depth + 1
+    try:
+        role_policy = getattr(processor, "_agent_role_policies", {}).get(turn)
+        if role_policy is not None and not role_policy.allows_tool(name, arguments):
+            from kitt.tools.models import ToolResult
 
-        return ToolResult(
-            False,
-            "",
-            error=(
-                f"Agent role {role_policy.role} does not allow "
-                f"{name} for this turn"
-            ),
-            metadata={
-                "agent_role": str(role_policy.role),
-                "role_policy_denied": True,
-            },
-        )
-
-    security_context = kwargs.get("security_context")
-    coordinator = getattr(processor, "run_coordinator", None)
-    resource_coordinator = getattr(processor, "resource_coordinator", None)
-    claimed = False
-    resource_claimed = False
-    resource_owner = f"resource:{conv}:{turn}"
-    if _is_mutating(name, arguments) and security_context is not None:
-        sandbox = getattr(
-            getattr(registry, "process_runner", None),
-            "sandbox",
-            None,
-        )
-        sandbox_profile = str(
-            getattr(sandbox, "default_profile", "workspace-write")
-        )
-        authority = capture_authority_snapshot(
-            security_context,
-            policy=registry.policy,
-            autonomy=registry.policy.autonomy,
-            approval_manager=registry.approval_manager,
-            sandbox_profile=sandbox_profile,
-        )
-        validate_authority_snapshot(
-            authority,
-            security_context,
-            policy=registry.policy,
-            autonomy=registry.policy.autonomy,
-            approval_manager=registry.approval_manager,
-            sandbox_profile=sandbox_profile,
-        )
-        if coordinator is not None and conv and turn:
-            coordinator.claim_tool(
-                conv,
-                turn,
-                name,
-                arguments,
+            return ToolResult(
+                False,
+                "",
+                error=(
+                    f"Agent role {role_policy.role} does not allow "
+                    f"{name} for this turn"
+                ),
+                metadata={
+                    "agent_role": str(role_policy.role),
+                    "role_policy_denied": True,
+                },
             )
-            claimed = True
-        try:
-            if resource_coordinator is not None and conv and turn:
-                resources = resource_coordinator.resources_for_tool(
+
+        security_context = kwargs.get("security_context")
+        coordinator = getattr(processor, "run_coordinator", None)
+        resource_coordinator = getattr(processor, "resource_coordinator", None)
+        claimed = False
+        resource_claimed = False
+        resource_owner = f"resource:{conv}:{turn}"
+        if _is_mutating(name, arguments) and security_context is not None:
+            sandbox = getattr(
+                getattr(registry, "process_runner", None),
+                "sandbox",
+                None,
+            )
+            sandbox_profile = str(
+                getattr(sandbox, "default_profile", "workspace-write")
+            )
+            authority = capture_authority_snapshot(
+                security_context,
+                policy=registry.policy,
+                autonomy=registry.policy.autonomy,
+                approval_manager=registry.approval_manager,
+                sandbox_profile=sandbox_profile,
+            )
+            validate_authority_snapshot(
+                authority,
+                security_context,
+                policy=registry.policy,
+                autonomy=registry.policy.autonomy,
+                approval_manager=registry.approval_manager,
+                sandbox_profile=sandbox_profile,
+            )
+            if coordinator is not None and conv and turn:
+                coordinator.claim_tool(
+                    conv,
+                    turn,
                     name,
                     arguments,
-                    conversation_id=conv,
                 )
-                if resources:
-                    resource_coordinator.acquire_many(
-                        resources,
-                        resource_owner,
-                        intent=f"{name} execution",
+                claimed = True
+            try:
+                if resource_coordinator is not None and conv and turn:
+                    resources = resource_coordinator.resources_for_tool(
+                        name,
+                        arguments,
+                        conversation_id=conv,
                     )
-                    resource_claimed = True
-        except BaseException:
-            if claimed:
-                coordinator.release_tool(conv, turn)
-            raise
-
-    lease_stop = threading.Event()
-    lease_thread = None
-    if claimed or resource_claimed:
-        turn_owner = f"turn:{conv}:{turn}"
-
-        def refresh_leases() -> None:
-            while not lease_stop.wait(TOOL_LEASE_HEARTBEAT_SECONDS):
-                try:
-                    workspace = getattr(coordinator, "workspace", None)
-                    if claimed and workspace is not None:
-                        workspace.refresh_owner(turn_owner, ttl_seconds=180.0)
-                    if resource_claimed and resource_coordinator is not None:
-                        resource_coordinator.refresh_owner(
+                    if resources:
+                        resource_coordinator.acquire_many(
+                            resources,
                             resource_owner,
-                            ttl_seconds=180.0,
+                            intent=f"{name} execution",
                         )
-                except Exception:
-                    # Coordination remains fail-closed on acquisition. Renewal
-                    # is best-effort so a transient DB error does not abort a
-                    # side effect that may already be running.
-                    continue
+                        resource_claimed = True
+            except BaseException:
+                if claimed:
+                    coordinator.release_tool(conv, turn)
+                raise
 
-        lease_thread = threading.Thread(
-            target=refresh_leases,
-            name=f"kitt-tool-lease-{turn[:12]}",
-            daemon=True,
-        )
-        lease_thread.start()
+        lease_stop = threading.Event()
+        lease_thread = None
+        if claimed or resource_claimed:
+            turn_owner = f"turn:{conv}:{turn}"
 
-    snapshot_service = getattr(
-        processor,
-        "workspace_snapshot_service",
-        None,
-    )
-    snapshot = None
-    try:
-        if (
-            snapshot_service is not None
-            and coordinator is not None
-            and conv
-            and turn
-            and is_file_mutation(name, arguments)
-        ):
-            planned_paths = coordinator.mutation_paths(name, arguments)
-            if (
-                planned_paths
-                and "." not in planned_paths
-                and all(path for path in planned_paths)
-            ):
-                operation = (
-                    str(arguments.get("operation") or "")
-                    if name == "kitt_runtime" else name
-                )
-                # mkdir(exist_ok=True) cannot modify a directory that already
-                # exists. Snapshotting its children would traverse protected
-                # .git metadata and abort an otherwise harmless operation.
-                existing_directory = (
-                    operation in {"repo.create_directory", "create_directory"}
-                    and len(planned_paths) == 1
-                    and snapshot_service.fs.is_safe_directory(planned_paths[0])
-                )
-                if not existing_directory:
-                    snapshot = snapshot_service.capture(
-                        conversation_id=conv,
-                        turn_id=turn,
-                        paths=planned_paths,
-                    )
-
-        plans = getattr(processor, "task_plans", None)
-        check_binding = (
-            plans.registered_check(conv, turn, name, arguments)
-            if plans and conv and turn
-            else []
-        )
-        result = base_execute(name, args, *pos, **kwargs)
-        if plans and check_binding:
-            plans.record_check(conv, turn, check_binding, result)
-        paths = _affected_paths(processor, name, arguments, result)
-        if snapshot is not None:
-            result.metadata = dict(getattr(result, "metadata", {}) or {})
-            result.metadata["workspace_snapshot_id"] = snapshot.snapshot_id
-
-        if (
-            getattr(result, "success", False)
-            and is_file_mutation(name, arguments)
-            and paths
-        ):
-            rollback_guard = None
-            if snapshot is not None and snapshot_service is not None:
-                rollback_guard = {
-                    item["path"]: item["current_sha256"]
-                    for item in snapshot_service.diff(
-                        snapshot.snapshot_id,
-                        conversation_id=conv,
-                        turn_id=turn,
-                    )
-                }
-            tokens = getattr(processor, "cancellation_registry", None)
-            verifier = getattr(registry, "_agent_verifier", None)
-            if verifier is None:
-                verifier = VerificationOrchestrator(
-                    registry.root_path,
-                    registry.process_runner,
-                )
-                registry._agent_verifier = verifier
-            report = verifier.verify(
-                paths,
-                cancellation=(
-                    tokens.token(turn)
-                    if tokens is not None and turn
-                    else None
-                ),
-            )
-            result.metadata = dict(getattr(result, "metadata", {}) or {})
-            result.metadata["verification"] = report.as_dict()
-            if not report.ok:
-                if snapshot is not None and snapshot_service is not None:
+            def refresh_leases() -> None:
+                while not lease_stop.wait(TOOL_LEASE_HEARTBEAT_SECONDS):
                     try:
-                        restored = snapshot_service.restore(
+                        workspace = getattr(coordinator, "workspace", None)
+                        if claimed and workspace is not None:
+                            workspace.refresh_owner(turn_owner, ttl_seconds=180.0)
+                        if resource_claimed and resource_coordinator is not None:
+                            resource_coordinator.refresh_owner(
+                                resource_owner,
+                                ttl_seconds=180.0,
+                            )
+                    except Exception:
+                        # Coordination remains fail-closed on acquisition. Renewal
+                        # is best-effort so a transient DB error does not abort a
+                        # side effect that may already be running.
+                        continue
+
+            lease_thread = threading.Thread(
+                target=refresh_leases,
+                name=f"kitt-tool-lease-{turn[:12]}",
+                daemon=True,
+            )
+            lease_thread.start()
+
+        snapshot_service = getattr(
+            processor,
+            "workspace_snapshot_service",
+            None,
+        )
+        snapshot = None
+        try:
+            if (
+                snapshot_service is not None
+                and coordinator is not None
+                and conv
+                and turn
+                and is_file_mutation(name, arguments)
+            ):
+                planned_paths = coordinator.mutation_paths(name, arguments)
+                if (
+                    planned_paths
+                    and "." not in planned_paths
+                    and all(path for path in planned_paths)
+                ):
+                    operation = (
+                        str(arguments.get("operation") or "")
+                        if name == "kitt_runtime" else name
+                    )
+                    # mkdir(exist_ok=True) cannot modify a directory that already
+                    # exists. Snapshotting its children would traverse protected
+                    # .git metadata and abort an otherwise harmless operation.
+                    existing_directory = (
+                        operation in {"repo.create_directory", "create_directory"}
+                        and len(planned_paths) == 1
+                        and snapshot_service.fs.is_safe_directory(planned_paths[0])
+                    )
+                    if not existing_directory:
+                        snapshot = snapshot_service.capture(
+                            conversation_id=conv,
+                            turn_id=turn,
+                            paths=planned_paths,
+                        )
+
+            plans = getattr(processor, "task_plans", None)
+            check_binding = (
+                plans.registered_check(conv, turn, name, arguments)
+                if plans and conv and turn
+                else []
+            )
+            result = base_execute(name, args, *pos, **kwargs)
+            if plans and check_binding:
+                plans.record_check(conv, turn, check_binding, result)
+            paths = _affected_paths(processor, name, arguments, result)
+            if snapshot is not None:
+                result.metadata = dict(getattr(result, "metadata", {}) or {})
+                result.metadata["workspace_snapshot_id"] = snapshot.snapshot_id
+
+            if (
+                getattr(result, "success", False)
+                and is_file_mutation(name, arguments)
+                and paths
+            ):
+                rollback_guard = None
+                if snapshot is not None and snapshot_service is not None:
+                    rollback_guard = {
+                        item["path"]: item["current_sha256"]
+                        for item in snapshot_service.diff(
                             snapshot.snapshot_id,
                             conversation_id=conv,
                             turn_id=turn,
-                            expected_current=rollback_guard,
                         )
-                        result.metadata["post_edit_rolled_back"] = True
-                        result.metadata["rollback_paths"] = restored
-                    except ValueError as exc:
-                        result.metadata["post_edit_rollback_failed"] = True
-                        result.metadata["rollback_conflict"] = str(exc)
-                result.success = False
-                result.error = (
-                    "Post-edit verification failed:\n"
-                    + report.failure_message()
-                )
-        if getattr(result, "success", False) and paths:
-            _expire_code_memory(processor, paths)
-            journal = getattr(processor, "turn_journal", None)
-            if journal is not None:
-                inner_operation = (
-                    str(arguments.get("operation") or name)
-                    if name == "kitt_runtime"
-                    and isinstance(arguments, dict)
-                    else name
-                )
-                journal.record_deliverables(
-                    turn,
+                    }
+                tokens = getattr(processor, "cancellation_registry", None)
+                verifier = getattr(registry, "_agent_verifier", None)
+                if verifier is None:
+                    verifier = VerificationOrchestrator(
+                        registry.root_path,
+                        registry.process_runner,
+                    )
+                    registry._agent_verifier = verifier
+                report = verifier.verify(
                     paths,
-                    kind=inner_operation,
+                    cancellation=(
+                        tokens.token(turn)
+                        if tokens is not None and turn
+                        else None
+                    ),
                 )
-        return result
+                result.metadata = dict(getattr(result, "metadata", {}) or {})
+                result.metadata["verification"] = report.as_dict()
+                if not report.ok:
+                    if snapshot is not None and snapshot_service is not None:
+                        try:
+                            restored = snapshot_service.restore(
+                                snapshot.snapshot_id,
+                                conversation_id=conv,
+                                turn_id=turn,
+                                expected_current=rollback_guard,
+                            )
+                            result.metadata["post_edit_rolled_back"] = True
+                            result.metadata["rollback_paths"] = restored
+                        except ValueError as exc:
+                            result.metadata["post_edit_rollback_failed"] = True
+                            result.metadata["rollback_conflict"] = str(exc)
+                    result.success = False
+                    result.error = (
+                        "Post-edit verification failed:\n"
+                        + report.failure_message()
+                    )
+            if getattr(result, "success", False) and paths:
+                _expire_code_memory(processor, paths)
+                journal = getattr(processor, "turn_journal", None)
+                if journal is not None:
+                    inner_operation = (
+                        str(arguments.get("operation") or name)
+                        if name == "kitt_runtime"
+                        and isinstance(arguments, dict)
+                        else name
+                    )
+                    journal.record_deliverables(
+                        turn,
+                        paths,
+                        kind=inner_operation,
+                    )
+            return result
+        finally:
+            lease_stop.set()
+            if lease_thread is not None:
+                lease_thread.join(timeout=0.2)
+            if resource_claimed and resource_coordinator is not None:
+                resource_coordinator.release_owner(resource_owner)
+            if claimed and coordinator is not None:
+                coordinator.release_tool(conv, turn)
     finally:
-        lease_stop.set()
-        if lease_thread is not None:
-            lease_thread.join(timeout=0.2)
-        if resource_claimed and resource_coordinator is not None:
-            resource_coordinator.release_owner(resource_owner)
-        if claimed and coordinator is not None:
-            coordinator.release_tool(conv, turn)
+        _TOOL_EXEC_STATE.depth = depth
 
 
 def resume_turn(processor, turn_id: str, grant=None):

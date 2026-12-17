@@ -287,25 +287,45 @@ class HybridRetrievalPipeline:
         self, plan: QueryPlan, max_tokens: int
     ) -> list[ContextCandidate]:
         candidates: list[ContextCandidate] = []
+        seen_rels: set[str] = set()
         remaining_tokens = max(0, int(max_tokens))
         requests = list(plan.exact_paths)
+
+        def _read_candidate(target: str, char_limit: int):
+            try:
+                rel_path = self.workspace_fs.relative(target)
+                if rel_path == ".":
+                    return None
+                return rel_path, self.workspace_fs.read_prefix(
+                    rel_path,
+                    max_bytes=min(self.workspace_fs.max_file_bytes, char_limit + 4),
+                )
+            except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError, OSError):
+                return None
+
         for position, requested in enumerate(requests):
             if remaining_tokens <= 0:
                 break
             remaining_files = max(1, len(requests) - position)
             fair_tokens = max(1, remaining_tokens // remaining_files)
-            try:
-                rel = self.workspace_fs.relative(requested)
-                if rel == ".":
-                    continue
-                char_limit = max(1, fair_tokens * 4)
-                data = self.workspace_fs.read_prefix(
-                    rel,
-                    max_bytes=min(self.workspace_fs.max_file_bytes, char_limit + 4),
-                )
-                text = data.content.decode("utf-8", errors="ignore")
-            except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError, OSError):
+            char_limit = max(1, fair_tokens * 4)
+            loaded = _read_candidate(requested, char_limit)
+            if (
+                loaded is None
+                and isinstance(requested, str)
+                and "/" not in requested.replace("\\", "/")
+                and hasattr(self.index, "resolve_unique_path")
+            ):
+                resolved = self.index.resolve_unique_path(requested)
+                if resolved:
+                    loaded = _read_candidate(resolved, char_limit)
+            if loaded is None:
                 continue
+            rel, data = loaded
+            if rel in seen_rels:
+                continue
+            seen_rels.add(rel)
+            text = data.content.decode("utf-8", errors="ignore")
 
             digest = self._indexed_hash(rel) or hashlib.sha256(
                 text.encode("utf-8")

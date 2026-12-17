@@ -444,7 +444,7 @@ def test_tool_loop_never_evicts_unconsumed_result_before_model_sees_it(tmp_path)
 
         cmd = TurnCommand(conversation_id=conv, prompt="inspect two files")
         req = ExecutionRequest(
-            system_prompt="sys",
+            system_prompt="sys " * 900,
             messages=[{"role": "user", "content": "inspect two files"}],
             enabled_tools=["kitt_runtime"],
             tool_definitions=[],

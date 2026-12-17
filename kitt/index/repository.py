@@ -1103,3 +1103,27 @@ class RepositoryIndex:
                 return [dict(row) for row in rows]
 
         return []
+
+    def resolve_unique_path(self, name: str) -> Optional[str]:
+        """Resolve a bare filename to its indexed path only when uniquely present."""
+        if not isinstance(name, str):
+            return None
+        candidate = name.strip()
+        if (
+            not candidate
+            or len(candidate) > 256
+            or "/" in candidate
+            or "\\" in candidate
+            or ".." in candidate
+            or "\x00" in candidate
+        ):
+            return None
+        escaped = candidate.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT path FROM files WHERE path = ? OR path LIKE ? ESCAPE '\\' LIMIT 2",
+                (candidate, f"%/{escaped}"),
+            ).fetchall()
+        if len(rows) == 1:
+            return str(rows[0]["path"])
+        return None

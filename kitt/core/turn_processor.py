@@ -432,7 +432,7 @@ class TurnProcessor(
         from kitt.prompts import HOST_MESSAGE_MARKER
 
         redacted_raw = redact_secret_text(raw)
-        summary = CompactionService._working_state(redacted_raw, "", []).render()
+        summary = CompactionService._working_state(redacted_raw, "", [], max_artifacts=20).render()
         if not summary:
             summary = CompactionService._deterministic_summary(redacted_raw)
         if not summary:

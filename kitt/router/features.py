@@ -25,7 +25,10 @@ DEBUG_KEYWORDS = {
     "erro", "excecao", "falha", "corrigir", "depurar", "quebrado"
 }
 
-PATH_REGEX = re.compile(r'(?:@)?(?:[a-zA-Z0-9_\-.]+/)+[a-zA-Z0-9_\-.]+\.[a-zA-Z0-9]+|(?:@)?[a-zA-Z0-9_\-.]+\.(?:py|js|ts|tsx|jsx|html|css|json|md|yaml|yml|toml|sh|rs|go|c|cpp|h|java|sql|txt)\b')
+PATH_REGEX = re.compile(
+    r'(?<![A-Za-z0-9_\\])(?:@)?(?:[a-zA-Z0-9_\-.]+/)+[a-zA-Z0-9_\-.]+\.[a-zA-Z0-9]+'
+    r'|(?<![A-Za-z0-9_\\])(?:@)?[a-zA-Z0-9_\-.]+\.(?:py|js|ts|tsx|jsx|html|css|json|md|yaml|yml|toml|sh|rs|go|c|cpp|h|java|sql|txt)\b'
+)
 SHELL_OPERATORS = {";", "&&", "||", "|", "`", "$("}
 
 

@@ -434,6 +434,9 @@ class HeadlessUI:
             elif isinstance(event, TurnFailed):
                 write(_format_plain_error(event.error).lstrip("\n") + "\n")
                 failed = True
+            elif isinstance(event, TurnBlocked):
+                write(f"Blocked: {event.reason}\n")
+                failed = True
             elif isinstance(event, ApprovalRequired):
                 write("Approval required; rerun interactively.\n")
                 failed = True

@@ -732,8 +732,13 @@ class TurnContextMixin:
         _skill_desc_cap = tier_for_window(
             effective_context_window(exe_profile)
         ).skill_description_chars
+        _shell_skills = shell_wire_enabled(exe_profile)
         skills_str = "\n\n".join(
-            f"{s.name}: {s.description[:_skill_desc_cap]} (read with skill.call name={s.name}, mode=read)"
+            (
+                f"{s.name}: {s.description[:_skill_desc_cap]}"
+                if _shell_skills
+                else f"{s.name}: {s.description[:_skill_desc_cap]} (read with skill.call name={s.name}, mode=read)"
+            )
             for s in selected_skills
         ) if selected_skills else ""
 
@@ -880,7 +885,7 @@ class TurnContextMixin:
             else ""
         )
         execution_instruction = (
-            execution_slice.render()
+            execution_slice.render(shell_wire=shell_wire)
             if execution_slice is not None
             else ""
         )
