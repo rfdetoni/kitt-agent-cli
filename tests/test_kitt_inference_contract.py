@@ -740,3 +740,155 @@ def test_kitt_session_alias_routes_to_incremental(tmp_path, monkeypatch):
         adapter.close()
         srv.shutdown()
         srv.server_close()
+
+
+def test_reasoning_budget_for_effort_boundaries():
+    from kitt.domain.local_model import reasoning_budget_for_effort
+
+    expected = {
+        None: ("medium", 512),
+        0: ("none", 0),
+        -5: ("none", 0),
+        1: ("low", 128),
+        25: ("low", 128),
+        26: ("medium", 512),
+        50: ("medium", 512),
+        60: ("medium", 512),
+        61: ("high", 1024),
+        85: ("high", 1024),
+        86: ("max", 2048),
+        100: ("max", 2048),
+        200: ("max", 2048),
+    }
+    for effort, want in expected.items():
+        assert reasoning_budget_for_effort(effort) == want
+
+
+def test_kitt_inference_reasoning_effort_and_thinking_budget_negotiation(tmp_path, monkeypatch):
+    from kitt.adapters.providers.backends.kitt_inference import InferenceProps
+
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "home"))
+    adapter = KittInferenceAdapter()
+
+    def _props(caps: Dict[str, Any]) -> InferenceProps:
+        return InferenceProps(
+            origin="http://127.0.0.1:8080",
+            server_id="srv-1",
+            boot_id="boot-1",
+            loaded_model="qwen4",
+            model_fingerprint="fp-1",
+            context_window=16384,
+            session_protocols=("incremental_v1",),
+            capabilities=caps,
+            session_limits={"max_output_tokens": 2048},
+            fetched_at=1.0,
+        )
+
+    try:
+        caps_no_budget = {"thinking": True}
+        for effort, want_think, want_label in [
+            (0, False, "none"),
+            (20, True, "low"),
+            (50, True, "medium"),
+            (80, True, "high"),
+            (95, True, "max"),
+        ]:
+            gen = adapter._validate_request_capabilities(
+                _make_req("http://127.0.0.1:8080", [{"role": "user", "content": "hi"}], reasoning_effort=effort),
+                _props(caps_no_budget),
+            )
+            assert gen["thinking"] is want_think
+            assert gen["reasoning_effort"] == want_label
+            assert "thinking_budget" not in gen
+            assert gen["max_tokens"] == 256
+
+        caps_with_budget = {"thinking": True, "thinking_budget": True}
+        for effort, want_label, want_budget in [
+            (0, "none", 0),
+            (20, "low", 128),
+            (50, "medium", 512),
+            (80, "high", 1024),
+            (95, "max", 2048),
+        ]:
+            gen = adapter._validate_request_capabilities(
+                _make_req("http://127.0.0.1:8080", [{"role": "user", "content": "hi"}], reasoning_effort=effort),
+                _props(caps_with_budget),
+            )
+            assert gen["reasoning_effort"] == want_label
+            assert gen["thinking_budget"] == want_budget
+            assert gen["max_tokens"] == 256
+
+        gen_off = adapter._validate_request_capabilities(
+            _make_req("http://127.0.0.1:8080", [{"role": "user", "content": "hi"}], think=False, reasoning_effort=80),
+            _props(caps_with_budget),
+        )
+        assert gen_off["thinking"] is False
+        assert gen_off["reasoning_effort"] == "none"
+        assert gen_off["thinking_budget"] == 0
+
+        gen_forced_on = adapter._validate_request_capabilities(
+            _make_req("http://127.0.0.1:8080", [{"role": "user", "content": "hi"}], think=True, reasoning_effort=0),
+            _props(caps_with_budget),
+        )
+        assert gen_forced_on["thinking"] is True
+        assert gen_forced_on["reasoning_effort"] == "low"
+        assert gen_forced_on["thinking_budget"] == 128
+
+        gen_unsupported = adapter._validate_request_capabilities(
+            _make_req("http://127.0.0.1:8080", [{"role": "user", "content": "hi"}], think=None, reasoning_effort=50),
+            _props({"thinking": False}),
+        )
+        assert "thinking" not in gen_unsupported
+        assert "reasoning_effort" not in gen_unsupported
+        assert "thinking_budget" not in gen_unsupported
+    finally:
+        adapter.close()
+
+
+def test_llm_client_does_not_forward_reasoning_effort_on_kitt_proxy(tmp_path, monkeypatch):
+    import kitt.adapters.providers.client as client_mod
+    from kitt.adapters.providers.auth import ProviderAuthService
+    from kitt.adapters.providers.registry import ProviderRegistry
+
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "home"))
+    captured: List[LLMRequest] = []
+    trust = ProviderEndpointTrustStore(tmp_path / "trust.json")
+    trust.trust("kitt-proxy", "http://127.0.0.1:3000")
+    trust.trust("kitt-inference", "http://127.0.0.1:8080")
+
+    class _FakeAdapter:
+        def stream(self, req: LLMRequest):
+            captured.append(req)
+            yield "ok"
+
+    fake_adapter = _FakeAdapter()
+    reg = ProviderRegistry(auth_service=ProviderAuthService(), endpoint_policy=trust)
+    monkeypatch.setattr(reg, "get_adapter_for_protocol", lambda _proto: fake_adapter)
+    monkeypatch.setattr(reg, "get_adapter_for_provider", lambda _provider: fake_adapter)
+
+    monkeypatch.setattr(
+        client_mod,
+        "discover_kitt_proxy_capabilities",
+        lambda *_a, **_kw: client_mod.KittProxyCapabilities(discovered=False),
+    )
+
+    proxy_profile = ModelProfile(
+        backend="kitt-proxy",
+        protocol="openai-chat",
+        model="gpt-5",
+        base_url="http://127.0.0.1:3000",
+        api_key="tok",
+    )
+    proxy_client = LLMClient(proxy_profile, registry=reg, endpoint_policy=trust)
+    assert "".join(proxy_client.chat_stream([{"role": "user", "content": "hi"}], reasoning_effort=80)) == "ok"
+    assert captured[-1].reasoning_effort is None
+
+    local_profile = ModelProfile(
+        backend="kitt-inference",
+        protocol="kitt-inference",
+        model="qwen4",
+        base_url="http://127.0.0.1:8080",
+    )
+    local_client = LLMClient(local_profile, registry=reg, endpoint_policy=trust)
+    assert "".join(local_client.chat_stream([{"role": "user", "content": "hi"}], reasoning_effort=80)) == "ok"
+    assert captured[-1].reasoning_effort == 80

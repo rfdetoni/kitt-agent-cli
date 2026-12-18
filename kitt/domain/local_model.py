@@ -332,6 +332,25 @@ def default_think(profile: Any, *, action_round: bool) -> Optional[bool]:
     return None
 
 
+def reasoning_budget_for_effort(effort: Optional[int]) -> tuple[str, int]:
+    """Map 0..100 user reasoning_effort to (label, thinking_budget_tokens).
+
+    None defaults to medium (50 -> 512 tokens). Separate from max_output_tokens.
+    """
+    if effort is None:
+        return ("medium", 512)
+    val = max(0, min(100, int(effort)))
+    if val == 0:
+        return ("none", 0)
+    if val <= 25:
+        return ("low", 128)
+    if val <= 60:
+        return ("medium", 512)
+    if val <= 85:
+        return ("high", 1024)
+    return ("max", 2048)
+
+
 # --- F6: economic session warm (preload) ------------------------------------
 #
 # Preloading a local model / prefilling the frozen prefix during idle

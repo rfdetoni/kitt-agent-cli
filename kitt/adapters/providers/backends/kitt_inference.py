@@ -34,6 +34,7 @@ from kitt.adapters.providers.http_security import (
     sanitize_remote_text,
     secure_urlopen,
 )
+from kitt.domain.local_model import reasoning_budget_for_effort
 from kitt.domain.providers import (
     FinalResponse,
     LLMRequest,
@@ -823,9 +824,28 @@ class KittInferenceAdapter:
 
         if request.think is True and not caps.get("thinking", False):
             raise ProviderCapabilityError("KITT Inference server does not announce thinking capability")
-        if caps.get("thinking", False) and request.think is not None:
-            generation["thinking"] = bool(request.think)
-            generation["reasoning_effort"] = "medium" if request.think else "none"
+        if caps.get("thinking", False):
+            effective_think: Optional[bool]
+            if request.think is not None:
+                effective_think = bool(request.think)
+            elif request.reasoning_effort is not None:
+                effective_think = int(request.reasoning_effort) > 0
+            else:
+                effective_think = None
+            if effective_think is not None:
+                generation["thinking"] = effective_think
+                emit_budget = bool(caps.get("thinking_budget", False))
+                if not effective_think:
+                    generation["reasoning_effort"] = "none"
+                    if emit_budget:
+                        generation["thinking_budget"] = 0
+                else:
+                    label, budget = reasoning_budget_for_effort(request.reasoning_effort)
+                    if label == "none":
+                        label, budget = ("low", 128)
+                    generation["reasoning_effort"] = label
+                    if emit_budget:
+                        generation["thinking_budget"] = budget
 
         if request.native_tools and request.tool_definitions:
             if not caps.get("tools", False):

@@ -1190,6 +1190,7 @@ class LLMClient:
             structured_action=_structured_action,
             wire_format="shell" if _action_route.kind == "shell" and _structured_action else "json",
             think=_think,
+            reasoning_effort=None if is_kitt_proxy else reasoning_effort,
             preserve_thinking=_preserve_thinking,
             # The text-envelope stop sequence only applies to the text
             # route; structured actions have no closing tag to stop on.

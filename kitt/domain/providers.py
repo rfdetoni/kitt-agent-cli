@@ -185,6 +185,7 @@ class LLMRequest:
     structured_action: bool = False
     wire_format: str = "json"
     think: Optional[bool] = None
+    reasoning_effort: Optional[int] = None
     # Keep assistant <think> blocks on the wire for servers whose
     # prompt cache keys on the exact generated prefix (adapter detail
     # how); default strips reasoning from history as before.
