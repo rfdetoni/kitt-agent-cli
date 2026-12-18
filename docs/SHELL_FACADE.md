@@ -624,3 +624,12 @@ still computed. Trial results include `completion_validation_runs`,
 This is not a new general command-execution capability or a production default.
 The real strong-sandbox/model comparison remains a separate acceptance gate:
 the previous 3/4 versus 4/4 result must not be silently reclassified.
+# Retained shell output
+
+Large outputs may be stored privately, but the shell facade does not expose an
+artifact hydration operation. Its preview explicitly identifies this limit and
+does not suggest re-running a potentially mutating command. When retention
+fails, the output remains available to the context budgeting path with an
+explicit warning; normal input limits may still require truncation. Previews
+normalize ANSI/control sequences and extract compact diagnostics while keeping
+the privately retained artifact literal after secret redaction.

@@ -1,9 +1,11 @@
 """Pure, deterministic projection of message history into an input budget."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 _THINKING = re.compile(r"^\s*<(think|thought)>.*?</\1>\s*", re.DOTALL | re.IGNORECASE)
 
@@ -73,3 +75,37 @@ def compaction_reserve(window_size: int) -> int:
     """Local 8k–32k windows need proportional room for tool results."""
     window = max(1, int(window_size))
     return max(1, window // 4) if window <= 32768 else max(16384, (window * 15 + 99) // 100)
+
+
+def available_input_tokens(context_window: int, output_reserve: int, framing_margin: int = 0) -> int:
+    """Single-subtraction available input budget without double counting."""
+    return max(0, int(context_window) - max(0, int(output_reserve)) - max(0, int(framing_margin)))
+
+
+def pressure_band(occupancy: float) -> str:
+    """Classify window occupancy into hysteresis/compaction bands."""
+    ratio = float(occupancy)
+    if ratio < 0.60:
+        return "preserve"
+    if ratio < 0.75:
+        return "cap_new"
+    if ratio < 0.85:
+        return "prepare"
+    if ratio < 0.95:
+        return "compact"
+    return "emergency"
+
+
+def first_divergent_message_index(previous: Sequence[dict[str, Any]], current: Sequence[dict[str, Any]]) -> int | None:
+    """Return index of first message whose canonical digest differs, or None when exact prefix."""
+    def _digest(msg: dict[str, Any]) -> str:
+        return hashlib.sha256(
+            json.dumps(msg, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+    for idx, (prev_msg, cur_msg) in enumerate(zip(previous, current)):
+        if _digest(prev_msg) != _digest(cur_msg):
+            return idx
+    if len(current) < len(previous):
+        return len(current)
+    return None

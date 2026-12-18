@@ -9,14 +9,16 @@ from __future__ import annotations
 from kitt.security.private_state import kitt_home
 
 import json
+import hashlib
+import ipaddress
 import os
 import stat
-import threading
 import urllib.parse
 from pathlib import Path
 from typing import Optional
 
 from kitt.adapters.providers.catalog import BUILTIN_PROVIDERS
+from kitt.adapters.providers.auth import _CredentialFileLock, _credential_thread_lock_for
 from kitt.domain.providers import ProviderAuthError
 from kitt.security.credentials import atomic_write_secure
 
@@ -60,6 +62,30 @@ def normalize_endpoint_origin(url: str) -> str:
     return f"{scheme}://{rendered_host}:{port}"
 
 
+def inference_endpoint_origin(url: str) -> str:
+    """Validate the v1 inference endpoint before resolving credentials or sending data."""
+    origin = normalize_endpoint_origin(url)
+    parsed = urllib.parse.urlsplit(url)
+    if "?" in url or "#" in url or parsed.path not in ("", "/", "/v1", "/v1/"):
+        raise ValueError("KITT Inference endpoint must have only a root or /v1 path")
+    if parsed.scheme.lower() == "http":
+        host = (parsed.hostname or "").lower()
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            # A DNS name may resolve differently between validation and connection.
+            loopback = False
+        if not loopback:
+            raise ValueError("KITT Inference HTTP requires an explicit loopback IP")
+    return origin
+
+
+def inference_credential_ref(url: str) -> str:
+    """Credential identity is scoped to the canonical authorized origin."""
+    origin = inference_endpoint_origin(url)
+    return "auth:kitt-inference-" + hashlib.sha256(origin.encode("utf-8")).hexdigest()
+
+
 _OFFICIAL_ORIGINS = {
     provider.id.strip().lower(): normalize_endpoint_origin(provider.base_url)
     for provider in BUILTIN_PROVIDERS
@@ -78,7 +104,8 @@ class ProviderEndpointTrustStore:
         self.path = self._absolute_unresolved(
             path or (kitt_home() / "provider-endpoints.json")
         )
-        self._lock = threading.RLock()
+        self._lock = _credential_thread_lock_for(self.path)
+        self._lock_path = self.path.with_suffix(self.path.suffix + ".lock")
 
     @staticmethod
     def _absolute_unresolved(path: str | Path) -> Path:
@@ -252,7 +279,7 @@ class ProviderEndpointTrustStore:
         if _OFFICIAL_ORIGINS.get(pid) == origin:
             return origin
 
-        with self._lock:
+        with self._lock, _CredentialFileLock(self._lock_path):
             state = self._read_unlocked()
             providers = state.setdefault("providers", {})
             origins = list(providers.get(pid, []))
@@ -272,6 +299,39 @@ class ProviderEndpointTrustStore:
             self._ensure_private_parent()
             atomic_write_secure(self.path, payload)
         return origin
+
+    def untrust(self, provider_id: str, url: str) -> bool:
+        pid = (provider_id or "").strip().lower()
+        if not pid:
+            return False
+        try:
+            origin = normalize_endpoint_origin(url)
+        except ValueError:
+            return False
+        if _OFFICIAL_ORIGINS.get(pid) == origin:
+            return False
+        with self._lock, _CredentialFileLock(self._lock_path):
+            state = self._read_unlocked()
+            providers = state.setdefault("providers", {})
+            origins = list(providers.get(pid, []))
+            if origin not in origins:
+                return False
+            origins = [item for item in origins if item != origin]
+            if origins:
+                providers[pid] = sorted(origins)
+            else:
+                providers.pop(pid, None)
+            payload = json.dumps(
+                {
+                    "version": _TRUST_VERSION,
+                    "providers": providers,
+                },
+                indent=2,
+                sort_keys=True,
+            ) + "\n"
+            self._ensure_private_parent()
+            atomic_write_secure(self.path, payload)
+        return True
 
     def assert_trusted(self, provider_id: str, url: str) -> str:
         try:
@@ -336,6 +396,20 @@ def resolve_endpoint_credential(
     """Resolve secret only after provider identity and endpoint are trusted."""
     pid = (provider_id or "").strip().lower()
     endpoint_policy = policy or ProviderEndpointTrustStore()
+
+    if pid == "kitt-inference":
+        try:
+            origin = inference_endpoint_origin(base_url)
+        except ValueError as exc:
+            raise ProviderAuthError(str(exc)) from exc
+        endpoint_policy.assert_trusted(pid, origin)
+        expected_ref = inference_credential_ref(origin)
+        if raw_secret or (credential_ref and credential_ref != expected_ref):
+            raise ProviderAuthError("KITT Inference credentials must be bound to the endpoint origin")
+        secret = auth_service.resolve(expected_ref)
+        if not secret and not origin.startswith("http://"):
+            raise ProviderAuthError("No credential is bound to this KITT Inference endpoint")
+        return secret
 
     endpoint_policy.assert_trusted(pid, base_url)
 

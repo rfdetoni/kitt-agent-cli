@@ -4,8 +4,10 @@ import asyncio
 import threading
 import time
 from dataclasses import dataclass
+from typing import Callable
 
 from kitt.adapters.providers.client import LLMClient
+from kitt.adapters.providers.endpoint_security import normalize_endpoint_origin
 from kitt.domain.providers import ProviderRecoverableError
 from kitt.adapters.providers.retry import RetryPolicy
 
@@ -18,9 +20,18 @@ class _ProviderState:
 
 
 def _identity(profile) -> tuple[str, str, str]:
+    backend = str(getattr(profile, "backend", "") or "").strip().lower()
+    raw_url = str(getattr(profile, "base_url", "") or "").strip()
+    if backend == "kitt-inference" and raw_url:
+        try:
+            normalized_url = normalize_endpoint_origin(raw_url)
+        except ValueError:
+            normalized_url = raw_url.rstrip("/").lower()
+    else:
+        normalized_url = raw_url.rstrip("/").lower()
     return (
-        str(getattr(profile, "backend", "") or "").strip().lower(),
-        str(getattr(profile, "base_url", "") or "").strip().rstrip("/").lower(),
+        backend,
+        normalized_url,
         str(getattr(profile, "model", "") or "").strip(),
     )
 
@@ -28,11 +39,18 @@ def _identity(profile) -> tuple[str, str, str]:
 class ProviderCircuitPool:
     """Bounded provider parking and fallback over existing model profiles."""
 
-    def __init__(self, park_seconds: float = 30.0):
+    def __init__(self, park_seconds: float = 30.0, clock: Callable[[], float] = time.monotonic):
         self.park_seconds = max(1.0, float(park_seconds))
+        self._clock = clock
         self._states: dict[tuple[str, str, str], _ProviderState] = {}
         self._lock = threading.RLock()
         self._retry = RetryPolicy()
+
+    def is_open(self, profile) -> bool:
+        now = self._clock()
+        with self._lock:
+            state = self._states.get(_identity(profile))
+            return bool(state and state.parked_until > now)
 
     def state(self, profile):
         with self._lock:
@@ -53,7 +71,7 @@ class ProviderCircuitPool:
             state = self._states.setdefault(key, _ProviderState())
             state.failures += 1
             multiplier = min(8, 2 ** max(0, state.failures - 1))
-            state.parked_until = time.monotonic() + self.park_seconds * multiplier
+            state.parked_until = self._clock() + self.park_seconds * multiplier
             state.last_error = f"{type(exc).__name__}: {exc}"
 
     def retryable(self, exc: Exception) -> bool:
@@ -74,7 +92,7 @@ class ProviderCircuitPool:
             seen.add(key)
             unique.append(profile)
 
-        now = time.monotonic()
+        now = self._clock()
         with self._lock:
             ready = [
                 profile
@@ -118,6 +136,11 @@ class FailoverLLMClient:
         return client
 
     def _candidates(self):
+        primary_backend = str(getattr(self.profile, "backend", "") or "").strip().lower()
+        primary_protocol = str(getattr(self.profile, "protocol", "") or "").strip().lower()
+        if primary_backend == "kitt-inference" or primary_protocol == "kitt-inference":
+            # Never fail over implicitly from KITT Inference to SaaS or another origin.
+            return [self.profile]
         # Configured profiles are not endpoint authorization. An untrusted
         # fallback must not mask the selected provider's connection error.
         alternatives = []

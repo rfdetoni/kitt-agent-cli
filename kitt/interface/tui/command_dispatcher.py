@@ -292,6 +292,9 @@ async def _execute_command(ui, raw: str) -> bool:
     elif found.id in {"remote", "web"}:
         from kitt.interface.tui.remote_commands import handle_remote_command
         await handle_remote_command(ui, arg)
+    elif found.id == "inference":
+        from kitt.interface.tui.inference_commands import handle_inference_command
+        await handle_inference_command(ui, arg)
     elif found.id == "commit":
         message = arg or "Auto-commit by K.I.T.T."
         await ui._execute_direct_tool(

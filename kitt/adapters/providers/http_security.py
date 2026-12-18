@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 import re
+import ssl
 import urllib.error
 import urllib.request
 from typing import Any
@@ -201,6 +202,20 @@ class _ConnectionPool:
             except Exception:
                 pass
 
+    def close_host(self, host: str) -> None:
+        target = (host or "").strip().lower()
+        if not target:
+            return
+        with self._lock:
+            to_close: list[http.client.HTTPConnection] = []
+            for key in [k for k in self._buckets if len(k) >= 2 and str(k[1]).lower() == target]:
+                to_close.extend(conn for _ts, conn in self._buckets.pop(key, []))
+        for conn in to_close:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     def close_all(self) -> None:
         with self._lock:
             conns = [conn for items in self._buckets.values() for _ts, conn in items]
@@ -213,6 +228,14 @@ class _ConnectionPool:
 
 
 _HTTP_POOL = _ConnectionPool()
+
+
+def close_pooled_connections(host: str | None = None) -> None:
+    """Close pooled HTTP(S) keep-alive connections globally or for one host."""
+    if host:
+        _HTTP_POOL.close_host(host)
+    else:
+        _HTTP_POOL.close_all()
 
 
 def _pooled_do_open(
@@ -238,7 +261,7 @@ def _pooled_do_open(
 
     timeout = req.timeout
     scheme = "https" if issubclass(http_class, http.client.HTTPSConnection) else "http"
-    pool_key = (scheme, host, local_only, cancellable)
+    pool_key = (scheme, host, local_only, cancellable, http_conn_args.get("context"))
     can_retry_stale = req.data is None or isinstance(req.data, (bytes, bytearray))
     token = _ACTIVE_CANCELLATION.get()
 
@@ -349,8 +372,8 @@ class _PooledHTTPHandler(urllib.request.HTTPHandler):
 
 
 class _PooledHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, *, local_only: bool = False, cancellable: bool = False):
-        super().__init__()
+    def __init__(self, *, local_only: bool = False, cancellable: bool = False, context: ssl.SSLContext | None = None):
+        super().__init__(context=context)
         self._local_only = local_only
         self._cancellable = cancellable
 
@@ -368,8 +391,8 @@ class _CancellableHTTPHandler(_PooledHTTPHandler):
 
 
 class _CancellableHTTPSHandler(_PooledHTTPSHandler):
-    def __init__(self, *, local_only: bool = False):
-        super().__init__(local_only=local_only, cancellable=True)
+    def __init__(self, *, local_only: bool = False, context: ssl.SSLContext | None = None):
+        super().__init__(local_only=local_only, cancellable=True, context=context)
 
 
 _CANCELLABLE_OPENER = urllib.request.build_opener(
@@ -495,6 +518,20 @@ class BoundedHTTPResponse:
             yield line
 
 
+def _build_opener(*, local_only: bool, cancellable: bool, context: ssl.SSLContext | None = None):
+    handlers = []
+    if local_only:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_NoRedirectHandler())
+    handlers.append(_CancellableHTTPHandler(local_only=local_only) if cancellable else _PooledHTTPHandler(local_only=local_only))
+    handlers.append(
+        _CancellableHTTPSHandler(local_only=local_only, context=context)
+        if cancellable
+        else _PooledHTTPSHandler(local_only=local_only, context=context)
+    )
+    return urllib.request.build_opener(*handlers)
+
+
 def secure_urlopen(
     request,
     timeout: float = 10.0,
@@ -502,13 +539,19 @@ def secure_urlopen(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
     local_only: bool = False,
+    context: ssl.SSLContext | None = None,
 ):
     token = _ACTIVE_CANCELLATION.get()
     if token: token.check()
-    opener = (
-        (_LOCAL_CANCELLABLE_OPENER if token else _LOCAL_OPENER)
-        if local_only else (_CANCELLABLE_OPENER if token else _OPENER)
-    )
+    if context is not None:
+        if not isinstance(context, ssl.SSLContext) or context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+            raise ValueError("TLS SSLContext must enforce certificate verification and hostname checks")
+        opener = _build_opener(local_only=local_only, cancellable=bool(token), context=context)
+    else:
+        opener = (
+            (_LOCAL_CANCELLABLE_OPENER if token else _LOCAL_OPENER)
+            if local_only else (_CANCELLABLE_OPENER if token else _OPENER)
+        )
     response = opener.open(request, timeout=timeout)
     sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
     if token and sock:

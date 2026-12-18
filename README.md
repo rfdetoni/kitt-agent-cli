@@ -193,7 +193,7 @@ session preload, and cache pinning while an approval is pending.
 RustingStrata is a first-class local provider too (`rustingstrata`,
 default `http://127.0.0.1:8080/v1`): `/props` + `/v1/models`
 discovery, schema-first restricted decoding with a GBNF fallback,
-`reasoning_effort="none"` think-off, exact `/tokenize` counts, and
+`reasoning_effort="none"` think-off, server-usage-calibrated token estimates, and
 preserve-thinking wire history so its prefix cache survives turns.
 Measured before/after numbers and the regression-gate command are in
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
@@ -711,4 +711,4 @@ kitt vm container start --profile ~/.local/share/kitt/vm-containers/windows-podm
 ```
 
 Read [the Docker/Podman VM guide](docs/VM_DOCKER_PODMAN.md) for image build/pull,
-local web viewer, runtime permissions, network limitations and toolbox usage. See also [REA MCP and investigation workflows](docs/REA.md).
+local web viewer, runtime permissions, network limitations and toolbox usage. See also [REA MCP and investigation workflows](docs/REA.md) and [KITT Inference setup and v1 contract](docs/KITT_INFERENCE.md).

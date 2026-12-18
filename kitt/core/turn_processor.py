@@ -15,7 +15,7 @@ from kitt.domain.entities import ModelProfile
 from kitt.domain.routing import ModelCapabilities
 from kitt.memory.shared_client import KittMemoryUnavailable
 from kitt.domain.tokens import TokenCounter
-from kitt.application.project_budget import PromptBudget
+from kitt.application.project_budget import PromptBudget, PromptTooLargeError
 from kitt.application.evict_payloads import (
     compact_consumed_tool_results as compact_tool_results,
     compact_executed_tool_calls,
@@ -346,16 +346,24 @@ class TurnProcessor(
         min_tok = int(self.config.tool_receipt_min_tokens if min_tokens is None else min_tokens)
         excerpt_chars = int(self.config.tool_receipt_excerpt_chars if max_excerpt_chars is None else max_excerpt_chars)
         artifact_store = getattr(self, "artifact_store", None)
+        if artifact_store is None:
+            return 0
+        # Transactional compaction: compute candidate outside active list and swap only on success.
+        candidate = [dict(msg) for msg in messages]
+        eligible_ids = {id(r) for r in host_results}
+        candidate_results = [
+            cand_msg for orig_msg, cand_msg in zip(messages, candidate) if id(orig_msg) in eligible_ids
+        ]
         calls_compacted = compact_executed_tool_calls(
-            messages, host_results=host_results, store=artifact_store, workspace_id=self.workspace_id,
+            candidate, host_results=candidate_results, store=artifact_store, workspace_id=self.workspace_id,
             conversation_id=conversation_id or "", turn_id=turn_id,
             min_tokens=max(32, min_tok),
             max_excerpt_chars=max(80, excerpt_chars),
             shell_wire=shell_wire_enabled(profile),
         )
-        return calls_compacted + compact_tool_results(
-            messages,
-            host_results=host_results,
+        results_compacted = compact_tool_results(
+            candidate,
+            host_results=candidate_results,
             store=artifact_store,
             workspace_id=self.workspace_id,
             conversation_id=conversation_id or "",
@@ -364,6 +372,10 @@ class TurnProcessor(
             max_excerpt_chars=max(80, excerpt_chars),
             shell_wire=shell_wire_enabled(profile),
         )
+        total = calls_compacted + results_compacted
+        if total > 0:
+            messages[:] = candidate
+        return total
 
     def _fit_tool_output(
         self,
@@ -404,7 +416,7 @@ class TurnProcessor(
         # the model asked for a huge max_tokens.
         remaining = min(remaining, tool_output_token_cap(_window))
         if remaining <= 0:
-            return ""
+            raise PromptTooLargeError("No context budget remains for the unconsumed tool result")
         if TokenCounter.count_tokens(output) <= remaining:
             return output
         truncated = prompt_budget._truncate_to_tokens(output, remaining)
@@ -438,33 +450,37 @@ class TurnProcessor(
         if not summary:
             return None
         artifact_id = ""
+        redacted_copy = False
         store = getattr(self, "artifact_store", None)
         workspace_id = getattr(self, "workspace_id", "")
         if store is not None and workspace_id and conversation_id:
             try:
                 encoded = json.dumps(evicted, ensure_ascii=False, default=str)
+                safe_encoded = redact_secret_text(encoded)
+                redacted_copy = safe_encoded != encoded
                 artifact = store.put(
                     workspace_id,
-                    redact_secret_text(encoded),
+                    safe_encoded,
                     "CONTEXT_FOLD",
                     f"Folded {len(evicted)} execution messages",
                     conversation_id=conversation_id,
                     turn_id=turn_id,
                     sensitivity="PRIVATE",
-                    metadata={"count": len(evicted), "recovery": "EXACT"},
+                    metadata={"count": len(evicted), "recovery": "EXACT" if safe_encoded == encoded else "REDACTED"},
                 )
                 if isinstance(getattr(artifact, "id", None), str):
                     artifact_id = artifact.id
             except Exception:
                 artifact_id = ""
-        if artifact_id:
-            recover_tag = (
-                f"; artifact_id={artifact_id}; retained by host"
-                if shell_wire
-                else f"; artifact_id={artifact_id}; recover via artifacts.hydrate"
-            )
-        else:
-            recover_tag = ""
+        if not artifact_id:
+            return None
+        recover_tag = (
+            f"; artifact_id={artifact_id}; retained by host"
+            if shell_wire
+            else f"; artifact_id={artifact_id}; recover via artifacts.hydrate"
+        )
+        if redacted_copy:
+            recover_tag += "; retained copy is redacted"
         return {
             "role": "user",
             "content": (
@@ -635,13 +651,15 @@ class TurnProcessor(
                 evicted, conversation_id=conversation_id, turn_id=turn_id,
                 shell_wire=shell_wire,
             )
-            if folded is not None:
-                candidate = list(final_messages)
-                insert_pos = min(2, len(candidate))
-                candidate.insert(insert_pos, folded)
-                if ledger.estimate_request(system_prompt, candidate, schema) <= available:
-                    final_messages = candidate
-                    folded_count += len(evicted)
+            if folded is None:
+                raise PromptTooLargeError("Cannot project context: removed messages could not be retained")
+            candidate = list(final_messages)
+            insert_pos = min(2, len(candidate))
+            candidate.insert(insert_pos, folded)
+            if ledger.estimate_request(system_prompt, candidate, schema) > available:
+                raise PromptTooLargeError("Cannot project context: recovery summary exceeds input budget")
+            final_messages = candidate
+            folded_count += len(evicted)
 
         if (projection.removed_messages or compacted_protected or folded_count) and conversation_id and getattr(self, "event_ledger", None) is not None:
             payload = {
@@ -1522,6 +1540,7 @@ class TurnProcessor(
         finally:
             self._attachment_paths_by_turn.pop(cmd.turn_id, None)
             self._attachment_wire_sent.discard(cmd.turn_id)
+            getattr(self, "_execution_message_snapshots", {}).pop(cmd.turn_id, None)
 
     def continue_turn(self, turn_id: str, grant: Any) -> Iterator[TurnEvent]:
         """Resume an approval through the same native lifecycle observer."""

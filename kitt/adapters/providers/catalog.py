@@ -83,6 +83,18 @@ BUILTIN_PROVIDERS: List[ProviderDescriptor] = [
         source="builtin",
     ),
     ProviderDescriptor(
+        id="kitt-inference",
+        name="KITT Inference",
+        protocol="kitt-inference",
+        base_url=None,
+        env_vars=(),
+        auth_methods=("api_key",),
+        local=False,
+        supports_model_discovery=True,
+        supports_custom_base_url=True,
+        source="builtin",
+    ),
+    ProviderDescriptor(
         id="kitt-reverse-proxy",
         name="KITT Reverse Proxy",
         protocol="kitt-reverse-proxy",

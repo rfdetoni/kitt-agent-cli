@@ -36,10 +36,14 @@ def is_local_profile(profile: Any) -> bool:
             backend in {"llamacpp", "llama.cpp"} and protocol in {"", "llamacpp"}) or (
             backend in {"rustingstrata", "strata"} and protocol in {"", "rustingstrata"})
     # Manual host extraction: domain layer may not import urllib.
-    match = re.match(r"^(https?)://([^/:?#\[\]]+|\[[^\]]+\])", endpoint)
+    match = re.match(
+        r"^https?://([^/:?#@\[\]]+|\[[^\]]+\])(?::[0-9]+)?(?:[/?#]|$)",
+        endpoint,
+        re.IGNORECASE,
+    )
     if not match:
         return False
-    host = match.group(2).strip("[]").lower()
+    host = match.group(1).strip("[]").lower()
     if host == "localhost":
         return True
     try:
@@ -76,9 +80,21 @@ def tier_for_window(context_window: int) -> WindowTier:
     return WindowTier("xlarge", 16000, 300, 2000, 200, 8192, 8000, 3072)
 
 
+def uses_local_model_budget(profile: Any) -> bool:
+    """True for local loopback models and KITT Inference LAN/local servers.
+
+    LAN servers traverse the network so they must NOT receive loopback
+    privacy/egress privileges, yet they run local weights and share
+    local-model prompt/sampling budgets.
+    """
+    backend = str(getattr(profile, "backend", "") or "").strip().lower()
+    protocol = str(getattr(profile, "protocol", "") or "").strip().lower()
+    return backend == "kitt-inference" or protocol == "kitt-inference" or is_local_profile(profile)
+
+
 def is_small_local(profile: Any) -> bool:
-    """Local model where auxiliary LLM calls and abstract prompts hurt."""
-    return is_local_profile(profile) and int(getattr(profile, "context_window", 0) or 0) <= 16384
+    """Local or KITT Inference model where auxiliary LLM calls and abstract prompts hurt."""
+    return uses_local_model_budget(profile) and int(getattr(profile, "context_window", 0) or 0) <= 16384
 
 
 def effective_context_window(profile: Any) -> int:
@@ -166,8 +182,8 @@ TEXT_ENVELOPE_STOP = ("</kitt-tool>",)
 
 
 def sampling_for_profile(profile: Any, *, native_tools: bool = False) -> Dict[str, Any]:
-    """Sampling options for a local profile; empty dict for cloud."""
-    if not is_local_profile(profile):
+    """Sampling options for a local/inference profile; empty dict for cloud."""
+    if not uses_local_model_budget(profile):
         return {}
     model = str(getattr(profile, "model", "") or "").lower()
     sampling: Dict[str, Any] = {"top_p": 0.9, "repeat_penalty": 1.05}
@@ -198,6 +214,8 @@ def native_tools_supported(profile: Any) -> bool:
     protocol = str(getattr(profile, "protocol", "") or "").strip().lower()
     if "proxy" in backend or "proxy" in protocol:
         return False
+    if backend == "kitt-inference" or protocol == "kitt-inference":
+        return bool(getattr(profile, "supports_tools", False))
     if backend in LOCAL_BACKENDS or protocol == "ollama-chat":
         return bool(getattr(profile, "supports_tools", False))
     if backend in NATIVE_TOOL_BACKENDS or protocol in {
@@ -299,7 +317,7 @@ def default_think(profile: Any, *, action_round: bool) -> Optional[bool]:
     over this default. Simple no-tool calls on small local models keep
     the historical think=False.
     """
-    if not is_local_profile(profile):
+    if not uses_local_model_budget(profile):
         return None
     if action_round:
         if (

@@ -33,6 +33,7 @@ UNMETERED_LOCAL_BACKENDS = frozenset({
     "strata",
     "antigravity",
     "local",
+    "kitt-inference",
     "kitt-reverse-proxy",
     "kitt-proxy",
 })

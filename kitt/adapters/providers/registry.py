@@ -16,7 +16,7 @@ from kitt.domain.providers import (
     ProviderDiscoveryStatus,
     ProviderHealth,
 )
-from kitt.adapters.providers.backends import AnthropicAdapter, GeminiAdapter, LlamaCppAdapter, OllamaAdapter, OpenAIChatAdapter, OpenAICompatibleAdapter, OpenAIResponsesAdapter, KittReverseProxyAdapter, RustingStrataAdapter
+from kitt.adapters.providers.backends import AnthropicAdapter, GeminiAdapter, KittInferenceAdapter, LlamaCppAdapter, OllamaAdapter, OpenAIChatAdapter, OpenAICompatibleAdapter, OpenAIResponsesAdapter, KittReverseProxyAdapter, RustingStrataAdapter
 from kitt.domain.ports import ModelProvider
 
 
@@ -48,6 +48,7 @@ class ProviderRegistry:
             "openai-chat-completions": OpenAIChatAdapter(),
             "openai-compatible": OpenAICompatibleAdapter(),
             "openai-responses": OpenAIResponsesAdapter(),
+            "kitt-inference": KittInferenceAdapter(),
             "kitt-reverse-proxy": KittReverseProxyAdapter(),
             "anthropic-messages": AnthropicAdapter(),
             "gemini-generate-content": GeminiAdapter(),
@@ -128,6 +129,8 @@ class ProviderRegistry:
         # Legacy descriptors without protocol remain supported by deterministic
         # identity inference. Unknown declared protocols never reach this path.
         pid = (provider_id or "").strip().lower()
+        if pid == "kitt-inference":
+            return self._adapters_by_protocol["kitt-inference"]
         if pid in {"kitt-reverse-proxy", "kitt-proxy"}:
             return self._adapters_by_protocol["kitt-reverse-proxy"]
         if "ollama" in pid:
@@ -238,9 +241,12 @@ class ProviderRegistry:
         *,
         local: bool = False,
     ) -> bool:
+        pid = (provider_id or "").strip().lower()
+        if pid == "kitt-inference":
+            # KITT Inference always enforces explicit endpoint trust and origin-scoped credentials.
+            return False
         if local:
             return True
-        pid = (provider_id or "").strip().lower()
         if pid in {"ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "kitt-reverse-proxy", "kitt-proxy"}:
             return True
         try:

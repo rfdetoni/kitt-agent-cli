@@ -1277,3 +1277,26 @@ Agent CLI 0.77.3 fixes three user-facing execution issues:
 ### Optional offline multilingual lexicon
 
 The local PT-BR/EN/ES lexicon optionally imports UniMorph inflections, Open Multilingual Wordnet suggestions, and build-time wordfreq/Snowball/spaCy metadata. It makes no runtime downloads; all corpus licensing and operator-owned index setup are documented in [SEMANTIC_LEXICON.md](docs/SEMANTIC_LEXICON.md). This path is opt-in and never grants execution permission.
+# Unreleased
+
+- Preserve executed action messages until context pressure or overflow requires
+  compaction, instead of rewriting them immediately after tool execution.
+- Require substantive measured prefix reuse in the RustingStrata append-only
+  benchmark; missing and inconsistent usage no longer pass the control.
+- Isolate retry snapshot message dictionaries, avoid automatic tokenizer HTTP
+  calls on each round, and mark incoherent cache accounting as unknown.
+- Keep output when private retention fails, and avoid suggesting that shell
+  commands be repeated to recover an omitted result.
+- Fail without changing the active projection when evicted context cannot be
+  retained, report redacted recovery copies, and release retry snapshots at turn
+  completion. A full input budget now blocks instead of discarding a new result.
+- Add `kitt-inference` provider adapter (HTTPS/private CA, origin-scoped trust and
+  credentials, `/props` + `/v1/models` + `/v1/status` TTL caches with single-flight
+  coalescing, incremental v1 sessions, SSE fragmented UTF-8/JSON safety, single
+  idempotent replay on drop, `409 in_flight` wait, cancel commit-win handling).
+- Add `kitt inference` CLI subcommands (`discover`, `add`, `list`, `test`, `models`,
+  `use`, `doctor`, `remove`), TUI `/inference` command, lazy `zeroconf` DNS-SD mDNS
+  discovery, and deterministic latency/affinity server selection.
+- Add transactional compaction in `TurnProcessor`, ANSI/control normalization and
+  diagnostic extraction in `output_retention`, prefix-divergence accounting in
+  `token_regression.py`, and `benchmarks/kitt_inference_e2e.py`.

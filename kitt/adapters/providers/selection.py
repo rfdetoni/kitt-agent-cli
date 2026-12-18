@@ -87,23 +87,46 @@ class ModelSelectionService:
             )
 
         # 2. Check authentication status
-        auth_state = self.registry.auth_service.state(pid)
-        has_secret = bool(self.registry.auth_service.resolve(auth_state.credential_ref, pid))
-        is_authenticated = (auth_state.auth_type == "none") or has_secret
-
         candidate_url = (base_url or provider.base_url or "").strip()
         if candidate_url and not candidate_url.startswith(("http://", "https://")):
             candidate_url = f"http://{candidate_url}"
-        is_local_endpoint = (
-            provider.local
-            or pid in ("ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "kitt-reverse-proxy", "kitt-proxy")
-            or (
-                bool(candidate_url)
-                and self.registry._is_local_discovery_endpoint(pid, candidate_url, local=provider.local)
+        if pid == "kitt-inference":
+            from kitt.adapters.providers.endpoint_security import (
+                inference_credential_ref,
+                inference_endpoint_origin,
             )
-        )
-        if is_local_endpoint:
-            is_authenticated = True
+
+            try:
+                candidate_url = inference_endpoint_origin(candidate_url)
+            except ValueError as exc:
+                return ModelSelectionResult(
+                    success=False,
+                    status=SelectionTransactionStatus.FAILED,
+                    role=role,
+                    provider_id=pid,
+                    model_id=mid,
+                    error_message=str(exc),
+                    previous_profile=previous_profile,
+                )
+            cred_ref = inference_credential_ref(candidate_url)
+            has_secret = bool(self.registry.auth_service.resolve(cred_ref))
+            is_local_endpoint = False
+            is_authenticated = candidate_url.startswith("http://") or has_secret
+        else:
+            auth_state = self.registry.auth_service.state(pid)
+            has_secret = bool(self.registry.auth_service.resolve(auth_state.credential_ref, pid))
+            is_authenticated = (auth_state.auth_type == "none") or has_secret
+            is_local_endpoint = (
+                provider.local
+                or pid in ("ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "kitt-reverse-proxy", "kitt-proxy")
+                or (
+                    bool(candidate_url)
+                    and self.registry._is_local_discovery_endpoint(pid, candidate_url, local=provider.local)
+                )
+            )
+            if is_local_endpoint:
+                is_authenticated = True
+            cred_ref = f"auth:{pid}" if not is_local_endpoint else None
 
         if not is_authenticated:
             self.pending_selection = PendingModelSelection(
@@ -127,7 +150,12 @@ class ModelSelectionService:
                             previous_profile=previous_profile,
                         )
                     # Save credential
-                    self.registry.auth_service.login(pid, secret, method="api_key")
+                    if pid == "kitt-inference":
+                        self.registry.auth_service.login(
+                            cred_ref.removeprefix("auth:"), secret, method="api_key"
+                        )
+                    else:
+                        self.registry.auth_service.login(pid, secret, method="api_key")
                 except Exception as exc:
                     self.pending_selection = None
                     return ModelSelectionResult(
@@ -193,9 +221,9 @@ class ModelSelectionService:
                 "kitt-reverse-proxy", "kitt-proxy",
             }
             discovered = None
-            if pid in {"ollama", "llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata"}:
-                # Same discovery interface for every local server
-                # (Ollama /api/show, llama.cpp /props, LM Studio native):
+            if pid in {"ollama", "llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata", "kitt-inference"}:
+                # Same discovery interface for every local/inference server
+                # (Ollama /api/show, llama.cpp /props, LM Studio native, KITT Inference /v1/models):
                 # descriptor carries real window + capabilities.
                 try:
                     _result = self.registry.discover_runtime_models(
@@ -210,7 +238,7 @@ class ModelSelectionService:
                 model=mid,
                 base_url=resolved_base_url,
                 protocol=resolved_protocol,
-                credential_ref=f"auth:{pid}" if not is_local_endpoint else None,
+                credential_ref=cred_ref if (pid != "kitt-inference" or resolved_base_url.startswith("https://") or has_secret) else None,
                 context_window=(
                     # llama.cpp n_ctx / LM Studio loaded length are the
                     # runtime allocation: authoritative, may raise or
@@ -218,7 +246,7 @@ class ModelSelectionService:
                     # historical cap at the configured window.
                     discovered.context_window
                     if discovered is not None and discovered.context_window
-                    and pid in {"llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata"}
+                    and pid in {"llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata", "kitt-inference"}
                     else min(current_profile.context_window, discovered.context_window)
                     if discovered is not None and discovered.context_window
                     else openai_defaults.get("context_window", current_profile.context_window)

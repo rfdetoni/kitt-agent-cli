@@ -292,6 +292,9 @@ class LLMClient:
                     only_rate_limits=True,
                     max_retry_after_seconds=120.0,
                 ))
+            elif backend == "kitt-inference" or protocol == "kitt-inference":
+                # KittInferenceAdapter owns single-layer replay, 409 in_flight wait, and 429/503 Retry-After.
+                self.retry_policy = RetryPolicy(RetryConfig(max_retries=0))
             elif backend in {"kitt-reverse-proxy", "kitt-proxy"} or protocol == "kitt-reverse-proxy":
                 self.retry_policy = RetryPolicy(RetryConfig(
                     max_retries=2,
@@ -350,7 +353,7 @@ class LLMClient:
     # RustingStrata answers /props like llama.cpp but has no
     # cache_prompt/id_slot fields: never probe-promote or slot-scope it.
     _NON_LLAMA_LOCAL_BACKENDS = frozenset(
-        {"ollama", "lmstudio", "vllm", "rustingstrata", "strata"})
+        {"ollama", "lmstudio", "vllm", "rustingstrata", "strata", "kitt-inference"})
     _CLOUD_BACKENDS = frozenset({
         "openai", "anthropic", "gemini", "google", "openrouter", "groq",
         "deepseek", "antigravity", "freellmapi", "kitt-reverse-proxy",
@@ -621,6 +624,8 @@ class LLMClient:
         any) provides it is an adapter detail. Fail-safe to None.
         """
         backend = str(getattr(profile, "backend", "") or "").strip().lower()
+        if backend == "kitt-inference":
+            return None
         if backend not in {"llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai"} and not getattr(
                 profile, "supports_grammar", False):
             return None
@@ -705,7 +710,29 @@ class LLMClient:
         )
 
     def close(self):
-        """Shut down the owned thread pool executor."""
+        """Shut down the owned thread pool executor and close KITT Inference sessions."""
+        backend = (getattr(self.profile, "backend", "") or "").strip().lower()
+        protocol = (getattr(self.profile, "protocol", "") or "").strip().lower()
+        if backend == "kitt-inference" or protocol == "kitt-inference":
+            try:
+                adapter = self.registry.get_adapter_for_protocol("kitt-inference")
+                base_url = (getattr(self.profile, "base_url", "") or "").strip()
+                if base_url and hasattr(adapter, "close_origin"):
+                    api_key = None
+                    try:
+                        api_key = resolve_endpoint_credential(
+                            self.auth_service,
+                            "kitt-inference",
+                            base_url,
+                            credential_ref=self.profile.credential_ref,
+                            raw_secret=self.profile.api_key,
+                            policy=self.endpoint_policy,
+                        )
+                    except Exception:
+                        api_key = None
+                    adapter.close_origin(base_url, api_key=api_key)
+            except Exception:
+                pass
         if (
             self._executor
             and not self._external_executor
@@ -986,7 +1013,7 @@ class LLMClient:
             DEFAULT_LOCAL_KEEP_ALIVE, default_think, effective_context_window,
             effective_max_output_tokens, is_local_profile,
             native_tools_supported, on_demand_context_window,
-            sampling_for_profile, strip_thinking,
+            sampling_for_profile, strip_thinking, uses_local_model_budget,
         )
         # Generic local backend that is actually llama.cpp: a validated
         # native probe promotes grammar/JSON capability for this request
@@ -1080,7 +1107,7 @@ class LLMClient:
                         }
                 _restored.append(_message)
             messages = _restored
-        if not is_kitt_proxy and is_local_profile(effective_profile) and not _preserve_thinking:
+        if not is_kitt_proxy and uses_local_model_budget(effective_profile) and not _preserve_thinking:
             # Consumed reasoning never re-enters history, on any route:
             # native-tool normalization strips it, the text route and
             # recovery appends may not. Strip assistant blocks here, at
@@ -1151,7 +1178,11 @@ class LLMClient:
             conversation_key=(
                 self._conversation_key(session_key, request_metadata)
                 if not is_kitt_proxy
-                and self._localish_endpoint(backend, base_url)
+                and (
+                    backend == "kitt-inference"
+                    or (self.profile.protocol or "").strip().lower() == "kitt-inference"
+                    or self._localish_endpoint(backend, base_url)
+                )
                 else None
             ),
             response_schema=dict(response_schema) if response_schema else None,

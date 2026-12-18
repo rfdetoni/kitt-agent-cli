@@ -286,6 +286,56 @@ def build_parser() -> argparse.ArgumentParser:
     auth_logout = auth_sub.add_parser("logout", parents=[common], help="Log out from a provider")
     auth_logout.add_argument("provider", help="Provider to log out")
 
+    inf_parser = subparsers.add_parser(
+        "inference",
+        parents=[common],
+        help="Discover, register, test, and select KITT Inference servers",
+    )
+    inf_sub = inf_parser.add_subparsers(dest="inference_action", help="Inference action")
+    inf_discover = inf_sub.add_parser("discover", parents=[common], help="Discover LAN KITT Inference servers via mDNS")
+    inf_discover.add_argument("--timeout", type=float, default=4.0, help="Discovery timeout in seconds")
+    inf_discover.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON output")
+
+    inf_add = inf_sub.add_parser("add", parents=[common], help="Register a KITT Inference server")
+    inf_add.add_argument("--name", required=True, help="Local alias for this server")
+    inf_add.add_argument("--url", required=True, help="Canonical root or /v1 endpoint URL")
+    inf_add.add_argument("--ca-file", default=None, help="Private CA certificate PEM file")
+    inf_add.add_argument("--credential-ref", default=None, help="Private credential reference name")
+    inf_add.add_argument("--api-key-stdin", action="store_true", help="Read bearer token from stdin")
+    inf_add.add_argument("--api-key-env", default=None, help="Read bearer token from environment variable")
+    inf_add.add_argument("--server-id", default=None, help="Expected server_id UUID")
+    inf_add.add_argument("--priority", type=int, default=100, help="Selection priority (lower is preferred)")
+    inf_add.add_argument("--allow-workspace", action="append", default=[], help="Restrict to workspace ID/path")
+    inf_add.add_argument("--allow-model", action="append", default=[], help="Restrict allowed model IDs")
+    inf_add.add_argument("--no-auto", action="store_true", help="Exclude from automatic host selection")
+    inf_add.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON output")
+
+    inf_list = inf_sub.add_parser("list", parents=[common], help="List registered KITT Inference servers")
+    inf_list.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON output")
+
+    inf_test = inf_sub.add_parser("test", parents=[common], help="Verify trust, TLS, auth, and contract for a server")
+    inf_test.add_argument("name", help="Server alias")
+    inf_test.add_argument("--infer", action="store_true", help="Run a minimal synthetic inference probe")
+    inf_test.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON output")
+
+    inf_models = inf_sub.add_parser("models", parents=[common], help="List models exposed by a KITT Inference server")
+    inf_models.add_argument("name", help="Server alias")
+    inf_models.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON output")
+
+    inf_use = inf_sub.add_parser("use", parents=[common], help="Select pinned or automatic KITT Inference server and model")
+    inf_use.add_argument("name", nargs="?", default=None, help="Server alias (omit with --auto)")
+    inf_use.add_argument("--auto", action="store_true", help="Enable automatic server selection")
+    inf_use.add_argument("--model", required=False, default=None, help="Model ID to configure")
+    inf_use.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON output")
+
+    inf_doc = inf_sub.add_parser("doctor", parents=[common], help="Inspect KITT Inference health, trust, and mDNS state")
+    inf_doc.add_argument("--probe", action="store_true", help="Actively probe registered servers")
+    inf_doc.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON output")
+
+    inf_rm = inf_sub.add_parser("remove", parents=[common], help="Remove a registered KITT Inference server")
+    inf_rm.add_argument("name", help="Server alias")
+    inf_rm.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON output")
+
     plugins_parser = subparsers.add_parser(
         "plugins",
         parents=[common],
@@ -1170,6 +1220,11 @@ def main(argv=None) -> int:
             provider=getattr(args, "provider", None),
             method=getattr(args, "method", "api_key"),
         )
+
+    if args.subcommand == "inference":
+        from kitt.interface.cli.inference import handle_inference_command
+
+        return handle_inference_command(args)
 
     if args.subcommand == "agents":
         from kitt.agents.helper import handle_agents_command

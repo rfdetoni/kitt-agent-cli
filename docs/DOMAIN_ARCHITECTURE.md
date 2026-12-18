@@ -167,3 +167,17 @@ the same engine/index as its registry and an in-memory index when persistence is
 disabled. Failed assembly closes its own index without closing a borrowed one.
 This completes construction ownership, not the migration of the turn orchestration
 methods and their remaining concrete infrastructure dependencies.
+# Turn projection recovery
+
+The active turn owns retry snapshots and releases them at turn completion. A
+budget projection may replace removed messages only after private retention and
+budget validation succeed. The retained copy is labelled when secret redaction
+prevents exact recovery.
+
+# KITT Inference client boundary
+
+`kitt-inference` separates physical locality (`is_local_profile`, loopback only)
+from local-model token budgets (`uses_local_model_budget`). Pure deterministic
+host selection lives in `kitt/domain/inference_selection.py`, while TLS/CA trust,
+origin-scoped credentials, lazy mDNS discovery (`zeroconf`), and incremental v1
+session cursors live in `kitt/adapters/providers/`. See [KITT Inference guide](KITT_INFERENCE.md).

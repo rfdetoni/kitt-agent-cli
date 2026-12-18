@@ -8,6 +8,16 @@ from kitt.domain.entities import ModelProfile
 
 
 class ToolResultEvidenceRegressionTests(unittest.TestCase):
+    def test_full_context_does_not_silently_discard_new_tool_result(self):
+        from kitt.application.project_budget import PromptTooLargeError
+        from kitt.application.token_ledger import TokenLedger
+
+        processor = TurnProcessor.__new__(TurnProcessor)
+        processor._calibrated_token_ledger = lambda *_: TokenLedger()
+        profile = ModelProfile(backend="local", model="fixture", context_window=1024, max_output_tokens=256)
+        with self.assertRaisesRegex(PromptTooLargeError, "unconsumed tool result"):
+            processor._fit_tool_output("system " * 5000, [], "critical result", profile)
+
     def test_reverse_proxy_keeps_current_tool_observation_when_local_budget_is_full(self):
         processor = TurnProcessor.__new__(TurnProcessor)
         profile = ModelProfile(
@@ -59,6 +69,21 @@ class ToolResultEvidenceRegressionTests(unittest.TestCase):
         self.assertIn("partial batch failure", retained.preview)
         self.assertIn("artifacts.hydrate", retained.preview)
         self.assertLess(len(retained.preview), 600)
+
+    def test_retention_failure_keeps_output_and_reports_unavailable_recovery(self):
+        from kitt.runtime.output_retention import retain_tool_output
+
+        class BrokenStore:
+            def put(self, **kwargs):
+                raise OSError("private storage unavailable")
+
+        payload = "failure detail " * 100
+        result = retain_tool_output(payload, threshold_chars=100, artifact_tools=BrokenStore(),
+            workspace_id="ws", conversation_id="conv", turn_id="turn", tool_name="run_command")
+        self.assertFalse(result.retained)
+        self.assertIsNone(result.artifact_id)
+        self.assertTrue(result.preview.endswith(payload))
+        self.assertIn("could not retain", result.preview)
 
     def test_failed_host_tool_preserves_error_and_diagnostic_output(self):
         status, payload = _format_host_tool_result(

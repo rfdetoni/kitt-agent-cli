@@ -12,6 +12,7 @@ license = {text = "MIT"}
 dependencies = [
     "prompt-toolkit>=3.0.52",
     "defusedxml>=0.7.1",
+    "zeroconf>=0.132.2",
     "kitt-protocol @ git+https://github.com/rfdetoni/kitt-protocol.git#subdirectory=sdk/python",
 ]
 
