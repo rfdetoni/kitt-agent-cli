@@ -1,14 +1,18 @@
 """DreamingService: Orchestrates the 4 phases of Dreaming Mode (ORIENT, GATHER, CONSOLIDATE, PRUNE & INDEX)."""
 from __future__ import annotations
 
+from dataclasses import replace
+import json
+import re
 import time
 import uuid
 from pathlib import Path
-from typing import Callable, List, Optional, Dict, Any
+from typing import Callable, List, Optional, Dict, Any, Set
 
 from kitt.dreaming.models import (
     DreamResult,
     DreamRun,
+    DreamSnapshot,
     MemoryEvidence,
     MemoryRecord,
 )
@@ -26,6 +30,61 @@ from kitt.security.egress import EgressPolicy
 import threading
 
 
+_QUORUM_KINDS = frozenset({"TECHNICAL_FACT", "WORKING_PATTERN", "FAILED_APPROACH"})
+_WORKING_CMD_RE = re.compile(r"^Prefer `([^`\n]{2,120})` instead of `([^`\n]{2,120})`")
+
+
+def _load_metadata(raw: str) -> Dict[str, Any]:
+    try:
+        parsed = json.loads(raw or "{}")
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _dump_metadata(data: Dict[str, Any]) -> str:
+    return json.dumps(data, sort_keys=True, ensure_ascii=False)
+
+
+def _merge_sessions(existing: object, new_ids: Set[str], limit: int = 32) -> List[str]:
+    merged: Set[str] = set()
+    if isinstance(existing, (list, tuple)):
+        merged.update(str(x).strip() for x in existing if str(x or "").strip())
+    merged.update(str(x).strip() for x in new_ids if str(x or "").strip())
+    return sorted(merged)[:limit]
+
+
+def _entry_session_map(snapshot: DreamSnapshot) -> Dict[str, str]:
+    mapping: Dict[str, str] = {}
+    for entry in snapshot.recent_entries:
+        if entry.entry_id and entry.conversation_id:
+            mapping[entry.entry_id] = entry.conversation_id
+    for session in snapshot.recent_sessions:
+        for eid in session.entry_ids:
+            if eid and session.conversation_id:
+                mapping.setdefault(eid, session.conversation_id)
+    return mapping
+
+
+def _status_for_memory(
+    kind: str,
+    confidence: float,
+    min_confidence: float,
+    confirmed_count: int,
+    min_confirmations: int,
+) -> str:
+    if confidence < min_confidence:
+        return "CANDIDATE"
+    if kind in _QUORUM_KINDS and confirmed_count < min_confirmations:
+        return "CANDIDATE"
+    return "ACTIVE"
+
+
+def _working_command_for(text: str) -> str:
+    match = _WORKING_CMD_RE.match(str(text or "").strip())
+    return match.group(1).strip() if match else ""
+
+
 class DreamingService:
     """Consolidates cross-session history into durable, validated, minimal semantic memory."""
 
@@ -41,6 +100,7 @@ class DreamingService:
         event_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         min_confidence_commit: float = 0.90,
         min_confidence_candidate: float = 0.70,
+        min_confirmations: int = 3,
     ):
         self.db = db
         self.memory_repo = memory_repo
@@ -52,6 +112,7 @@ class DreamingService:
         self.event_callback = event_callback
         self.min_confidence_commit = min_confidence_commit
         self.min_confidence_candidate = min_confidence_candidate
+        self.min_confirmations = max(1, int(min_confirmations))
 
         # Phases
         self.orient_phase = DreamOrientPhase(db, memory_repo, history_repo, session_tree)
@@ -116,8 +177,7 @@ class DreamingService:
             op_updated_memories: List[MemoryRecord] = []
             new_evidence: List[MemoryEvidence] = []
             existing_by_id = {m.id: m for m in snapshot.memories}
-            new_evidence: List[MemoryEvidence] = []
-            existing_by_id = {m.id: m for m in snapshot.memories}
+            entry_to_session = _entry_session_map(snapshot)
 
             added_count = 0
             merged_count = 0
@@ -126,21 +186,33 @@ class DreamingService:
 
             for op in accepted_ops:
                 op_now = time.time()
+                op_sessions = {entry_to_session[e] for e in op.source_entry_ids if e in entry_to_session}
 
                 if op.operation == "ADD":
                     mem_id = f"mem_{uuid.uuid4().hex[:12]}"
-                    status = "ACTIVE" if op.confidence >= self.min_confidence_commit else "CANDIDATE"
+                    kind = op.proposed_kind or "TECHNICAL_FACT"
+                    sessions = _merge_sessions([], op_sessions)
+                    status = _status_for_memory(
+                        kind, op.confidence, self.min_confidence_commit,
+                        len(sessions), self.min_confirmations,
+                    )
+                    meta: Dict[str, Any] = {"confirmed_sessions": sessions}
+                    w_cmd = _working_command_for(op.proposed_content or "")
+                    if w_cmd:
+                        meta["working_command"] = w_cmd
                     new_mem = MemoryRecord(
                         id=mem_id,
                         workspace_id=workspace_id,
-                        kind=op.proposed_kind or "TECHNICAL_FACT",
+                        kind=kind,
                         content=op.proposed_content or "",
                         normalized_content=(op.proposed_content or "").strip(),
-                        status=status,
+                        status=status,  # type: ignore[arg-type]
                         importance=0.6,
                         confidence=op.confidence,
                         created_at=op_now,
                         updated_at=op_now,
+                        valid_from=op_now if status == "ACTIVE" else None,
+                        metadata_json=_dump_metadata(meta),
                     )
                     new_memories.append(new_mem)
                     added_count += 1
@@ -152,7 +224,7 @@ class DreamingService:
                                 memory_id=mem_id,
                                 workspace_id=workspace_id,
                                 session_entry_id=eid,
-                                conversation_id=None,
+                                conversation_id=entry_to_session.get(eid),
                                 source_kind="dream_consolidation",
                                 evidence_text=op.proposed_content or "",
                                 created_at=op_now,
@@ -162,46 +234,47 @@ class DreamingService:
                 elif op.operation == "SUPERSEDE":
                     new_mem_id = f"mem_{uuid.uuid4().hex[:12]}"
                     superseded_id = op.source_memory_ids[0] if op.source_memory_ids else None
+                    carried_sessions: List[str] = []
                     if superseded_id and superseded_id in existing_by_id:
                         old_mem = existing_by_id[superseded_id]
+                        carried_sessions = _merge_sessions(
+                            _load_metadata(old_mem.metadata_json).get("confirmed_sessions"),
+                            set(),
+                        )
                         op_updated_memories.append(
-                            MemoryRecord(
-                                id=old_mem.id,
-                                workspace_id=old_mem.workspace_id,
-                                kind=old_mem.kind,
-                                content=old_mem.content,
-                                normalized_content=old_mem.normalized_content,
+                            replace(
+                                old_mem,
                                 status="SUPERSEDED",
-                                importance=old_mem.importance,
-                                confidence=old_mem.confidence,
-                                created_at=old_mem.created_at,
                                 updated_at=op_now,
-                                last_accessed_at=old_mem.last_accessed_at,
-                                access_count=old_mem.access_count,
-                                valid_from=old_mem.valid_from,
                                 valid_until=op_now,
-                                supersedes_id=old_mem.supersedes_id,
-                                content_hash=old_mem.content_hash,
-                                pinned=old_mem.pinned,
-                                metadata_json=old_mem.metadata_json,
                             )
                         )
                         superseded_count += 1
 
-                    status = "ACTIVE" if op.confidence >= self.min_confidence_commit else "CANDIDATE"
+                    kind = op.proposed_kind or "TECHNICAL_FACT"
+                    sessions = _merge_sessions(carried_sessions, op_sessions)
+                    status = _status_for_memory(
+                        kind, op.confidence, self.min_confidence_commit,
+                        len(sessions), self.min_confirmations,
+                    )
+                    meta = {"confirmed_sessions": sessions}
+                    w_cmd = _working_command_for(op.proposed_content or "")
+                    if w_cmd:
+                        meta["working_command"] = w_cmd
                     new_mem = MemoryRecord(
                         id=new_mem_id,
                         workspace_id=workspace_id,
-                        kind=op.proposed_kind or "TECHNICAL_FACT",
+                        kind=kind,
                         content=op.proposed_content or "",
                         normalized_content=(op.proposed_content or "").strip(),
-                        status=status,
+                        status=status,  # type: ignore[arg-type]
                         importance=0.7,
                         confidence=op.confidence,
                         created_at=op_now,
                         updated_at=op_now,
-                        valid_from=op_now,
+                        valid_from=op_now if status == "ACTIVE" else None,
                         supersedes_id=superseded_id,
+                        metadata_json=_dump_metadata(meta),
                     )
                     new_memories.append(new_mem)
                     added_count += 1
@@ -213,7 +286,7 @@ class DreamingService:
                                 memory_id=new_mem_id,
                                 workspace_id=workspace_id,
                                 session_entry_id=eid,
-                                conversation_id=None,
+                                conversation_id=entry_to_session.get(eid),
                                 source_kind="dream_supersession",
                                 evidence_text=op.proposed_content or "",
                                 created_at=op_now,
@@ -222,48 +295,111 @@ class DreamingService:
 
                 elif op.operation == "MERGE":
                     new_mem_id = f"mem_{uuid.uuid4().hex[:12]}"
+                    carried_sessions = []
                     for mid in op.source_memory_ids:
                         if mid in existing_by_id:
                             old_mem = existing_by_id[mid]
+                            carried_sessions = _merge_sessions(
+                                carried_sessions,
+                                set(_merge_sessions(_load_metadata(old_mem.metadata_json).get("confirmed_sessions"), set())),
+                            )
                             op_updated_memories.append(
-                                MemoryRecord(
-                                    id=old_mem.id,
-                                    workspace_id=old_mem.workspace_id,
-                                    kind=old_mem.kind,
-                                    content=old_mem.content,
-                                    normalized_content=old_mem.normalized_content,
+                                replace(
+                                    old_mem,
                                     status="SUPERSEDED",
-                                    importance=old_mem.importance,
-                                    confidence=old_mem.confidence,
-                                    created_at=old_mem.created_at,
                                     updated_at=op_now,
-                                    last_accessed_at=old_mem.last_accessed_at,
-                                    access_count=old_mem.access_count,
-                                    valid_from=old_mem.valid_from,
                                     valid_until=op_now,
-                                    supersedes_id=old_mem.supersedes_id,
-                                    content_hash=old_mem.content_hash,
-                                    pinned=old_mem.pinned,
-                                    metadata_json=old_mem.metadata_json,
                                 )
                             )
                             merged_count += 1
 
+                    kind = op.proposed_kind or "TECHNICAL_FACT"
+                    sessions = _merge_sessions(carried_sessions, op_sessions)
+                    status = _status_for_memory(
+                        kind, op.confidence, self.min_confidence_commit,
+                        len(sessions), self.min_confirmations,
+                    )
+                    meta = {"confirmed_sessions": sessions}
+                    w_cmd = _working_command_for(op.proposed_content or "")
+                    if w_cmd:
+                        meta["working_command"] = w_cmd
                     new_mem = MemoryRecord(
                         id=new_mem_id,
                         workspace_id=workspace_id,
-                        kind=op.proposed_kind or "TECHNICAL_FACT",
+                        kind=kind,
                         content=op.proposed_content or "",
                         normalized_content=(op.proposed_content or "").strip(),
-                        status="ACTIVE",
+                        status=status,  # type: ignore[arg-type]
                         importance=0.8,
                         confidence=op.confidence,
                         created_at=op_now,
                         updated_at=op_now,
-                        valid_from=op_now,
+                        valid_from=op_now if status == "ACTIVE" else None,
+                        metadata_json=_dump_metadata(meta),
                     )
                     new_memories.append(new_mem)
                     added_count += 1
+
+                elif op.operation == "KEEP":
+                    for mid in op.source_memory_ids:
+                        mem = existing_by_id.get(mid)
+                        if mem is None or mem.status != "CANDIDATE":
+                            continue
+                        meta = _load_metadata(mem.metadata_json)
+                        prev_sessions = _merge_sessions(meta.get("confirmed_sessions"), set())
+                        sessions = _merge_sessions(prev_sessions, op_sessions)
+                        next_conf = max(mem.confidence, op.confidence)
+                        new_status = _status_for_memory(
+                            mem.kind, next_conf, self.min_confidence_commit,
+                            len(sessions), self.min_confirmations,
+                        )
+                        if sessions != prev_sessions or new_status != mem.status:
+                            meta["confirmed_sessions"] = sessions
+                            updated = replace(
+                                mem,
+                                status=new_status,  # type: ignore[arg-type]
+                                confidence=next_conf,
+                                updated_at=op_now,
+                                valid_from=op_now if (new_status == "ACTIVE" and mem.valid_from is None) else mem.valid_from,
+                                metadata_json=_dump_metadata(meta),
+                            )
+                            existing_by_id[mid] = updated
+                            op_updated_memories.append(updated)
+
+            # Contradiction auto-demotion: archive active learned command facts
+            # when a recent session failed with that command and did not recover.
+            superseded_ids = {m.id for m in op_updated_memories if m.status == "SUPERSEDED"}
+            demote_now = time.time()
+            for mem in snapshot.memories:
+                if (
+                    mem.status != "ACTIVE"
+                    or mem.pinned
+                    or mem.id in superseded_ids
+                    or mem.kind not in {"WORKING_PATTERN", "TECHNICAL_FACT"}
+                ):
+                    continue
+                meta = _load_metadata(mem.metadata_json)
+                w_cmd = str(meta.get("working_command") or "").strip() or _working_command_for(mem.normalized_content)
+                if not w_cmd:
+                    continue
+                cmd_needle = w_cmd.casefold()
+                for session in snapshot.recent_sessions:
+                    failed = any(cmd_needle in str(f or "").casefold() for f in session.failures)
+                    recovered = any(cmd_needle in str(v or "").casefold() for v in session.validations)
+                    if failed and not recovered:
+                        meta["demoted_reason"] = "contradicted_by_session_failure"
+                        meta["contradicted_session"] = session.conversation_id
+                        op_updated_memories.append(
+                            replace(
+                                mem,
+                                status="ARCHIVED",
+                                updated_at=demote_now,
+                                valid_until=demote_now,
+                                metadata_json=_dump_metadata(meta),
+                            )
+                        )
+                        archived_count += 1
+                        break
 
             # Phase 4: PRUNE & INDEX
             self._check_cancelled("before PRUNE")
@@ -282,7 +418,7 @@ class DreamingService:
                     mutations_by_id[pr.id] = pr
                     if pr.status == "ARCHIVED":
                         archived_count += 1
-                elif mutations_by_id[pr.id].status != "SUPERSEDED":
+                elif mutations_by_id[pr.id].status not in ("SUPERSEDED", "ARCHIVED"):
                     mutations_by_id[pr.id] = pr
                     if pr.status == "ARCHIVED":
                         archived_count += 1

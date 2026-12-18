@@ -1,16 +1,46 @@
 """Phase 2: GATHER SIGNAL — Deterministic extraction, normalization, and deduplication of durable memory signals."""
 from __future__ import annotations
 
+from dataclasses import replace
 import datetime
 import hashlib
 import re
 import uuid
-from typing import List, Tuple, Set
+from typing import Dict, List, Tuple
 
 from kitt.dreaming.models import (
     CandidateSignal,
     DreamSnapshot,
 )
+
+_COMMAND_BACKTICK_RE = re.compile(r"`([^`\n]{2,120})`")
+_COMMAND_INLINE_RE = re.compile(
+    r"\b("
+    r"python3?\s+-m\s+\S+(?:\s+[^\s`\"',;)]+)*"
+    r"|pytest(?:\s+[^\s`\"',;)]+)*"
+    r"|npm\s+(?:test|run\s+\S+)"
+    r"|pnpm\s+(?:test|run\s+\S+)"
+    r"|yarn\s+\S+"
+    r"|cargo\s+\S+"
+    r"|go\s+test(?:\s+\S+)*"
+    r"|\./mvnw\s+\S+"
+    r"|mvn\s+\S+"
+    r"|make\s+\S+"
+    r")"
+)
+
+
+def _extract_command(text: str) -> str:
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    match = _COMMAND_BACKTICK_RE.search(raw)
+    if match:
+        candidate = " ".join(match.group(1).split())
+    else:
+        match = _COMMAND_INLINE_RE.search(raw)
+        candidate = " ".join(match.group(1).split()) if match else ""
+    return candidate.strip().rstrip(".,;:!?")
 
 # Signal patterns for deterministic extraction
 PREFERENCE_PATTERNS = [
@@ -46,7 +76,25 @@ class DreamGatherPhase:
 
     def gather(self, snapshot: DreamSnapshot) -> Tuple[CandidateSignal, ...]:
         candidates: List[CandidateSignal] = []
-        seen_hashes: Set[str] = set()
+        seen_by_hash: Dict[str, int] = {}
+
+        def _add_or_merge(sig: CandidateSignal) -> None:
+            idx = seen_by_hash.get(sig.content_hash)
+            if idx is None:
+                seen_by_hash[sig.content_hash] = len(candidates)
+                candidates.append(sig)
+                return
+            existing = candidates[idx]
+            merged_ids = tuple(
+                dict.fromkeys((*existing.source_entry_ids, *sig.source_entry_ids))
+            )[:12]
+            if merged_ids != existing.source_entry_ids:
+                candidates[idx] = replace(
+                    existing,
+                    source_entry_ids=merged_ids,
+                    occurred_at=max(existing.occurred_at, sig.occurred_at),
+                    deterministic_score=max(existing.deterministic_score, sig.deterministic_score),
+                )
 
         # 1. Inspect recent sessions
         for session in snapshot.recent_sessions:
@@ -57,51 +105,72 @@ class DreamGatherPhase:
             for req in session.user_requests:
                 signals = self._extract_from_text(req, conv_id, session.entry_ids, session_time)
                 for sig in signals:
-                    if sig.content_hash not in seen_hashes:
-                        seen_hashes.add(sig.content_hash)
-                        candidates.append(sig)
+                    _add_or_merge(sig)
 
             # Extract from decisions
             for dec in session.decisions:
                 norm_dec = self._normalize_text(dec)
                 norm_dec = self._resolve_relative_dates(norm_dec, session_time)
                 c_hash = hashlib.sha256(norm_dec.lower().encode("utf-8")).hexdigest()
-                if c_hash not in seen_hashes:
-                    seen_hashes.add(c_hash)
-                    candidates.append(
-                        CandidateSignal(
-                            id=f"sig_{uuid.uuid4().hex[:12]}",
-                            source_entry_ids=session.entry_ids[:2] if session.entry_ids else (),
-                            conversation_id=conv_id,
-                            kind_hint="ARCHITECTURE_DECISION",
-                            raw_content=dec,
-                            normalized_content=norm_dec,
-                            occurred_at=session_time,
-                            deterministic_score=0.95,
-                            content_hash=c_hash,
-                        )
+                _add_or_merge(
+                    CandidateSignal(
+                        id=f"sig_{uuid.uuid4().hex[:12]}",
+                        source_entry_ids=session.entry_ids[:2] if session.entry_ids else (),
+                        conversation_id=conv_id,
+                        kind_hint="ARCHITECTURE_DECISION",
+                        raw_content=dec,
+                        normalized_content=norm_dec,
+                        occurred_at=session_time,
+                        deterministic_score=0.95,
+                        content_hash=c_hash,
                     )
+                )
 
             # Extract from failures
             for fail in session.failures:
                 norm_fail = self._normalize_text(fail)
                 norm_fail = self._resolve_relative_dates(norm_fail, session_time)
                 c_hash = hashlib.sha256(norm_fail.lower().encode("utf-8")).hexdigest()
-                if c_hash not in seen_hashes:
-                    seen_hashes.add(c_hash)
-                    candidates.append(
+                _add_or_merge(
+                    CandidateSignal(
+                        id=f"sig_{uuid.uuid4().hex[:12]}",
+                        source_entry_ids=session.entry_ids[:2] if session.entry_ids else (),
+                        conversation_id=conv_id,
+                        kind_hint="FAILED_APPROACH",
+                        raw_content=fail,
+                        normalized_content=norm_fail,
+                        occurred_at=session_time,
+                        deterministic_score=0.85,
+                        content_hash=c_hash,
+                    )
+                )
+
+            # Deterministic failure -> validation working pattern extraction
+            if session.failures and session.validations:
+                failed_cmds = [c for c in (_extract_command(f) for f in session.failures) if c]
+                valid_cmds = [c for c in (_extract_command(v) for v in session.validations) if c]
+                failed_set = set(failed_cmds)
+                emitted = 0
+                for v_cmd in valid_cmds:
+                    if emitted >= 3 or v_cmd in failed_set:
+                        continue
+                    f_cmd = next((c for c in reversed(failed_cmds) if c != v_cmd), "")
+                    if not f_cmd:
+                        continue
+                    pattern = f"Prefer `{v_cmd}` instead of `{f_cmd}` (verified after failure)"
+                    _add_or_merge(
                         CandidateSignal(
                             id=f"sig_{uuid.uuid4().hex[:12]}",
                             source_entry_ids=session.entry_ids[:2] if session.entry_ids else (),
                             conversation_id=conv_id,
-                            kind_hint="FAILED_APPROACH",
-                            raw_content=fail,
-                            normalized_content=norm_fail,
+                            kind_hint="WORKING_PATTERN",
+                            raw_content=pattern,
+                            normalized_content=pattern,
                             occurred_at=session_time,
-                            deterministic_score=0.85,
-                            content_hash=c_hash,
+                            deterministic_score=0.90,
                         )
                     )
+                    emitted += 1
 
         # 2. Inspect individual session entry digests only if recent_sessions is empty
         if not snapshot.recent_sessions:
@@ -109,9 +178,7 @@ class DreamGatherPhase:
                 if entry.entry_type in ("USER_TURN", "USER_PROMPT", "PROMPT", "DECISION"):
                     signals = self._extract_from_text(entry.summary_text, entry.conversation_id, (entry.entry_id,), entry.created_at)
                     for sig in signals:
-                        if sig.content_hash not in seen_hashes:
-                            seen_hashes.add(sig.content_hash)
-                            candidates.append(sig)
+                        _add_or_merge(sig)
 
         return tuple(candidates)
 

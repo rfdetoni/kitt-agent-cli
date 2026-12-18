@@ -11,7 +11,6 @@ from typing import Iterator, Optional
 from kitt.domain.ports import ExecutionJournalUnavailable, ToolExecutionJournal
 from kitt.domain.context_projection import compaction_reserve
 from kitt.domain.tokens import TokenCounter
-from kitt.application.evict_payloads import compact_executed_tool_calls
 from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.execution_request import ExecutionRequest
 from kitt.adapters.observability.logging import summarize_trace_messages, summarize_trace_text, trace_event
@@ -75,6 +74,7 @@ from kitt.core.turn_tool_helpers import (
     _shell_script_from_args,
     _is_environment_discovery,
     _nonretryable_host_environment_failure,
+    _tool_failure_error_fingerprint,
     _tool_stall_fingerprint,
     _stuck_sequence,
     _completion_recovery_exhausted,
@@ -157,7 +157,7 @@ class TurnToolLoopMixin:
         if snapshots is None:
             snapshots = {}
             self._execution_message_snapshots = snapshots
-        snapshots[cmd.turn_id] = list(execution_messages)
+        snapshots[cmd.turn_id] = [dict(message) for message in execution_messages]
         trace_event(
             logger,
             "tool_loop.start",
@@ -195,6 +195,8 @@ class TurnToolLoopMixin:
         consecutive_shell_errors = 0
         goal_tool_recoveries = 0
         recent_action_outcomes: list[str] = []
+        recent_failure_errors: list[str] = []
+        stall_redirect_sent = False
         seen_reads: dict = {}
         seen_shell_reads: dict[str, tuple[str, int]] = {}
         schema_json = (
@@ -775,6 +777,9 @@ class TurnToolLoopMixin:
                 discovery_streak = packed_state["discovery_streak"]
                 discovery_total = packed_state["discovery_total"]
                 recent_action_outcomes = packed_state["recent_action_outcomes"]
+                if not recent_action_outcomes:
+                    recent_failure_errors.clear()
+                    stall_redirect_sent = False
                 if packed_outcome == "return":
                     return
                 continue
@@ -1109,6 +1114,7 @@ class TurnToolLoopMixin:
                 error=None if browser_trace_result is not None else tool_result.error,
                 metadata=browser_trace_result if browser_trace_result is not None else tool_result.metadata,
             )
+            emit_stall_redirect = False
             if (
                 effective_agent_route in {"agent-loop", "code-generation", "code-edit", "validate-diff"}
                 and not tool_result.requires_approval
@@ -1119,10 +1125,27 @@ class TurnToolLoopMixin:
                 )
                 if fingerprint is None:
                     recent_action_outcomes.clear()
+                    recent_failure_errors.clear()
+                    stall_redirect_sent = False
                 else:
                     recent_action_outcomes.append(fingerprint)
                     recent_action_outcomes = recent_action_outcomes[-4:]
-                    if _stuck_sequence(recent_action_outcomes):
+                    env_nonretryable = (
+                        not tool_result.success
+                        and _nonretryable_host_environment_failure(tool_name, tool_args, tool_result.error)
+                    )
+                    if not tool_result.success and not env_nonretryable:
+                        err_fp = _tool_failure_error_fingerprint(
+                            tool_name, tool_args, error=tool_result.error, output=tool_result.output,
+                        )
+                        if err_fp is not None:
+                            recent_failure_errors.append(err_fp)
+                            recent_failure_errors = recent_failure_errors[-4:]
+                        else:
+                            recent_failure_errors.clear()
+                    elif tool_result.success:
+                        recent_failure_errors.clear()
+                    if _stuck_sequence(recent_action_outcomes) or _stuck_sequence(recent_failure_errors):
                         yield TurnBlocked(
                             reason=(
                                 "No progress: repeated unchanged host outcomes; "
@@ -1130,6 +1153,17 @@ class TurnToolLoopMixin:
                             )
                         ), None, None
                         return
+                    if (
+                        not tool_result.success
+                        and not stall_redirect_sent
+                        and not env_nonretryable
+                        and (
+                            (len(recent_action_outcomes) >= 2 and recent_action_outcomes[-1] == recent_action_outcomes[-2])
+                            or (len(recent_failure_errors) >= 2 and recent_failure_errors[-1] == recent_failure_errors[-2])
+                        )
+                    ):
+                        stall_redirect_sent = True
+                        emit_stall_redirect = True
                 cadence = max(1, (request.loop_action_budget + 1) // 2)
                 if (
                     effective_agent_route == "agent-loop"
@@ -1409,6 +1443,13 @@ class TurnToolLoopMixin:
                     "execution, or repeat this action unchanged. Use other authorized "
                     "operations when possible; otherwise report the verification blocker."
                 )
+            if emit_stall_redirect and not environment_blocked:
+                tool_suffix += (
+                    "\n[KITT LOOP GUARD]\n"
+                    "You repeated the same failing outcome or error. Do not retry the same "
+                    "command or a minor argument variation unchanged; change approach, "
+                    "inspect new evidence, or report the blocker."
+                )
             output_str = self._fit_tool_output(
                 request.system_prompt,
                 execution_messages,
@@ -1426,35 +1467,18 @@ class TurnToolLoopMixin:
             }
             execution_messages.append(host_result_message)
             host_results.append(host_result_message)
-            if _reverse_proxy_identity(exe_profile) is None:
-                shell_active = shell_wire_enabled(exe_profile)
-                if compact_executed_tool_calls(
-                    execution_messages, host_results=host_results,
-                    store=getattr(self, "artifact_store", None),
-                    workspace_id=workspace_id, conversation_id=cmd.conversation_id,
-                    turn_id=cmd.turn_id,
-                    min_tokens=max(600, int(self.config.tool_receipt_min_tokens)) if shell_active else self.config.tool_receipt_min_tokens,
-                    max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
-                    shell_wire=shell_active,
-                ):
-                    seen_reads.clear()
-                    seen_shell_reads.clear()
-            snapshots[cmd.turn_id] = list(execution_messages)
+            snapshots[cmd.turn_id] = [dict(message) for message in execution_messages]
             trace_event(
                 logger,
                 "tool_loop.context_after_tool",
                 turn_id=cmd.turn_id,
                 call=tool_calls,
                 tool=tool_name,
-                output_for_model=(
-                    summarize_trace_text(output_str)
-                    if browser_trace_call is not None
-                    else output_str
-                ),
+                output_for_model=summarize_trace_text(output_str),
                 execution_messages=summarize_trace_messages(execution_messages),
             )
 
-        snapshots[cmd.turn_id] = list(execution_messages)
+        snapshots[cmd.turn_id] = [dict(message) for message in execution_messages]
         trace_event(
             logger,
             "tool_loop.complete",
@@ -1848,16 +1872,5 @@ class TurnToolLoopMixin:
             }
             execution_messages.append(host_result_message)
             host_results.append(host_result_message)
-        if _reverse_proxy_identity(exe_profile) is None:
-            if compact_executed_tool_calls(
-                execution_messages, host_results=host_results,
-                store=getattr(self, "artifact_store", None),
-                workspace_id=workspace_id,
-                conversation_id=cmd.conversation_id,
-                turn_id=cmd.turn_id,
-                min_tokens=self.config.tool_receipt_min_tokens,
-                max_excerpt_chars=self.config.tool_receipt_excerpt_chars,
-            ) and isinstance(state.get("seen_reads"), dict):
-                state["seen_reads"].clear()
-        snapshots[cmd.turn_id] = list(execution_messages)
+        snapshots[cmd.turn_id] = [dict(message) for message in execution_messages]
         return "continue"

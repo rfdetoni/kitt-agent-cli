@@ -167,7 +167,11 @@ class DreamConsolidatePhase:
     ) -> DreamPlan:
         ops: List[DreamOperation] = []
         active_memories = tuple(m for m in snapshot.memories if m.status == "ACTIVE")
-        existing_hashes = {m.content_hash: m for m in active_memories}
+        candidate_memories = tuple(m for m in snapshot.memories if m.status == "CANDIDATE")
+        live_memories = active_memories + candidate_memories
+        existing_hashes: Dict[str, MemoryRecord] = {}
+        for m in live_memories:
+            existing_hashes.setdefault(m.content_hash, m)
 
         def lexical_terms(value: str) -> set[str]:
             return set(re.findall(r"\b[a-zA-Z0-9_.-]{3,}\b", value.lower()))
@@ -176,7 +180,7 @@ class DreamConsolidatePhase:
             signal_terms = lexical_terms(sig.normalized_content)
             if len(signal_terms) < 4:
                 return None
-            for memory in active_memories:
+            for memory in live_memories:
                 if memory.kind != sig.kind_hint:
                     continue
                 memory_terms = lexical_terms(memory.normalized_content or memory.content)

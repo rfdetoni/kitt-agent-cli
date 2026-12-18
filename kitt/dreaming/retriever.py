@@ -49,8 +49,8 @@ class MemoryRetriever:
             total_score = base_score + (overlap * 1.5)
             scored.append((total_score, mem))
 
-        # Sort descending by score
-        scored.sort(key=lambda x: x[0], reverse=True)
+        # Sort descending by score, then ascending by id for stable KV-cache prefix order
+        scored.sort(key=lambda x: (-x[0], x[1].id))
         selected = [mem for _score, mem in scored[:self.max_memories]]
 
         if touch_access and selected:

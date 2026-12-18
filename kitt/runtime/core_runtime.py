@@ -3049,7 +3049,11 @@ class SafeRuntime:
         prefix = f"mcp.{server_id.strip().lower()}." if server_id.strip() else "mcp."
         needle = query.strip().casefold()
         found = []
-        for name, metadata in sorted(registered.items()):
+        usage = getattr(self, "_mcp_usage", None) or {}
+        for name, metadata in sorted(
+            registered.items(),
+            key=lambda kv: (-usage.get(kv[0], 0), kv[0]),
+        ):
             if not name.startswith(prefix) or not isinstance(metadata, dict):
                 continue
             if scoped and not bool(metadata.get("scope_aware")):
@@ -3123,6 +3127,14 @@ class SafeRuntime:
             security_context=security_context,
             automatic_budget_reserved=automatic_budget_reserved,
         )
+        if result.success:
+            usage = getattr(self, "_mcp_usage", None)
+            if usage is None:
+                usage = {}
+                self._mcp_usage = usage
+            if len(usage) >= 512 and tool_name not in usage:
+                usage.pop(next(iter(usage)))
+            usage[tool_name] = usage.get(tool_name, 0) + 1
         return SafeRuntimeResult(
             result.success,
             "mcp.call",

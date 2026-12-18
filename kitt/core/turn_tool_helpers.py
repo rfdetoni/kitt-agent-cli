@@ -372,6 +372,30 @@ def _tool_stall_fingerprint(
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
 
 
+def _tool_failure_error_fingerprint(
+    tool_name: str, tool_args: object, *, error: object, output: object
+) -> str | None:
+    """Group repeated failures sharing operation, executable, and normalized diagnostic."""
+    diag = normalize_failure_diagnostic(error) or normalize_failure_diagnostic(output)
+    if not diag:
+        return None
+    operation = _runtime_operation_name(tool_name, tool_args)
+    source_args = (
+        tool_args.get("arguments", {}) if tool_name == "kitt_runtime" and isinstance(tool_args, dict)
+        else tool_args
+    )
+    executable = ""
+    if operation in {"process.run", "run_command"} and isinstance(source_args, dict):
+        argv = source_args.get("argv")
+        command = source_args.get("command")
+        if isinstance(argv, list) and argv:
+            executable = str(argv[0]).strip().casefold()
+        elif isinstance(command, str) and command.strip():
+            executable = command.strip().split(None, 1)[0].casefold()
+    raw = f"{operation}\0{executable}\0{diag}"
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+
+
 def _stuck_sequence(fingerprints: list[str]) -> bool:
     recent = fingerprints[-4:]
     return (
