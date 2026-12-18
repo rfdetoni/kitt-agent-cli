@@ -52,6 +52,8 @@ def test_is_readonly_shell_script_allows_inspection_and_rejects_mutations():
     assert not is_readonly_shell_script("git diff --output=out.patch")
     assert not is_readonly_shell_script("mvn test")
     assert not is_readonly_shell_script("echo 'unclosed")
+    assert not is_readonly_shell_script("echo '' > /tmp/empty-settings.xml && mvn compile")
+    assert is_readonly_shell_script("printf '%s' ''")
 
 
 def test_shell_discovery_dedup_and_feedback_warnings():
@@ -211,6 +213,7 @@ def test_shell_first_contracts_omit_legacy_json_tool_prose():
     assert "use_tool" not in completion_text
 
     contract = shell_contract()
+    assert "output pipelines can hide failure status" in contract
     assert "Reuse files already in context" in contract
     assert "Batch small related reads into one shell script (use targeted sed -n A,Bp ranges for larger files)" in contract
     assert RuntimeConfig().max_model_calls_per_turn == 16

@@ -110,6 +110,8 @@ def test_execution_slice_references_objective_without_copying_it():
         preferred_operations=("repo.read",),
     )
     rendered = slice_.render()
+    assert "output pipelines can hide failure status" in rendered
+    assert "change the approach before retrying" in rendered
     assert "SECRET-OBJECTIVE-TEXT" not in rendered
     assert "FOUNDATION" not in rendered
     assert _milestones("IMPLEMENT") == ("DISCOVERY", "CHANGE", "VERIFY")

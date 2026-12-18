@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.1.4 — shell isolation and recovery guidance
+
+- Avoid a shell-classifier crash on empty quoted arguments.
+- Isolate persistent shells by conversation and principal while validating access to private shell output.
+- Advise direct validation commands and evidence-based alternatives after failures.
+
 ## 2.1.3 — KITT Inference LAN compatibility
 
 - Use full-chat inference for servers advertising the experimental `kitt-session/1` alongside full chat, and avoid replaying stateless generation after connection failure.

@@ -60,7 +60,8 @@ def shell_contract() -> str:
         "Reuse files already in context instead of rereading them. "
         "Batch small related reads into one shell script (use targeted sed -n A,Bp ranges for larger files), "
         "then apply focused edits and verify in as few shell actions as possible. "
-        "Inspect command results before reporting success. "
+        "Run validation commands directly: output pipelines can hide failure status. "
+        "Inspect failures and change the approach before retrying. "
         'When finished, return {"type":"final","content":"summary"}. '
         'Escape newlines and quotes in JSON strings.'
     )
@@ -276,7 +277,7 @@ def is_readonly_shell_script(script: str) -> bool:
             elif tok in {"&&", "||", "|"}:
                 return False
             continue
-        if tok in {"(", ")", "{", "}"} or tok[0] in "&<>":
+        if tok in {"(", ")", "{", "}"} or (tok and tok[0] in "&<>"):
             return False
         current.append(tok)
     if current:

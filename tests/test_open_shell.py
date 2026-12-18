@@ -69,7 +69,7 @@ def test_persistent_shell_keeps_state_per_conversation(tmp_path):
         secret = "sk-1234567890abcdef123456"
         redacted = run("printf sk-123456; sleep 0.05; printf 7890abcdef123456", later)
         assert secret not in redacted.stdout
-        private_process = manager._shell_sessions["one"]
+        private_process = manager._shell_sessions[("one", context.principal_type, context.principal_id)]
         with pytest.raises(PermissionError):
             manager.stdin(private_process, "printf bypass\n", security_context=later, turn_id="t2")
         with pytest.raises(PermissionError):
@@ -82,8 +82,11 @@ def test_persistent_shell_keeps_state_per_conversation(tmp_path):
         assert run("exec > redirected.txt; printf first", other).returncode == 0
         assert run("printf second", other).returncode == 0
         assert (tmp_path / "redirected.txt").read_text() == "firstsecond"
+        different_principal = replace(later, principal_id="different-user")
+        assert run("printf '%s' \"${VALUE-unset}\"", different_principal).stdout == "unset"
         with pytest.raises(PermissionError):
-            run("printf unsafe", replace(later, principal_id="different-user"))
+            manager.read(private_process, security_context=different_principal, _private_shell=True)
+        assert run("greet", later).stdout == "hello"
         assert run("exit 7", later).returncode == 7
         assert run("printf '%s' \"${VALUE-unset}\"", later).stdout == "unset"
         timed = manager.run_shell(["sh", "-c", "sleep 10"], conversation_id="one",
@@ -139,7 +142,7 @@ def test_worktree_shell_is_closed_on_abandon(tmp_path):
         result = child.run_shell(["sh", "-c", "VALUE=task; printf ready"], conversation_id="conv",
                                  turn_id="t1", security_context=context, sandbox_profile="full-access")
         assert result.stdout == "ready"
-        process = child._get(child._shell_sessions["conv"]).process
+        process = child._get(child._shell_sessions[("conv", context.principal_type, context.principal_id)]).process
         manager.close_worktree(worktree)
         assert process.poll() is not None
         with pytest.raises(RuntimeError, match="being abandoned"):

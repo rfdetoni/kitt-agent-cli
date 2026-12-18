@@ -76,7 +76,7 @@ class ManagedProcessManager:
         self.max_event_bytes = max(4096, int(max_event_bytes))
         self._lock = threading.RLock()
         self._sessions: dict[str, _ManagedProcess] = {}
-        self._shell_sessions: dict[str, str] = {}
+        self._shell_sessions: dict[tuple[str, str, str], str] = {}
         self._shell_locks: dict[str, threading.Lock] = {}
         self._worktree_managers: dict[Path, ManagedProcessManager] = {}
         self._retired_worktrees: set[Path] = set()
@@ -115,6 +115,7 @@ class ManagedProcessManager:
         security_context.assert_scope(self.workspace_id, conversation_id)
         if cwd not in (None, "", "."):
             raise ValueError("persistent shell starts in the workspace; use cd inside the script")
+        shell_key = (conversation_id, security_context.principal_type, security_context.principal_id)
         with self._lock:
             if self._closed:
                 raise RuntimeError("managed process manager is closed")
@@ -123,7 +124,7 @@ class ManagedProcessManager:
         deadline = started + max(1, min(int(timeout_seconds), 3600))
         with _shell_lock(lock, deadline, cancellation):
             with self._lock:
-                process_id = self._shell_sessions.get(conversation_id)
+                process_id = self._shell_sessions.get(shell_key)
             session = self._get(process_id) if process_id else None
             if session is not None:
                 self._validate_control(session, security_context)
@@ -148,7 +149,7 @@ class ManagedProcessManager:
                 session.process.stdin.write(b"exec 8>&1 9>&2\n")
                 session.process.stdin.flush()
                 with self._lock:
-                    self._shell_sessions[conversation_id] = process_id
+                    self._shell_sessions[shell_key] = process_id
             if require_strong_sandbox and not session.plan.strong:
                 raise PermissionError("persistent shell lacks the required strong sandbox")
             token = uuid.uuid4().hex
@@ -535,6 +536,8 @@ class ManagedProcessManager:
         session = self._get(process_id)
         if session.private_shell and not _private_shell:
             raise PermissionError("persistent shell output is available only through its approved command")
+        if session.private_shell:
+            self._validate_control(session, security_context)
         security_context.assert_scope(
             self.workspace_id,
             session.conversation_id,

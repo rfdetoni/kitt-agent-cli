@@ -38,7 +38,9 @@ class ExecutionSlice:
                 '{"type":"shell","content":"..."}. Do not mutate the workspace, run a build, '
                 "restate the full architecture, or return a final answer before evidence arrives.\n"
                 "AFTER EVIDENCE: do not repeat unchanged reads. Apply focused edits to the smallest "
-                "evidence-backed milestone and run verification in as few shell actions as possible."
+                "evidence-backed milestone and run verification in as few shell actions as possible. "
+                "Run validations directly: output pipelines can hide failure status. "
+                "Inspect failures and change the approach before retrying."
             )
         operations = ", ".join(self.preferred_operations)
         return (
@@ -55,7 +57,9 @@ class ExecutionSlice:
             "AFTER EVIDENCE: advance only the next smallest evidence-backed milestone. Existing files "
             "should use repo.edit_symbol or patch.apply where practical; use repo.write_file for new files "
             "or intentional complete small-file replacements. Validate meaningful milestones instead of "
-            "trying to finish the entire remaining goal in one model response."
+            "trying to finish the entire remaining goal in one model response. "
+            "Run validations directly: output pipelines can hide failure status. "
+            "Inspect failures and change the approach before retrying."
         )
 
 
