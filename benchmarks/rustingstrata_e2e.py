@@ -46,6 +46,27 @@ def common_prefix(left, right):
     return next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
 
 
+def cache_extension_checks(rows, framing_tolerance=32):
+    """Compare each measured continuation with the preceding input size.
+
+    The tolerance covers trailing template/framing tokens that a server may
+    retokenize; it is not an estimate of a cache hit when usage is absent.
+    """
+    checks = []
+    for previous, current in zip(rows, rows[1:]):
+        prior = previous.get("usage", {}).get("prompt_tokens")
+        usage = current.get("usage", {})
+        prompt = usage.get("prompt_tokens")
+        cached = usage.get("prompt_tokens_details", {}).get("cached_tokens")
+        tolerance = min(framing_tolerance, prior // 20) if type(prior) is int and prior > 0 else 0
+        valid = (type(prior) is int and type(prompt) is int and type(cached) is int
+                 and prior > 0 and 0 <= cached <= prompt and prompt >= prior)
+        checks.append({"previous_prompt_tokens": prior, "prompt_tokens": prompt,
+                       "cached_tokens": cached, "required_cached_tokens": prior - tolerance if type(prior) is int else None,
+                       "passed": bool(valid and cached >= prior - tolerance)})
+    return checks
+
+
 class Capture:
     def __init__(self, open_transport):
         self.open_transport = open_transport
@@ -215,9 +236,11 @@ def append_only_control(capture):
         body["messages"] += [assistant, {"role": "user", "content":
             "Reply only CACHE_CONTROL_READY again. Do not use tools."}]
     rows = capture.requests[start:]
-    return {"passed": all(r.get("usage", {}).get("prompt_tokens_details", {}).get("cached_tokens", 0) > 0
-                          for r in rows[1:]) and len({r["system_tools_sha256"] for r in rows}) == 1,
+    checks = cache_extension_checks(rows)
+    return {"passed": len(checks) == 2 and all(check["passed"] for check in checks)
+                      and len({r["system_tools_sha256"] for r in rows}) == 1,
             "kind": "append-only wire control; no host actions are executed by the control",
+            "framing_tolerance_tokens": 32, "framing_tolerance_fraction": 0.05, "extension_checks": checks,
             "assistant_message_sha256": message_hashes, "assistant_fields_preserved": True,
             "request_range": [start, len(capture.requests)]}
 

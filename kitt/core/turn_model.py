@@ -101,10 +101,8 @@ class TurnModelMixin:
                     ledger.configure(factor)
                 except ValueError:
                     ledger.configure(1.0)
-                # Server-exact counting when the adapter layer offers it
-                # for this profile (neutral callable; details stay in
-                # the backend). Absent/failing -> calibrated heuristic.
-                ledger.set_exact_counter(LLMClient.exact_token_counter(profile))
+                # Measured usage calibrates the ledger after generation. Avoid
+                # a separate tokenizer HTTP request for every changing prefix.
                 if len(ledgers) >= 16:
                     ledgers.pop(next(iter(ledgers)))
                 ledgers[scope] = ledger
@@ -118,14 +116,14 @@ class TurnModelMixin:
             "prompt_cache_hit_tokens",
         ):
             value = usage.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                return max(0, int(value))
+            if type(value) is int and 0 <= value <= 1_000_000_000:
+                return value
         for key in ("prompt_tokens_details", "input_tokens_details"):
             details = usage.get(key)
             if isinstance(details, dict):
                 value = details.get("cached_tokens")
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    return max(0, int(value))
+                if type(value) is int and 0 <= value <= 1_000_000_000:
+                    return value
         return None
 
     # Composition contract supplied by TurnProcessor. These annotations create
@@ -349,7 +347,8 @@ class TurnModelMixin:
                             "cached_tokens": cached_tokens,
                             "prompt_tokens": measured,
                             "completion_tokens": provider_usage.get("completion_tokens"),
-                            "new_prefill_tokens": max(0, measured - cached_tokens) if type(measured) is int else None,
+                            "new_prefill_tokens": (measured - cached_tokens
+                                if type(measured) is int and 0 <= cached_tokens <= measured else None),
                             "timings": provider_usage.get("timings", {}),
                             "request_id": request_id,
                             "prefix_tokens": prefix_tokens,
@@ -375,8 +374,8 @@ class TurnModelMixin:
         estimated_input_cost = 0.0
         budget_stage = str(route or "execution")
         if not is_proxy:
-            # The turn's own input projection (calibrated ledger / exact
-            # tokenize). It reserves budget when a wallet exists and is
+            # The turn's own calibrated input projection reserves budget
+            # when a wallet exists and is
             # passed to the client so Ollama num_ctx can be sized on
             # demand from this same estimate, not a second one.
             estimated_input = token_ledger.estimate_request(

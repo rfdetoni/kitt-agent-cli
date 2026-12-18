@@ -300,6 +300,8 @@ class TurnProcessorDecompositionTests(unittest.TestCase):
             77,
         )
         self.assertIsNone(TurnModelMixin._cached_prompt_tokens({}))
+        for value in (-1, float("nan"), float("inf"), True):
+            self.assertIsNone(TurnModelMixin._cached_prompt_tokens({"cached_tokens": value}))
 
     def test_finalization_is_owned_by_dedicated_phase_mixin(self):
         self.assertTrue(issubclass(TurnProcessor, TurnFinalizationMixin))

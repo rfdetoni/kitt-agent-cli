@@ -42,7 +42,7 @@ _TOKEN_COUNT_KEYS = frozenset({
 
 def redact_value(value: Any, key: str = "") -> Any:
     # Counter names contain "token" but only bounded integers are telemetry.
-    if key in _TOKEN_COUNT_KEYS and type(value) is int and 0 <= value <= 1_000_000_000:
+    if key in _TOKEN_COUNT_KEYS and (value is None or (type(value) is int and 0 <= value <= 1_000_000_000)):
         return value
     if key and _SENSITIVE_KEY.search(key):
         return "[REDACTED]"

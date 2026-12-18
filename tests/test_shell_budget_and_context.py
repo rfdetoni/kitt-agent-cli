@@ -216,14 +216,14 @@ def test_shell_first_contracts_omit_legacy_json_tool_prose():
     assert RuntimeConfig().max_model_calls_per_turn == 16
 
 
-def _run_shell_loop_for_window(tmp_path: Path, *, context_window: int, max_output_tokens: int, payload_reps: int):
+def _run_shell_loop_for_window(tmp_path: Path, *, context_window: int, max_output_tokens: int, payload_reps: int, first_action: str = "cat one.txt", snapshots_seen=None):
     history = HistoryService(str(tmp_path))
     conv = history.new_conversation()["id"]
     artifacts = ArtifactStore(str(tmp_path), history.db)
 
     seen_batches: list[list[dict[str, str]]] = []
     responses = [
-        ShellResponse('{"type":"shell","content":"cat one.txt"}'),
+        ShellResponse(json.dumps({"type": "shell", "content": first_action})),
         ShellResponse('{"type":"shell","content":"cat two.txt"}'),
         ShellResponse('{"type":"shell","content":"cat three.txt"}'),
         ShellResponse('{"type":"shell","content":"cat four.txt"}'),
@@ -251,6 +251,8 @@ def _run_shell_loop_for_window(tmp_path: Path, *, context_window: int, max_outpu
     try:
         def fake_stream(_client, messages, *_a, **_kw):
             seen_batches.append([dict(m) for m in messages])
+            if snapshots_seen is not None:
+                snapshots_seen.append(processor._execution_message_snapshots[cmd.turn_id])
             yield responses.pop(0), None
 
         def fake_execute(_name, args, **_kw):
@@ -306,6 +308,42 @@ def test_tool_loop_compaction_respects_context_pressure_thresholds(tmp_path):
     assert any("[KITT TOOL RECEIPT]" in c for c in final_contents)
     assert any("TAG_three" in c for c in final_contents)
     assert "TAG_four" in mid_batches[-1][-1]["content"]
+
+
+def test_large_executed_action_remains_in_confirmed_prefix_without_pressure(tmp_path):
+    action = "cat one.txt # " + "explanation " * 300
+    batches = _run_shell_loop_for_window(
+        tmp_path, context_window=65536, max_output_tokens=4096,
+        payload_reps=10, first_action=action,
+    )
+    assert len(batches) == 5
+    first_confirmed = batches[1]
+    assert any(action in message["content"] for message in first_confirmed)
+    for batch in batches[2:]:
+        assert batch[:len(first_confirmed)] == first_confirmed
+
+
+def test_pressure_compaction_does_not_rewrite_previous_snapshot(tmp_path):
+    snapshots = []
+    batches = _run_shell_loop_for_window(
+        tmp_path, context_window=4096, max_output_tokens=1024,
+        payload_reps=175, snapshots_seen=snapshots,
+    )
+    assert any("[KITT TOOL RECEIPT]" in m["content"] for m in batches[-1])
+    assert any("TAG_one" in m["content"] for m in snapshots[1])
+    assert not any("[KITT TOOL RECEIPT]" in m["content"] for m in snapshots[1])
+
+
+def test_tool_context_trace_records_metadata_not_output(tmp_path, monkeypatch):
+    from kitt.core import turn_tool_loop
+
+    captured = []
+    monkeypatch.setattr(turn_tool_loop, "trace_event", lambda _logger, event, **data:
+                        captured.append(data) if event == "tool_loop.context_after_tool" else None)
+    _run_shell_loop_for_window(tmp_path, context_window=16384, max_output_tokens=4096, payload_reps=10)
+    assert captured
+    assert all(isinstance(row["output_for_model"], dict) for row in captured)
+    assert "TAG_one" not in json.dumps(captured)
 
 
 def test_compress_output_preserves_shell_reads_within_token_budget():
@@ -511,7 +549,8 @@ def test_retain_tool_output_shell_wire_avoids_artifacts_hydrate(tmp_path):
         )
         assert shell_ret.retained
         assert "artifacts.hydrate" not in shell_ret.preview
-        assert "sed -n A,Bp" in shell_ret.preview
+        assert "not accessible through shell" in shell_ret.preview
+        assert "Re-run" not in shell_ret.preview
 
         std_ret = retain_tool_output(
             big,

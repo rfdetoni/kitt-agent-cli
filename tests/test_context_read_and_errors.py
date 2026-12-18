@@ -229,6 +229,33 @@ def test_rebudget_folds_middle_messages_with_artifact_recovery(tmp_path):
         history.close()
 
 
+def test_rebudget_keeps_active_messages_if_recovery_store_fails(tmp_path):
+    import pytest
+    from kitt.application.project_budget import PromptTooLargeError
+
+    class BrokenStore:
+        def put(self, *args, **kwargs):
+            raise OSError("storage unavailable")
+
+    profile = ModelProfile(backend="ollama", model="local", context_window=2048, max_output_tokens=256)
+    processor = build_turn_processor(str(tmp_path), config=RuntimeConfig(history_enabled=False, persistence_enabled=False))
+    processor.artifact_store = BrokenStore()
+    messages = ([{"role": "user", "content": "Keep the objective"},
+                 {"role": "assistant", "content": "Acknowledged"}]
+                + [{"role": "assistant", "content": f"evidence {i} " * 350} for i in range(5)]
+                + [{"role": "assistant", "content": "last action"},
+                   {"role": "user", "content": "new evidence"}])
+    before = [dict(message) for message in messages]
+    try:
+        with pytest.raises(PromptTooLargeError, match="could not be retained"):
+            processor._rebudget_execution_messages(messages, "system", profile,
+                                                  conversation_id="conv", turn_id="turn")
+        assert messages == before
+    finally:
+        processor.close()
+        processor.registry.close()
+
+
 def test_fallback_shell_output_compaction_strips_ansi_dedups_and_bounds_budget():
     from kitt.native.fallback import compress_output
 

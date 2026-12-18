@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 import pytest
 from kitt.adapters.providers.privacy import profile_processing_is_local
+from kitt.domain.local_model import is_local_profile
 from kitt.adapters.providers.http_security import TransportCancellation, TransportCancelled, cancellation_scope, secure_urlopen
 from kitt.application.context_envelope import ContextEnvelopeBuilder
 from kitt_protocol import ContextKind, ContextTrust, ContextStability
@@ -43,6 +44,17 @@ def test_gateway_bind_address_never_implies_local_processing():
     assert profile_processing_is_local(SimpleNamespace(backend='ollama', base_url='http://127.0.0.1:11434'))
     assert not profile_processing_is_local(SimpleNamespace(backend='lmstudio', base_url=''))
     assert not profile_processing_is_local(SimpleNamespace(backend='ollama', protocol='openai-chat-completions', base_url=''))
+
+
+@pytest.mark.parametrize('url', [
+    'http://localhost:80@remote.example',
+    'http://127.0.0.1:80@remote.example',
+    'http://[::1]:80@remote.example',
+])
+def test_local_model_budget_does_not_trust_url_userinfo(url):
+    profile = SimpleNamespace(backend='ollama', base_url=url)
+    assert not is_local_profile(profile)
+    assert not profile_processing_is_local(profile)
 
 
 def test_user_surface_action_uses_canonical_validation_without_wrapper_approval(tmp_path):

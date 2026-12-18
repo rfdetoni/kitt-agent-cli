@@ -3,7 +3,7 @@ import io
 import json
 from urllib.request import Request
 
-from benchmarks.rustingstrata_e2e import Capture, ENDPOINT, append_only_control, common_prefix
+from benchmarks.rustingstrata_e2e import Capture, ENDPOINT, append_only_control, cache_extension_checks, common_prefix
 
 
 def test_capture_records_wire_identity_usage_and_sse_without_reasoning():
@@ -49,7 +49,7 @@ def test_append_only_control_preserves_actual_assistant_fields_without_persistin
         events = [
             {"choices": [{"delta": {"reasoning_content": "PRIVATE_CONTROL_REASONING"}}]},
             {"choices": [{"delta": {"content": "CACHE_CONTROL_READY"}, "finish_reason": "stop"}]},
-            {"usage": {"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 80}}},
+            {"usage": {"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 98}}},
         ]
         return io.BytesIO(b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in events) + b"data: [DONE]\n\n")
 
@@ -65,3 +65,16 @@ def test_append_only_control_preserves_actual_assistant_fields_without_persistin
         assert after["messages"][-2] == {"role": "assistant", "content": "CACHE_CONTROL_READY",
                                        "reasoning_content": "PRIVATE_CONTROL_REASONING"}
     assert "PRIVATE_CONTROL_REASONING" not in json.dumps(capture.requests)
+
+
+def test_cache_extension_rejects_early_divergence_and_missing_measurements():
+    def row(prompt, cached):
+        return {"usage": {"prompt_tokens": prompt, "prompt_tokens_details": {"cached_tokens": cached}}}
+
+    # Same system prefix can survive an earlier conversation change while most
+    # of the previous request no longer matches the server's cached prefix.
+    assert cache_extension_checks([row(1000, 0), row(1200, 990)])[0]["passed"]
+    assert not cache_extension_checks([row(1000, 0), row(1200, 100)])[0]["passed"]
+    assert not cache_extension_checks([row(1000, 0), row(1200, None)])[0]["passed"]
+    assert not cache_extension_checks([row(1000, 0), row(1200, 1201)])[0]["passed"]
+    assert not cache_extension_checks([row(33, 0), row(50, 1)])[0]["passed"]
