@@ -739,7 +739,7 @@ class TurnContextMixin:
                 if _shell_skills
                 else f"{s.name}: {s.description[:_skill_desc_cap]} (read with skill.call name={s.name}, mode=read)"
             )
-            for s in selected_skills
+            for s in sorted(selected_skills, key=lambda s: str(s.name))
         ) if selected_skills else ""
 
         return context_map_str, explicit_str, agents_str, skills_str, context_blocks, explicit_items, build_stats, needs_project_context
@@ -1081,11 +1081,12 @@ class TurnContextMixin:
             ),
             source="workspace-skills",
             trust=ContextTrust.UNTRUSTED_WORKSPACE,
-            stability=ContextStability.SESSION,
+            stability=ContextStability.TURN,
             priority=78,
             recovery=RecoveryMode.SOURCE_REF,
-            cache_region=CacheRegion.SESSION_PREFIX,
-            lifecycle="session",
+            cache_region=CacheRegion.LIVE_ZONE,
+            lifecycle="turn",
+            ttl_turns=1,
         )
         builder.add(
             ContextKind.PROJECT_GUIDELINE,
@@ -1117,11 +1118,12 @@ class TurnContextMixin:
             ),
             source="formatting-policy",
             trust=ContextTrust.UNTRUSTED_WORKSPACE,
-            stability=ContextStability.SESSION,
+            stability=ContextStability.TURN,
             priority=80,
             recovery=RecoveryMode.RECOMPUTE,
-            cache_region=CacheRegion.SESSION_PREFIX,
-            lifecycle="session",
+            cache_region=CacheRegion.LIVE_ZONE,
+            lifecycle="turn",
+            ttl_turns=1,
         )
         builder.add(
             ContextKind.FILE_EVIDENCE,

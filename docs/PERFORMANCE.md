@@ -1279,3 +1279,41 @@ Measured against local RustingStrata 1.8.1 serving `Qwen4-35B-A3B-abliterated-UD
   - **Arm B (`shell` v3, post-fix):** **3/4 passed** (`TurnCompleted` in **4/4** trials; `0` `TurnBlocked`; pre-fix v1 was `0/4` `TurnBlocked` loop), `11/11` valid reads, `4/4` valid writes, `0` hallucinations (`0%`), `0` policy violations, `33,004` measured prompt tokens (`27,045` cached), `424` completion tokens (**4.48x fewer**), `80,887.56 ms` (**3.83x faster**). `string_norm` failed `unittest` on an IQ2_XS coding error (`'foo--bar' != 'foo-bar'`).
   - **Arm C (Q4 quant):** `UNOBSERVED` (39 GB model vs 26 GiB RAM host limit).
 - **Decision:** Do **not** promote `shell` (JSON remains default; `LearnService` `shell-facade-v3` verdict `REGRESSION` on `validation` `3/4` vs `4/4`, `HarnessEvolutionService` `hint_6692871ca92a4d2ba6f756c1c2616a90` `REGRESSING`). Phase 6 LoRA not triggered (`0% <= 5%`). See `docs/SHELL_FACADE.md`.
+# Prefix preservation and cache-control limits
+
+The turn loop keeps completed action messages unchanged until context pressure
+or overflow invokes the existing receipt/projection path. This avoids replacing
+an action immediately after execution, when it is already part of a provider
+request. Retry snapshots copy message dictionaries so later in-place receipt
+replacement cannot change a previously captured snapshot. Pressure-driven
+compaction and rebudgeting can still rewrite the active projection; this is not
+yet an immutable incremental session projection.
+When projection must remove messages, it now requires a retained recovery copy
+and a summary that fits; failure leaves the original active messages in place.
+Recovery copies subject to secret redaction are labelled accordingly. A tool
+result with no remaining input budget blocks rather than becoming empty.
+
+The turn's ledger uses estimates calibrated from server-reported usage instead
+of calling `/tokenize` for each changing transcript. Direct exact-tokenizer
+access remains available for explicit measurements. If cache usage exceeds the
+reported prompt size, new prefill is unknown rather than zero.
+
+The live RustingStrata append-only control requires each continuation to report
+at least the previous prompt token count less the smaller of 32 tokens or 5%.
+This allowance covers possible template framing differences; it is a test
+tolerance, not a measurement of actual matching tokens. Missing or inconsistent
+usage fails the control. This control does not establish performance gains or
+prove that a session protocol exists.
+
+At main `c39e4529fe9f29ffc7db8c1e6d77e53e5266351e`, `benchmarks/token_regression.py --check`
+now gates `new_input_tokens <= 30%` of baseline (`17,241 <= 34,275`), cumulative
+`input_tokens <= baseline` (`107,070 <= 114,250`), and zero `prefix_divergences` within
+a turn, because append-only KV-cache preservation keeps written file payloads in the
+reusable prefix. These are host estimates, not measured prefill or KV hits. No live
+server comparison was performed for this change.
+
+`benchmarks/token_regression.py` now also reports `reusable_prefix_tokens_per_round`,
+`new_input_tokens` (17,241 on the 10-round workload), and `prefix_divergences` via
+`first_divergent_message_index`. `benchmarks/kitt_inference_e2e.py` adds `--fixture`
+offline verification and explicit `--live` runs (no hardcoded endpoint); real GPU and
+LAN multi-host benchmarks remain **NOT MEASURED** until integrated with live servers.

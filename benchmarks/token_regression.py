@@ -140,13 +140,38 @@ def run_benchmark():
     def prefix_hash(request):
         return hashlib.sha256(canonical([request["system_prompt"], request["tools"]]).encode()).hexdigest()
 
+    from kitt.domain.context_projection import first_divergent_message_index
+
     per_round = [TokenCounter.count_tokens(r["system_prompt"]) +
                  TokenCounter.count_messages(r["messages"]).count +
                  TokenCounter.count_tokens(canonical(r["tools"])) for r in requests]
+    reusable_prefix = [0]
+    new_input_per_round = [per_round[0]] if per_round else []
+    divergences = []
+    for prev_req, cur_req, cur_tokens in zip(requests, requests[1:], per_round[1:]):
+        if prefix_hash(prev_req) != prefix_hash(cur_req):
+            div_idx = 0
+            reused = 0
+        else:
+            div_idx = first_divergent_message_index(prev_req["messages"], cur_req["messages"])
+            kept = cur_req["messages"][:div_idx] if div_idx is not None else prev_req["messages"]
+            reused = (
+                TokenCounter.count_tokens(cur_req["system_prompt"])
+                + TokenCounter.count_messages(kept).count
+                + TokenCounter.count_tokens(canonical(cur_req["tools"]))
+            )
+        divergences.append(div_idx)
+        reusable_prefix.append(reused)
+        new_input_per_round.append(max(0, cur_tokens - reused))
+
     return {"workload": {"model_calls": len(requests), "tool_calls": 9, "files": 5,
                          "written_bytes": len(content.encode()) * 5},
             "token_method": "host-estimate/calibrated-v1; includes native schemas",
             "input_tokens": sum(per_round), "tokens_per_round": per_round,
+            "reusable_prefix_tokens_per_round": reusable_prefix,
+            "new_input_tokens": sum(new_input_per_round),
+            "new_input_tokens_per_round": new_input_per_round,
+            "prefix_divergences": divergences,
             "prefix_sha256": [prefix_hash(r) for r in requests],
             "followup_prefix_sha256": [prefix_hash(r) for r in followup_requests],
             "system_tokens_per_round": [TokenCounter.count_tokens(r["system_prompt"]) for r in requests],
@@ -175,8 +200,12 @@ def main():
         failures = []
         if result["workload"] != baseline["workload"]:
             failures.append("benchmark workload changed")
-        if result["input_tokens"] > baseline["input_tokens"] * 0.30:
-            failures.append("input tokens exceed 30% of baseline")
+        if result["new_input_tokens"] > baseline["input_tokens"] * 0.30:
+            failures.append("new input tokens exceed 30% of baseline")
+        if result["input_tokens"] > baseline["input_tokens"]:
+            failures.append("cumulative input tokens exceed baseline")
+        if any(div is not None for div in result["prefix_divergences"]):
+            failures.append("message prefix diverged within turn")
         if len(set(result["prefix_sha256"] + result["followup_prefix_sha256"])) != 1:
             failures.append("system + native tools prefix changed within/between turns")
         if max(result["system_tokens_per_round"]) > 800:
