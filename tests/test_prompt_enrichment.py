@@ -166,6 +166,12 @@ def test_semantic_filter_single_call_enrichment_and_boundaries():
     assert calls[0]["messages"] == [{"role": "user", "content": "adicione testes"}]
     assert res_plain.task.enriched_brief == ""
 
+    calls.clear()
+    no_schema = ModelProfile(backend="local", model="qwen4", supports_json=False)
+    result = SemanticFilter(no_schema, _FakeLLM("")).filter_and_plan("adicione testes")
+    assert result.source == "LLM"
+    assert calls[0]["response_schema"] is None
+
     proxy_profile = ModelProfile(backend="kitt-reverse-proxy", model="proxy-chat")
     proxy_res = SemanticFilter(proxy_profile).filter_and_plan("melhore auth", enrich_prompt=True)
     assert proxy_res.source == "LLM_FIRST"

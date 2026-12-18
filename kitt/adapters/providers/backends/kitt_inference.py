@@ -781,9 +781,9 @@ class KittInferenceAdapter:
             self._delete_session_best_effort(c.origin, c.session_id, api_key=api_key, ca_file=ca_file)
         close_pooled_connections()
 
-    def _validate_request_capabilities(self, request: LLMRequest, props: InferenceProps) -> Dict[str, Any]:
+    def _validate_request_capabilities(self, request: LLMRequest, props: InferenceProps, *, session: bool = True) -> Dict[str, Any]:
         caps = props.capabilities
-        limits = props.session_limits
+        limits = props.session_limits if session else {}
         generation: Dict[str, Any] = {
             "temperature": request.temperature,
             "stream": True,
@@ -1176,14 +1176,18 @@ class KittInferenceAdapter:
             ca_file=ca_file,
             expected_server_id=expected_server_id,
         )
-        generation = self._validate_request_capabilities(request, props)
+        protocols = set(props.session_protocols)
+        # The current kitt-session/1 server has a narrower, experimental wire
+        # contract; use its advertised full-chat endpoint for normal agent turns.
+        full_chat = props.capabilities.get("full_chat") is True or "full_chat" in protocols
+        use_session = "incremental_v1" in protocols or ("kitt-session/1" in protocols and not full_chat)
+        generation = self._validate_request_capabilities(request, props, session=use_session)
         meta = request.request_metadata or {}
         if meta.get("stream") is False:
             generation["stream"] = False
         use_stream = bool(generation.get("stream", True))
 
-        protocols = set(props.session_protocols)
-        if "incremental_v1" in protocols or "kitt-session/1" in protocols:
+        if use_session:
             yield from self._stream_incremental_v1(
                 request,
                 origin=origin,
@@ -1195,7 +1199,7 @@ class KittInferenceAdapter:
                 timeout=timeout,
             )
             return
-        if "full_chat" in protocols or props.capabilities.get("full_chat") is True:
+        if full_chat:
             yield from self._stream_full_chat(
                 request,
                 origin=origin,
@@ -1410,7 +1414,7 @@ class KittInferenceAdapter:
                     raise
                 self._wait_or_sleep(delay, token)
             except ProviderConnectionError:
-                if replayed_drop:
+                if session_id is None or replayed_drop:
                     raise
                 replayed_drop = True
                 delay = random.uniform(0.02, 0.1)
@@ -1465,8 +1469,6 @@ class KittInferenceAdapter:
             **generation,
         }
         body_bytes = _canonical_json_bytes(payload)
-        self._check_body_and_message_limits(body_bytes, msgs, props.session_limits)
-        max_body = props.session_limits.get("max_body_bytes") or _DEFAULT_BODY_CAP
         result = self._send_with_single_replay(
             url=f"{origin}/v1/chat/completions",
             body_bytes=body_bytes,
@@ -1476,7 +1478,7 @@ class KittInferenceAdapter:
             api_key=request.api_key,
             ca_file=ca_file,
             use_stream=use_stream,
-            max_body=max(max_body, _DEFAULT_BODY_CAP),
+            max_body=_DEFAULT_BODY_CAP,
             deadline=deadline,
             timeout=timeout,
             cursor_key=None,

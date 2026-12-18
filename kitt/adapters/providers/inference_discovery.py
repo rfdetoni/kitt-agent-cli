@@ -105,6 +105,14 @@ def _format_origin(host: str, port: int, *, tls: bool) -> str:
     return f"{scheme}://{clean}:{port}"
 
 
+def _valid_http_address(address: str, port: int, validate: Callable[[str], str]) -> bool:
+    try:
+        validate(_format_origin(address, port, tls=False))
+        return True
+    except ValueError:
+        return False
+
+
 def parse_mdns_service_record(
     *,
     instance_name: str,
@@ -123,11 +131,14 @@ def parse_mdns_service_record(
     txt = _decode_txt(properties)
     if txt.get("v") != "1":
         return None, f"{instance_name}: unsupported TXT version {txt.get('v')!r}"
-    server_id = txt.get("id", "")
+    server_id = txt.get("uuid") or txt.get("id", "")
+    if txt.get("uuid") and txt.get("id") and txt["uuid"] != txt["id"]:
+        return None, f"{instance_name}: conflicting TXT server ids"
     if not _is_valid_uuid(server_id):
         return None, f"{instance_name}: missing/invalid TXT server id"
-    if txt.get("tls") != "1":
-        return None, f"{instance_name}: refusing non-TLS mDNS advertisement (tls={txt.get('tls')!r})"
+    if txt.get("tls") not in {"0", "1"}:
+        return None, f"{instance_name}: invalid TLS advertisement (tls={txt.get('tls')!r})"
+    tls = txt["tls"] == "1"
 
     valid_addrs = tuple(
         a for a in addresses
@@ -135,6 +146,12 @@ def parse_mdns_service_record(
     )
     if not valid_addrs:
         return None, f"{instance_name}: no permitted LAN/link-local addresses"
+    if not tls:
+        from kitt.adapters.providers.endpoint_security import inference_endpoint_origin
+
+        valid_addrs = tuple(a for a in valid_addrs if _valid_http_address(a, port, inference_endpoint_origin))
+        if not valid_addrs:
+            return None, f"{instance_name}: no permitted private HTTP address"
 
     clean_server = (server or "").strip().rstrip(".")
     if not clean_server:
@@ -149,12 +166,12 @@ def parse_mdns_service_record(
             host=clean_server,
             port=port,
             addresses=valid_addrs,
-            tls=True,
+            tls=tls,
             version="1",
             server_id=server_id.strip(),
             boot_id=boot_id,
             ttl_seconds=ttl,
-            origin_candidate=_format_origin(clean_server, port, tls=True),
+            origin_candidate=_format_origin(clean_server if tls else valid_addrs[0], port, tls=tls),
             discovered_at=ts,
         ),
         None,

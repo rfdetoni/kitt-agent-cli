@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.1.3 — KITT Inference LAN compatibility
+
+- Use full-chat inference for servers advertising the experimental `kitt-session/1` alongside full chat, and avoid replaying stateless generation after connection failure.
+- Discover keyless HTTP servers on private IPs and accept the server's mDNS UUID field; retain explicit origin trust and optional origin-bound credentials.
+- Validate semantic context responses locally when the context provider does not support constrained JSON output.
+
 ## 2.1.2 — shell context compaction, output retention and call budgeting
 
 - Prevent recursive bullet/header noise in `CompactionService._working_state`, skip host/folded markers, filter truncated path fragments, and cap folded-context artifacts (`max_artifacts=20`) in `_fold_middle_messages`.

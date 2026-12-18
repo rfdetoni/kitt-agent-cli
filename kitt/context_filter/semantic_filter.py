@@ -278,11 +278,12 @@ class SemanticFilter:
             messages = [{"role": "user", "content": user_content}]
             kwargs: dict[str, Any] = {
                 "system_prompt": system_prompt,
-                "response_format": "json",
-                "response_schema": SEMANTIC_TASK_SCHEMA,
                 "session_key": session_key,
                 "think": False,
             }
+            if self.profile.supports_json:
+                kwargs["response_format"] = "json"
+                kwargs["response_schema"] = SEMANTIC_TASK_SCHEMA
             if attempt_callback is not None:
                 kwargs["attempt_callback"] = attempt_callback
             if usage_callback is not None:

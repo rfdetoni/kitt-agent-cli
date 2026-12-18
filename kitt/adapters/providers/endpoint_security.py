@@ -71,12 +71,18 @@ def inference_endpoint_origin(url: str) -> str:
     if parsed.scheme.lower() == "http":
         host = (parsed.hostname or "").lower()
         try:
-            loopback = ipaddress.ip_address(host).is_loopback
+            ip = ipaddress.ip_address(host)
+            loopback = ip.is_loopback or (
+                isinstance(ip, ipaddress.IPv4Address)
+                and any(ip in ipaddress.ip_network(cidr) for cidr in (
+                    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"
+                ))
+            )
         except ValueError:
             # A DNS name may resolve differently between validation and connection.
             loopback = False
         if not loopback:
-            raise ValueError("KITT Inference HTTP requires an explicit loopback IP")
+            raise ValueError("KITT Inference HTTP requires an explicit loopback or private IPv4 address")
     return origin
 
 
@@ -407,8 +413,6 @@ def resolve_endpoint_credential(
         if raw_secret or (credential_ref and credential_ref != expected_ref):
             raise ProviderAuthError("KITT Inference credentials must be bound to the endpoint origin")
         secret = auth_service.resolve(expected_ref)
-        if not secret and not origin.startswith("http://"):
-            raise ProviderAuthError("No credential is bound to this KITT Inference endpoint")
         return secret
 
     endpoint_policy.assert_trusted(pid, base_url)

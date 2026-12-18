@@ -5,13 +5,13 @@
 - **Provider ID**: `kitt-inference` (`KITT Inference`), protocol `kitt-inference` in `kitt/adapters/providers/catalog.py`.
 - **Trust & Egress Isolation**:
   - `kitt/domain/local_model.py` separates physical locality (`is_local_profile`, loopback only) from local-model prompt/sampling budgets (`uses_local_model_budget`). LAN servers traverse the network and NEVER inherit loopback privacy or RustingStrata trust.
-  - `kitt/adapters/providers/endpoint_security.py` (`inference_endpoint_origin`, `inference_credential_ref`, `ProviderEndpointTrustStore`) normalizes root or `/v1` origins, rejects userinfo/query/fragment/arbitrary paths/redirects, enforces HTTPS on LAN (HTTP allowed only on explicit loopback IP), and scopes credentials to `auth:kitt-inference-<sha256(origin)>`.
+  - `kitt/adapters/providers/endpoint_security.py` (`inference_endpoint_origin`, `inference_credential_ref`, `ProviderEndpointTrustStore`) normalizes root or `/v1` origins, rejects userinfo/query/fragment/arbitrary paths/redirects, allows HTTP only on literal loopback or RFC 1918 IPv4 addresses, and scopes optional credentials to `auth:kitt-inference-<sha256(origin)>`.
   - `kitt/adapters/providers/failover.py` keys `ProviderCircuitPool` by `(backend, normalized_origin, model)` with injectable monotonic clock and refuses implicit failover from `kitt-inference` to SaaS or other origins.
 - **Registry, Discovery & Selection**:
   - `kitt/adapters/providers/inference_registry.py`: atomic, lock-protected config (`inference-servers.json`, 0600, owner/symlink-checked) storing alias, canonical origin, verified `server_id`, origin-bound `credential_ref`, CA path, `auto_allowed`, `allowed_models`, `allowed_workspaces`, `priority`, and limits.
   - `kitt/adapters/providers/inference_discovery.py`: lazy-loaded DNS-SD mDNS (`_kitt-inference._tcp.local.`) using `zeroconf>=0.132.2`.
     - **Dependency justification**: `zeroconf` is pure-Python/cross-platform (Linux/macOS/Windows), requires no system daemon (unlike Avahi/D-Bus), supports IPv4/IPv6, avoids custom raw DNS packet parsing in Python, and is imported lazily inside `discover_kitt_inference_servers()` so CLI startup (`kitt --help`) incurs 0 extra KITT/zeroconf modules and 0 ms startup overhead.
-    - Rejects non-TLS (`tls!=1`), invalid `v!=1`, non-UUID `id`, loopback (unless explicitly enabled), and cloud metadata (`169.254.0.0/16`, `fd00:ec2::254`, `100.100.100.200`). Distinguishes `boot_id` restarts, IP changes, and `server_id` collisions.
+    - Accepts `id` or `uuid` TXT identities and HTTP advertisements only when a permitted literal private IPv4 address is available. Rejects invalid versions or UUIDs, loopback (unless explicitly enabled), and cloud metadata. Distinguishes `boot_id` restarts, IP changes, and `server_id` collisions. Discovery does not grant trust; register an origin before using it.
   - `kitt/domain/inference_selection.py`: deterministic host selection (`RTT + queue + prefill + decode` in seconds), workspace/model/fingerprint/context/capability filtering, active conversation affinity, pinned fail-closed diagnostics, stale/missing telemetry fallback, and local slot reservations.
 
 ## CLI & TUI Setup
@@ -28,7 +28,9 @@ kitt inference doctor --probe
 kitt inference remove gpu-sala
 ```
 
-Secrets are accepted via `--api-key-stdin`, `--api-key-env`, private reference (`--credential-ref`), or hidden interactive prompt (`getpass`). Secrets are never written into `inference-servers.json`, `.kitt-router.json`, CLI JSON output, or TUI history. Removing a server unlinks trust if unreferenced, closes sessions/pooled sockets, and preserves shared secrets.
+Secrets are accepted via `--api-key-stdin`, `--api-key-env`, or private reference (`--credential-ref`). Secrets are never written into `inference-servers.json`, `.kitt-router.json`, CLI JSON output, or TUI history. Removing a server unlinks trust if unreferenced, closes sessions/pooled sockets, and preserves shared secrets.
+
+For a server without a key, register its literal private IP with `kitt inference add --name gpu-sala --url http://192.168.1.10:8080`. The server must advertise mDNS for discovery; direct registration also works.
 
 In TUI: `/inference [discover|add|test|models|use|auto|enable|disable|remove]`.
 
@@ -45,6 +47,8 @@ No local `kitt-inference` server repo checkout was present during implementation
 - `POST /v1/sessions/{id}/cancel` -> `{"request_id"}` -> `202` pending or `200` terminal commit-win.
 - `DELETE /v1/sessions/{id}` -> closes owner session (`403` for other principal, `410` expired).
 - Conformance vectors verified offline in `tests/test_kitt_inference_contract.py`: **C01–C10**.
+
+The server's `main` at `6d636b497745a107b8279d98f2ed54b8f5b1c894` advertises `kitt-session/1` and `full_chat` when a model is loaded, despite the README describing sessions as experimental. Its session creation returns `id` instead of `session_id` and generation accepts a restricted message and parameter set. The client therefore uses full chat when both are advertised, and does not apply session-only limits to full-chat requests. The vectors above describe the controlled fixture, not verified behavior of the current server. Live inference and two-host connectivity remain unverified.
 
 ## Reproducible Two-Host Integration & Acceptance Runbook (R01–R12)
 

@@ -18,6 +18,18 @@ from kitt.domain.inference_selection import (
 )
 
 
+def test_mdns_accepts_server_uuid_txt_and_rejects_conflicting_ids():
+    server_id = str(uuid.uuid4())
+    record = dict(instance_name="KITT", server="node.local.", port=8443,
+                  addresses=["192.168.100.51"],
+                  properties={b"v": b"1", b"tls": b"1", b"uuid": server_id.encode()})
+    server, error = parse_mdns_service_record(**record)
+    assert error is None and server.server_id == server_id
+    record["properties"][b"id"] = str(uuid.uuid4()).encode()
+    server, error = parse_mdns_service_record(**record)
+    assert server is None and "conflicting" in error
+
+
 def test_mandatory_selection_math_and_conversation_affinity():
     cand_a = InferenceCandidate(
         name="srv-a",
@@ -128,12 +140,12 @@ def test_mdns_parsing_validation_collisions_and_ttl():
     assert is_permitted_lan_address("192.168.1.40")
     assert is_permitted_lan_address("fe80::1%eth0")
 
-    # Reject non-TLS or missing version/UUID
+    # Plain HTTP is limited to literal private addresses, never the advertised hostname.
     rec, err = parse_mdns_service_record(
         instance_name="gpu-1", server="gpu.local.", port=8443,
         addresses=["192.168.1.40"], properties={b"v": b"1", b"id": sid.encode(), b"tls": b"0"},
     )
-    assert rec is None and "non-TLS" in str(err)
+    assert err is None and rec.origin_candidate == "http://192.168.1.40:8443"
 
     now = [100.0]
 

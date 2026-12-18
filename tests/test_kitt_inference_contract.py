@@ -24,6 +24,7 @@ from kitt.domain.providers import (
     LLMRequest,
     ProviderAuthError,
     ProviderCapabilityError,
+    ProviderConnectionError,
     ProviderContextOverflowError,
     ProviderOutputLimitError,
     ProviderProtocolError,
@@ -740,6 +741,45 @@ def test_kitt_session_alias_routes_to_incremental(tmp_path, monkeypatch):
         adapter.close()
         srv.shutdown()
         srv.server_close()
+
+
+def test_current_server_prefers_full_chat_over_experimental_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "home"))
+    state = _MockInferenceState(
+        protocols=["kitt-session/1"],
+        capabilities=["sse", "full_chat"],
+        limits={"max_messages": 1, "max_output_tokens": 1, "max_body_bytes": 16},
+    )
+    srv, origin = _start_server(state)
+    adapter = KittInferenceAdapter()
+    try:
+        out = "".join(adapter.stream(_make_req(origin, [{"role": "user", "content": "hi"}])))
+        assert out == "full-chat-ok"
+        assert len(state.full_chat_calls) == 1
+        assert not state.sessions
+    finally:
+        adapter.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_full_chat_connection_drop_is_not_replayed(monkeypatch):
+    adapter = KittInferenceAdapter(clock=lambda: 0.0)
+    calls = []
+
+    def disconnected(**kwargs):
+        calls.append(kwargs)
+        raise ProviderConnectionError("connection dropped")
+
+    monkeypatch.setattr(adapter, "_execute_sse_or_json", disconnected)
+    with pytest.raises(ProviderConnectionError):
+        adapter._send_with_single_replay(
+            url="http://127.0.0.1/v1/chat/completions", body_bytes=b"{}",
+            request_id="chat-1", session_id=None, origin="http://127.0.0.1",
+            api_key=None, ca_file=None, use_stream=True, max_body=1024,
+            deadline=10, timeout=10, cursor_key=None,
+        )
+    assert len(calls) == 1
 
 
 def test_reasoning_budget_for_effort_boundaries():

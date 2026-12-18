@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
 import sys
@@ -62,11 +61,6 @@ def _resolve_secret_for_add(
                 auth_service.login(expected_ref.removeprefix("auth:"), resolved, method="api_key")
                 return expected_ref
 
-    if origin.startswith("https://") and sys.stdin.isatty():
-        secret = getpass.getpass(f"Token for {origin} (hidden): ").strip()
-        if secret:
-            auth_service.login(expected_ref.removeprefix("auth:"), secret, method="api_key")
-            return expected_ref
     return expected_ref if origin.startswith("https://") or credential_ref else None
 
 
@@ -93,7 +87,7 @@ def _probe_candidate(
             credential_ref=entry.get("credential_ref"),
             policy=trust_store,
         )
-        has_cred = bool(api_key) or origin.startswith("http://")
+        has_cred = True
     except Exception:
         has_cred = False
 
@@ -268,7 +262,7 @@ def handle_inference_command(args: argparse.Namespace) -> int:
             return 1
 
         policy_desc = (
-            "https_tls_strict" if origin.startswith("https://") else "loopback_http_only"
+            "https_tls_strict" if origin.startswith("https://") else "private_ip_http"
         )
         out = {
             "ok": True,
