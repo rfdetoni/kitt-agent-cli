@@ -537,3 +537,187 @@ def test_turn_context_places_skills_and_formatting_in_live_zone(tmp_path, monkey
     if "formatting-policy" in by_source:
         assert by_source["formatting-policy"]["cache_region"] == CacheRegion.LIVE_ZONE.value
         assert by_source["formatting-policy"]["stability"] == ContextStability.TURN.value
+
+
+def test_turn_context_places_memory_recall_in_live_zone(tmp_path, monkeypatch):
+    from kitt_protocol import CacheRegion, ContextStability
+    from kitt.composition.turn import build_turn_processor
+    from kitt.history.service import HistoryService
+
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "home"))
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    captured = []
+
+    class _Memory:
+        def get_memory_context(self, query, max_tokens=0, turn_id=None):
+            return f"recalled for: {query}"
+
+    class _Provider:
+        profile = ModelProfile(backend="ollama", protocol="openai-compatible", model="qwen4", context_window=16384, max_output_tokens=1024)
+
+        def chat_stream(self, messages, system_prompt="", **kwargs):
+            captured.append(kwargs.get("context_envelope") or {})
+            yield "ok"
+
+    history = HistoryService(tmp_path)
+    conv = history.new_conversation("mem-live-zone")
+    proc = build_turn_processor(
+        root_dir=tmp_path,
+        execution_client=_Provider(),
+        history_service=history,
+        memory_service=_Memory(),
+        workspace_id=history.workspace_id,
+    )
+    try:
+        list(proc.run_turn(TurnCommand(conv["id"], "Explain app.py", explicit_files=["app.py"])))
+    finally:
+        proc.close()
+        proc.registry.close()
+        history.db.close()
+
+    assert captured
+    segments = captured[0].get("segments") or []
+    by_source = {seg.get("source"): seg for seg in segments}
+    assert by_source["kitt-memoryd"]["cache_region"] == CacheRegion.LIVE_ZONE.value
+    assert by_source["kitt-memoryd"]["stability"] == ContextStability.TURN.value
+    assert by_source["kitt-memoryd"]["ttl_turns"] == 1
+
+
+def test_retrieval_guard_merges_intervals_and_dedups_subranges():
+    from kitt.runtime.models import SafeRuntimeResult
+    from kitt.runtime.retrieval_guard import RetrievalGuard, merge_line_intervals
+
+    assert merge_line_intervals([(40, 100), (1, 50), (101, 120), (130, 140)]) == [
+        (1, 120),
+        (130, 140),
+    ]
+
+    guard = RetrievalGuard()
+
+    def _read_res(start: int, end: int, *, file_hash: str = "hash-1", partial: bool = False):
+        return SafeRuntimeResult(
+            True,
+            "repo.read",
+            data={"content": f"lines {start}-{end} " + ("z" * 400)},
+            context_handles=[f"ctx:file:app.py:{start}-{end}"],
+            metadata={
+                "path": "app.py",
+                "full_file_hash": file_hash,
+                "start_line": start,
+                "end_line": end,
+                "partial_line_truncated": partial,
+            },
+        )
+
+    r1 = guard.observe("repo.read", {"path": "app.py", "start_line": 1, "end_line": 50}, _read_res(1, 50))
+    assert r1.success and not r1.metadata.get("deduplicated")
+
+    r2 = guard.observe("repo.read", {"path": "app.py", "start_line": 40, "end_line": 100}, _read_res(40, 100))
+    assert r2.success and not r2.metadata.get("deduplicated")
+
+    # Sub-range covered by merged [1, 100] collapses to stub without failing
+    for _ in range(4):
+        r3 = guard.observe("repo.read", {"path": "app.py", "start_line": 20, "end_line": 80}, _read_res(20, 80))
+        assert r3.success is True
+        assert r3.metadata["deduplicated"] is True
+        assert r3.metadata["covered_by_range"] == [1, 100]
+        assert r3.data["context_handles"] == ["ctx:file:app.py:1-100"]
+
+    # force_refresh bypasses
+    r4 = guard.observe(
+        "repo.read",
+        {"path": "app.py", "start_line": 20, "end_line": 80, "force_refresh": True},
+        _read_res(20, 80),
+    )
+    assert not r4.metadata.get("deduplicated")
+
+    # File hash change bypasses stale interval cache
+    r5 = guard.observe(
+        "repo.read",
+        {"path": "app.py", "start_line": 20, "end_line": 80},
+        _read_res(20, 80, file_hash="hash-2"),
+    )
+    assert not r5.metadata.get("deduplicated")
+
+    # partial_line_truncated is not merged into full line intervals
+    r6 = guard.observe(
+        "repo.read",
+        {"path": "app.py", "start_line": 1, "end_line": 50},
+        _read_res(1, 50, file_hash="hash-3", partial=True),
+    )
+    assert not r6.metadata.get("deduplicated")
+    r7 = guard.observe(
+        "repo.read",
+        {"path": "app.py", "start_line": 10, "end_line": 20},
+        _read_res(10, 20, file_hash="hash-3"),
+    )
+    assert not r7.metadata.get("deduplicated")
+
+    guard.invalidate()
+    r8 = guard.observe(
+        "repo.read",
+        {"path": "app.py", "start_line": 20, "end_line": 80},
+        _read_res(20, 80, file_hash="hash-1"),
+    )
+    assert not r8.metadata.get("deduplicated")
+
+
+def test_turn_processor_compaction_invalidates_matching_retrieval_guard():
+    from kitt.core.turn_processor import TurnProcessor
+    from kitt.runtime.retrieval_guard import RetrievalGuard
+
+    class _ArtifactStore:
+        def put(self, *args, **kwargs):
+            return SimpleNamespace(id="art_" + ("a" * 32))
+
+    guard = RetrievalGuard()
+    guard._generation = 0
+    proc = object.__new__(TurnProcessor)
+    proc.config = RuntimeConfig(tool_receipt_min_tokens=32, tool_receipt_excerpt_chars=80)
+    proc._workspace_id = "ws"
+    proc.artifact_store = _ArtifactStore()
+    proc.registry = SimpleNamespace(
+        _safe_runtime_instance=SimpleNamespace(conversation_id="conv-1", retrieval_guard=guard)
+    )
+    profile = ModelProfile(backend="ollama", protocol="openai-compatible", model="qwen4", context_window=8192)
+
+    # 1. total == 0 does NOT invalidate
+    assert proc._compact_consumed_tool_results([], profile, "conv-1", "t1", host_results=[]) == 0
+    assert guard._generation == 0
+
+    call_msg = {
+        "role": "assistant",
+        "content": json.dumps(
+            {
+                "action": "use_tool",
+                "tool": "kitt_runtime",
+                "tool_input": {
+                    "operation": "repo.write_file",
+                    "arguments": {"path": "x.py", "content": "x" * 1600},
+                },
+                "content": None,
+                "reasoning_summary": None,
+                "loop": None,
+            }
+        ),
+    }
+    res_msg = {
+        "role": "user",
+        "content": "kitt_runtime result from the host.\nHOST_STATUS: success\n" + ("y" * 600),
+    }
+
+    # 2. Different conversation_id does NOT invalidate
+    msgs_other = [dict(call_msg), dict(res_msg)]
+    compacted_other = proc._compact_consumed_tool_results(
+        msgs_other, profile, "conv-other", "t1", host_results=[msgs_other[1]]
+    )
+    assert compacted_other > 0
+    assert guard._generation == 0
+
+    # 3. Matching conversation_id with total > 0 invalidates retrieval_guard
+    msgs_match = [dict(call_msg), dict(res_msg)]
+    compacted_match = proc._compact_consumed_tool_results(
+        msgs_match, profile, "conv-1", "t2", host_results=[msgs_match[1]]
+    )
+    assert compacted_match > 0
+    assert guard._generation == 1

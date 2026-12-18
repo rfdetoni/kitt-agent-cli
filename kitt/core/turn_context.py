@@ -1044,12 +1044,13 @@ class TurnContextMixin:
             ),
             source="kitt-memoryd",
             trust=ContextTrust.TRUSTED,
-            stability=ContextStability.SESSION,
+            stability=ContextStability.TURN,
             priority=82,
             sensitivity="private",
             recovery=RecoveryMode.SOURCE_REF,
-            cache_region=CacheRegion.SESSION_PREFIX,
-            lifecycle="session",
+            cache_region=CacheRegion.LIVE_ZONE,
+            lifecycle="turn",
+            ttl_turns=1,
         )
         builder.add(
             ContextKind.HARNESS_KNOWLEDGE,

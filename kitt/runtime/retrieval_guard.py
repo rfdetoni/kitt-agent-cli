@@ -20,6 +20,61 @@ class RetrievalEntry:
     generation: int
 
 
+@dataclass
+class _FileRangeEntry:
+    ranges: list[tuple[int, int]]
+    last_seen: float
+    generation: int
+    repeats: int = 0
+
+
+def merge_line_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Merge overlapping or adjacent 1-based inclusive line intervals."""
+    normalized = sorted((min(int(s), int(e)), max(int(s), int(e))) for s, e in intervals)
+    if not normalized:
+        return []
+    merged: list[tuple[int, int]] = [normalized[0]]
+    for start, end in normalized[1:]:
+        cur_start, cur_end = merged[-1]
+        if start <= cur_end + 1:
+            merged[-1] = (cur_start, max(cur_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _read_range_info(
+    operation: str, arguments: dict[str, Any], metadata: dict[str, Any]
+) -> tuple[str, str, int, int] | None:
+    if operation != "repo.read":
+        return None
+    if (
+        arguments.get("count_lines")
+        or arguments.get("around_symbol")
+        or arguments.get("tail_lines") is not None
+        or arguments.get("start_byte") is not None
+        or metadata.get("partial_line_truncated")
+        or metadata.get("file_prefix_only")
+    ):
+        return None
+    path = str(metadata.get("path") or arguments.get("path") or "")
+    file_hash = str(metadata.get("full_file_hash") or "")
+    start_line = metadata.get("start_line")
+    end_line = metadata.get("end_line")
+    if (
+        not path
+        or not file_hash
+        or isinstance(start_line, bool)
+        or isinstance(end_line, bool)
+        or not isinstance(start_line, int)
+        or not isinstance(end_line, int)
+        or start_line < 1
+        or start_line > end_line
+    ):
+        return None
+    return path, file_hash, start_line, end_line
+
+
 class RetrievalGuard:
     """Collapse unchanged repeated retrievals without serving stale cached content.
 
@@ -32,6 +87,7 @@ class RetrievalGuard:
         self.max_entries = max(32, int(max_entries))
         self.ttl_seconds = max(30.0, float(ttl_seconds))
         self._entries: OrderedDict[str, RetrievalEntry] = OrderedDict()
+        self._file_ranges: OrderedDict[tuple[str, str], _FileRangeEntry] = OrderedDict()
         self._generation = 0
         # repo.batch_read invokes concurrent reads on this shared runtime.
         self._lock = RLock()
@@ -77,17 +133,115 @@ class RetrievalGuard:
         with self._lock:
             self._generation += 1
             self._entries.clear()
+            self._file_ranges.clear()
 
-    def _prune(self, now: float) -> None:
+    def _prune_map(self, mapping: OrderedDict[Any, Any], now: float) -> None:
         expired = [
             key
-            for key, entry in self._entries.items()
+            for key, entry in mapping.items()
             if now - entry.last_seen > self.ttl_seconds
         ]
         for key in expired:
-            self._entries.pop(key, None)
-        while len(self._entries) > self.max_entries:
-            self._entries.popitem(last=False)
+            mapping.pop(key, None)
+        while len(mapping) > self.max_entries:
+            mapping.popitem(last=False)
+
+    def _prune(self, now: float) -> None:
+        self._prune_map(self._entries, now)
+        self._prune_map(self._file_ranges, now)
+
+    def _collapse_stub(
+        self,
+        result,
+        metadata: dict[str, Any],
+        operation: str,
+        repeats: int,
+        handles: list[str],
+        current_tokens: int,
+        *,
+        extra_meta: dict[str, Any] | None = None,
+    ):
+        stub = {
+            "deduplicated": True,
+            "unchanged": True,
+            "repeat": repeats,
+            "operation": operation,
+            "context_handles": handles,
+            "hint": (
+                "Use the previous result/handle. Pass force_refresh=true only "
+                "when an external change is expected."
+            ),
+        }
+        stub_tokens = self._tokens(stub)
+        saved = max(0, current_tokens - stub_tokens)
+        result.data = stub
+        result.tokens_saved = int(getattr(result, "tokens_saved", 0) or 0) + saved
+        metadata.update(
+            {
+                "deduplicated": True,
+                "repeat_count": repeats,
+                "raw_estimated_tokens": max(
+                    int(metadata.get("raw_estimated_tokens", 0) or 0),
+                    current_tokens,
+                ),
+                "output_estimated_tokens": stub_tokens,
+                "tokens_saved": int(metadata.get("tokens_saved", 0) or 0) + saved,
+                "context_avoidance_tokens": int(
+                    metadata.get("context_avoidance_tokens", 0) or 0
+                ) + saved,
+            }
+        )
+        if extra_meta:
+            metadata.update(extra_meta)
+        result.metadata = metadata
+        return result
+
+    def _observe_read_range(
+        self,
+        operation: str,
+        arguments: dict[str, Any],
+        result,
+        metadata: dict[str, Any],
+        current_tokens: int,
+        now: float,
+    ) -> bool:
+        info = _read_range_info(operation, arguments, metadata)
+        if info is None:
+            return False
+        path, file_hash, start_line, end_line = info
+        range_key = (path, file_hash)
+        range_entry = self._file_ranges.get(range_key)
+        if range_entry is not None and range_entry.generation == self._generation:
+            covering = next(
+                ((s, e) for s, e in range_entry.ranges if s <= start_line and end_line <= e),
+                None,
+            )
+            if covering is not None:
+                range_entry.repeats += 1
+                range_entry.last_seen = now
+                self._file_ranges.move_to_end(range_key)
+                s, e = covering
+                self._collapse_stub(
+                    result,
+                    metadata,
+                    operation,
+                    range_entry.repeats,
+                    [f"ctx:file:{path}:{s}-{e}"],
+                    current_tokens,
+                    extra_meta={"covered_by_range": [s, e]},
+                )
+                return True
+            range_entry.ranges = merge_line_intervals([*range_entry.ranges, (start_line, end_line)])
+            range_entry.last_seen = now
+            self._file_ranges.move_to_end(range_key)
+        else:
+            self._file_ranges[range_key] = _FileRangeEntry(
+                ranges=[(start_line, end_line)],
+                last_seen=now,
+                generation=self._generation,
+            )
+            self._file_ranges.move_to_end(range_key)
+        return False
 
     def observe(self, operation: str, arguments: dict[str, Any], result):
         # Keep generation, eviction and repeat counters atomic across batch workers.
@@ -113,6 +267,11 @@ class RetrievalGuard:
             or entry.generation != self._generation
             or entry.fingerprint != fingerprint
         ):
+            if self._observe_read_range(
+                operation, arguments, result, metadata, current_tokens, now
+            ):
+                self._prune(now)
+                return result
             self._entries[key] = RetrievalEntry(
                 fingerprint=fingerprint,
                 first_tokens=current_tokens,
@@ -128,37 +287,14 @@ class RetrievalGuard:
         entry.repeats += 1
         entry.last_seen = now
         self._entries.move_to_end(key)
-        stub = {
-            "deduplicated": True,
-            "unchanged": True,
-            "repeat": entry.repeats,
-            "operation": operation,
-            "context_handles": entry.handles,
-            "hint": (
-                "Use the previous result/handle. Pass force_refresh=true only "
-                "when an external change is expected."
-            ),
-        }
-        stub_tokens = self._tokens(stub)
-        saved = max(0, current_tokens - stub_tokens)
-        result.data = stub
-        result.tokens_saved = int(getattr(result, "tokens_saved", 0) or 0) + saved
-        metadata.update(
-            {
-                "deduplicated": True,
-                "repeat_count": entry.repeats,
-                "raw_estimated_tokens": max(
-                    int(metadata.get("raw_estimated_tokens", 0) or 0),
-                    current_tokens,
-                ),
-                "output_estimated_tokens": stub_tokens,
-                "tokens_saved": int(metadata.get("tokens_saved", 0) or 0) + saved,
-                "context_avoidance_tokens": int(
-                    metadata.get("context_avoidance_tokens", 0) or 0
-                ) + saved,
-            }
+        self._collapse_stub(
+            result,
+            metadata,
+            operation,
+            entry.repeats,
+            entry.handles,
+            current_tokens,
         )
-        result.metadata = metadata
 
         if entry.repeats >= 4:
             result.success = False

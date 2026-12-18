@@ -317,17 +317,31 @@ class OpenAIChatAdapter:
 
     def _prepare_payload(self, request: LLMRequest, payload: dict) -> None:
         """Server-family payload adjustments (think fields, schema subset)."""
-        if request.think is None or not _is_local_or_private_url(request.base_url):
+        if (request.think is None and request.reasoning_effort is None) or not _is_local_or_private_url(request.base_url):
             return
         from kitt.adapters.providers.backends.local_server import probe_llamacpp
 
         if probe_llamacpp(request.base_url, request.api_key) is None:
             return
         kwargs = dict(payload.get("chat_template_kwargs") or {})
-        kwargs["enable_thinking"] = bool(request.think)
-        payload["chat_template_kwargs"] = kwargs
         if request.think is False:
+            kwargs["enable_thinking"] = False
             payload.setdefault("reasoning_effort", "none")
+        elif request.reasoning_effort is not None:
+            from kitt.domain.local_model import reasoning_budget_for_effort
+
+            level, _ = reasoning_budget_for_effort(request.reasoning_effort)
+            if request.think is True and level == "none":
+                level = "low"
+            payload["reasoning_effort"] = level
+            if level == "none":
+                kwargs["enable_thinking"] = False
+            elif request.think is True:
+                kwargs["enable_thinking"] = True
+        elif request.think is not None:
+            kwargs["enable_thinking"] = bool(request.think)
+        if kwargs:
+            payload["chat_template_kwargs"] = kwargs
 
     def _acquire_cache_lease(self, request: LLMRequest, payload: dict):
         """Pin server prompt-cache state for this request, or None.

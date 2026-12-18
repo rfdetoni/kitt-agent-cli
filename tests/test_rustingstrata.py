@@ -443,3 +443,61 @@ def test_warm_pings_loaded_model_with_think_off(monkeypatch):
     assert payloads[0]["model"] == "qwen4"
     assert payloads[0]["reasoning_effort"] == "none"
     assert "id_slot" not in payloads[0]
+
+
+def test_rustingstrata_prepare_payload_reasoning_effort():
+    adapter = RustingStrataAdapter()
+    cases = [
+        (0, None, "none", False),
+        (25, None, "low", None),
+        (50, None, "medium", None),
+        (75, None, "high", None),
+        (100, None, "max", None),
+        (0, True, "low", True),
+        (100, False, "none", False),
+        (None, None, None, None),
+    ]
+    for effort, think, expected_level, expected_enable in cases:
+        payload = {}
+        adapter._prepare_payload(
+            request(think=think, reasoning_effort=effort),
+            payload,
+        )
+        if expected_level is None:
+            assert "reasoning_effort" not in payload
+        else:
+            assert payload["reasoning_effort"] == expected_level
+        if expected_enable is None:
+            assert "enable_thinking" not in payload.get("chat_template_kwargs", {})
+        else:
+            assert payload["chat_template_kwargs"]["enable_thinking"] is expected_enable
+
+
+def test_openai_chat_prepare_payload_reasoning_effort(monkeypatch):
+    adapter = openai_chat.OpenAIChatAdapter()
+
+    monkeypatch.setattr(local_server, "probe_llamacpp", lambda *args, **kwargs: object())
+    payload = {}
+    adapter._prepare_payload(
+        request(base_url=BASE, think=None, reasoning_effort=75),
+        payload,
+    )
+    assert payload["reasoning_effort"] == "high"
+
+    # Without llama.cpp probe confirmation, reasoning_effort is omitted.
+    monkeypatch.setattr(local_server, "probe_llamacpp", lambda *args, **kwargs: None)
+    payload_no_probe = {}
+    adapter._prepare_payload(
+        request(base_url=BASE, think=None, reasoning_effort=75),
+        payload_no_probe,
+    )
+    assert payload_no_probe == {}
+
+    # Remote endpoints are never touched even if probe_llamacpp would return truthy.
+    monkeypatch.setattr(local_server, "probe_llamacpp", lambda *args, **kwargs: object())
+    payload_remote = {}
+    adapter._prepare_payload(
+        request(base_url="https://api.example.com/v1", think=None, reasoning_effort=75),
+        payload_remote,
+    )
+    assert payload_remote == {}

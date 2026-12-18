@@ -138,6 +138,17 @@ class RustingStrataAdapter(OpenAIChatAdapter):
         if request.think is False:
             payload["reasoning_effort"] = "none"
             kwargs["enable_thinking"] = False
+        elif request.reasoning_effort is not None:
+            from kitt.domain.local_model import reasoning_budget_for_effort
+
+            level, _ = reasoning_budget_for_effort(request.reasoning_effort)
+            if request.think is True and level == "none":
+                level = "low"
+            payload["reasoning_effort"] = level
+            if level == "none":
+                kwargs["enable_thinking"] = False
+            elif request.think is True:
+                kwargs["enable_thinking"] = True
         elif request.think is True:
             kwargs["enable_thinking"] = True
         if request.preserve_thinking:

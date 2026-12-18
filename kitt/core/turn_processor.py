@@ -375,6 +375,12 @@ class TurnProcessor(
         total = calls_compacted + results_compacted
         if total > 0:
             messages[:] = candidate
+            safe_rt = getattr(getattr(self, "registry", None), "_safe_runtime_instance", None)
+            guard = getattr(safe_rt, "retrieval_guard", None)
+            if guard is not None and (
+                not conversation_id or getattr(safe_rt, "conversation_id", None) == conversation_id
+            ):
+                guard.invalidate()
         return total
 
     def _fit_tool_output(

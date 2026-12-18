@@ -176,10 +176,57 @@ def run_live(
     return report
 
 
+def run_synthetic_round_profile(rounds: tuple[int, ...] = (10, 50, 200)) -> Dict[str, Any]:
+    """Profile client-side copy, full vs delta serialization, and prefix divergence checks."""
+    from kitt.domain.context_projection import first_divergent_message_index
+
+    profiles: List[Dict[str, Any]] = []
+    for n in rounds:
+        history: List[Dict[str, str]] = [{"role": "system", "content": "sys-prompt"}]
+        for idx in range(int(n)):
+            history.append({"role": "user", "content": f"round-{idx:03d} query " + ("x" * 160)})
+            history.append({"role": "assistant", "content": f"round-{idx:03d} reply " + ("y" * 200)})
+        delta = history[-2:]
+        previous = history[:-2]
+
+        t0 = time.perf_counter()
+        copied = [dict(msg) for msg in history]
+        copy_ms = (time.perf_counter() - t0) * 1000.0
+
+        t1 = time.perf_counter()
+        full_bytes = json.dumps(copied, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        serialize_full_ms = (time.perf_counter() - t1) * 1000.0
+
+        delta_bytes = json.dumps(delta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+        t2 = time.perf_counter()
+        div_idx = first_divergent_message_index(previous, copied)
+        divergence_check_ms = (time.perf_counter() - t2) * 1000.0
+
+        profiles.append(
+            {
+                "rounds": int(n),
+                "messages": len(history),
+                "copy_ms": round(copy_ms, 4),
+                "serialize_full_ms": round(serialize_full_ms, 4),
+                "serialize_full_bytes": len(full_bytes),
+                "serialize_delta_bytes": len(delta_bytes),
+                "delta_ratio": round(len(delta_bytes) / max(1, len(full_bytes)), 4),
+                "divergence_check_ms": round(divergence_check_ms, 4),
+                "divergent_index": div_idx,
+            }
+        )
+    return {
+        "measured_on_real_gpu": False,
+        "profiles": profiles,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Run against explicit authorized live server")
     parser.add_argument("--fixture", action="store_true", help="Run offline fixture verification")
+    parser.add_argument("--profile", action="store_true", help="Include synthetic 10/50/200 round profile")
     parser.add_argument("--server", default=None, help="Registered server alias")
     parser.add_argument("--url", default=None, help="Explicit KITT Inference origin URL")
     parser.add_argument("--model", default=None, help="Explicit model ID")
@@ -200,8 +247,13 @@ def main() -> int:
             ca_file=args.ca_file,
             expected_server_id=args.expected_server_id,
         )
+    elif args.profile and not args.fixture:
+        result = {"mode": "profile_offline", "passed": True, "synthetic_profile": run_synthetic_round_profile()}
     else:
         result = run_fixture_smoke()
+
+    if args.profile and "synthetic_profile" not in result:
+        result["synthetic_profile"] = run_synthetic_round_profile()
 
     encoded = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
     if args.output:
