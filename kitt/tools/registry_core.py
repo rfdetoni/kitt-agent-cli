@@ -316,6 +316,17 @@ class ToolRegistry:
         elif index.index_generation() == 0:
             index.build_or_update()
 
+    def note_process_workspace_change(self, argv: list[str]) -> None:
+        """Opaque executed processes can modify code even when they fail."""
+        import shlex
+        from kitt.domain.shell_facade import is_readonly_shell_script
+
+        script = argv[2] if len(argv) == 3 and argv[:2] == ["sh", "-c"] else shlex.join(argv)
+        engine = self.context_engine
+        marker = getattr(engine, "mark_workspace_dirty", None)
+        if marker is not None and not is_readonly_shell_script(script):
+            marker()
+
     def attach_services(
         self,
         artifacts=None,

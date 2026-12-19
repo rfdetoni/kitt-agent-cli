@@ -68,6 +68,7 @@ class RepositoryIndex:
         self._background_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._lifecycle_lock = threading.Lock()
+        self._build_lock = threading.Lock()
         self._closed = False
         self._finalizer = weakref.finalize(self, self._finalize_conn, self._conn, self._lock)
         self.storage_mode = "memory" if self.in_memory else "persistent"
@@ -236,6 +237,11 @@ class RepositoryIndex:
         RepositoryIndex._finalize_conn(conn, lock)
 
     def build_or_update(self) -> Dict[str, int]:
+        """Serialize full scans; interactive SQLite reads retain their own lock."""
+        with self._build_lock:
+            return self._build_or_update()
+
+    def _build_or_update(self) -> Dict[str, int]:
         """Reconcile using short transactions without locking file I/O or parsers."""
         scanner = RepositoryScanner(self.root_path)
         files = scanner.scan_relative_files(
@@ -1056,6 +1062,23 @@ class RepositoryIndex:
             if query:
                 normalized = query.replace("::", ".")
                 roots = [row for row in roots if normalized in (row["name"], row["qualified_name"])]
+            return traverse(self._conn, roots, direction, depth, limit)
+
+    def symbol_graph_for_ids(self, symbol_ids: List[int], *, direction: str = "both",
+                             depth: int = 1, limit: int = 50) -> List[Dict[str, Any]]:
+        """Traverse selected internal symbol IDs once; no second repository scan."""
+        from kitt.index.symbol_graph import traverse
+        ids = list(dict.fromkeys(int(value) for value in symbol_ids))[:20]
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""SELECT s.*, f.path FROM symbols s JOIN files f ON f.file_id=s.file_id
+                    WHERE s.symbol_id IN ({placeholders})""", ids,
+            ).fetchall()
+            by_id = {row["symbol_id"]: dict(row) for row in rows}
+            roots = [by_id[symbol_id] for symbol_id in ids if symbol_id in by_id]
             return traverse(self._conn, roots, direction, depth, limit)
 
     def symbol_body(self, query: str, path: str = "", *, max_bytes: int = 128 * 1024) -> List[Dict[str, Any]]:

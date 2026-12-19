@@ -289,6 +289,9 @@ class RunCommandHandler:
             )
         except (NotADirectoryError, PermissionError, OSError, ValueError) as exc:
             return ToolResult(False, "", f"Command execution failed: {exc}")
+        notify = getattr(ctx.registry, "note_process_workspace_change", None)
+        if notify is not None:
+            notify(argv)
         default_budget = 3000 if (len(argv) == 3 and argv[0] == "sh" and argv[1] == "-c") else 1200
         output, metadata, compacted = _optimized_process_output(
             ctx, argv, result, _token_budget(args, default_budget)

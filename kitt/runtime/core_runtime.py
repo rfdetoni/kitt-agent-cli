@@ -1094,6 +1094,11 @@ class SafeRuntime:
             )
         except (ValueError, OSError, PermissionError, SandboxUnavailable) as exc:
             return SafeRuntimeResult(False, "sandbox.run", error=str(exc))
+        # Transaction worktrees have a separate filesystem/index boundary.
+        if task is None:
+            notify = getattr(self.registry, "note_process_workspace_change", None)
+            if notify is not None:
+                notify(argv)
         success = result.returncode == 0 and not result.timed_out and not result.cancelled
         error = None if success else "Sandbox command failed; examine returncode and stderr"
         metadata = {}

@@ -115,7 +115,10 @@ class HybridRetrievalPipeline:
         mandatory = self._explicit_path_candidates(plan, max_tokens)
         sources: list[RankedSource] = []
 
-        symbol_candidates = self._symbol_candidates(plan)
+        try:
+            symbol_candidates = self._symbol_candidates(plan)
+        except (sqlite3.Error, OSError, RuntimeError, ValueError):
+            symbol_candidates = []
         if symbol_candidates:
             sources.append(
                 RankedSource("symbol", symbol_candidates, self.rag_config.symbol_weight)
@@ -126,7 +129,7 @@ class HybridRetrievalPipeline:
         # requests where FTS tokenization can change exact-match semantics.
         signature_first = (
             plan.intent in {"ASK", "READ", "PLAN", "DOCUMENT"}
-            and bool(symbol_candidates) and not plan.exact_paths and not plan.diagnostics
+            and bool(plan.exact_symbols) and bool(symbol_candidates) and not plan.exact_paths and not plan.diagnostics
             and all(any(f"Exact symbol match: {symbol}" == cand.selection_reason
                         for cand in symbol_candidates) for symbol in plan.exact_symbols)
         )
@@ -213,8 +216,13 @@ class HybridRetrievalPipeline:
 
         graph_candidates: list[ContextCandidate] = []
         seed_paths = {candidate.path for candidate in deterministic_pool if candidate.path}
-        if self.graph_enabled and seed_paths and (plan.include_dependencies or plan.include_dependents):
-            graph_candidates = self._symbol_graph_candidates(plan) or self._graph_candidates(seed_paths, plan)
+        if self.graph_enabled and seed_paths and (plan.include_dependencies or plan.include_dependents or symbol_candidates):
+            try:
+                graph_candidates = self._symbol_graph_candidates(plan, symbol_candidates)
+            except (sqlite3.Error, OSError, RuntimeError, ValueError):
+                graph_candidates = []
+            if not graph_candidates:
+                graph_candidates = self._graph_candidates(seed_paths, plan)
             if graph_candidates:
                 sources.append(
                     RankedSource("graph", graph_candidates, self.rag_config.graph_weight)
@@ -371,43 +379,61 @@ class HybridRetrievalPipeline:
     def _symbol_candidates(self, plan: QueryPlan) -> list[ContextCandidate]:
         candidates: list[ContextCandidate] = []
         seen: set[tuple[object, ...]] = set()
-        # Read implementations only for actionable tasks (or diagnostics).
-        # Even then keep oversized definitions as signatures; explicit show
-        # and targeted shell reads are the progressive-expansion path.
+        matches: list[tuple[dict, str, bool]] = []
+        for symbol in plan.exact_symbols[:16]:
+            normalized = symbol.replace("::", ".")
+            for row in self.index.symbol_signatures(normalized, limit=min(8, plan.candidate_limit), exact=True):
+                matches.append((row, symbol, True))
+
+        # Natural-language requests usually contain words such as timeout or
+        # provider, not an exact symbol. Match name fragments on the existing
+        # index; inferred matches never suppress ordinary lexical retrieval.
+        terms = [term for term in plan.lexical_terms
+                 if len(term) >= 4 and term not in {"method", "class", "function", "update", "change"}][:6]
+        if not matches or plan.exact_paths:
+            for term in terms:
+                if len(matches) >= 32:
+                    break
+                for row in self.index.symbol_signatures(term, limit=6):
+                    matches.append((row, term, False))
+
         expand = plan.intent in {"IMPLEMENT", "DEBUG", "REFACTOR", "TEST", "REVIEW"} or bool(plan.diagnostics)
-        for symbol in plan.exact_symbols:
-            try:
-                normalized = symbol.replace("::", ".")
-                results = [row for row in self.index.symbol_signatures(normalized, limit=plan.candidate_limit, exact=True)
-                           if normalized in (row["name"], row["qualified_name"])]
-                bodies = {}
-                if expand and results:
-                    bodies = {row["symbol_id"]: row.get("content", "")
-                              for row in self.index.symbol_body(normalized, max_bytes=min(32768, max(0, plan.token_budget * 3)))}
-            except (OSError, RuntimeError, ValueError):
+        remaining = max(0, plan.token_budget // 2)
+        for row, symbol, exact in matches:
+            key = (row["path"], row["start_line"], row["end_line"])
+            if key in seen:
                 continue
-            for idx, row in enumerate(results):
-                key = (row["path"], row["start_line"], row["end_line"])
-                if key in seen:
-                    continue
-                seen.add(key)
-                signature = row["signature"] or row["qualified_name"]
-                body = bodies.get(row["symbol_id"], "")
-                use_body = bool(body) and TokenCounter.count_tokens(body) <= max(0, plan.token_budget // 2)
-                text = body if use_body else signature
-                candidates.append(ContextCandidate(
-                    candidate_id=f"symbol:{row['symbol_id']}",
-                    source_type="symbol", path=row["path"],
-                    start_line=row["start_line"],
-                    end_line=row["end_line"] if use_body else row["start_line"],
-                    content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                    estimated_tokens=TokenCounter.count_tokens(text) + 40,
-                    relevance=max(0.55, 0.96 - idx * 0.03),
-                    confidence=1.0, freshness=1.0,
-                    mandatory=False, trust_level="WORKSPACE_DATA", dependencies=(),
-                    selection_reason=f"Exact symbol match: {symbol}",
-                    representation="SYMBOL_BODY" if use_body else "SIGNATURE", content=text,
-                ))
+            seen.add(key)
+            if len(candidates) >= min(24, plan.candidate_limit):
+                break
+            signature = row["signature"] or row["qualified_name"]
+            text = signature
+            use_body = False
+            # Scope the read to the selected symbol/file. Only a handful of
+            # high-ranked seeds can consume the shared body budget.
+            if expand and remaining >= 64 and len(candidates) < 4 and row["end_line"] - row["start_line"] < 200:
+                bodies = self.index.symbol_body(row["qualified_name"], path=row["path"],
+                    max_bytes=min(32768, remaining * 3))
+                current = next((item for item in bodies if item["symbol_hash"] == row["symbol_hash"]), None)
+                if current:
+                    body = current.get("content", "")
+                    cost = TokenCounter.count_tokens(body) + 40
+                    if body and cost <= remaining:
+                        text, use_body = body, True
+                        remaining -= cost
+            candidates.append(ContextCandidate(
+                candidate_id=f"symbol:{row['symbol_id']}",
+                source_type="symbol", path=row["path"],
+                start_line=row["start_line"],
+                end_line=row["end_line"] if use_body else row["start_line"],
+                content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                estimated_tokens=TokenCounter.count_tokens(text) + 40,
+                relevance=0.96 if exact else 0.76,
+                confidence=1.0 if exact else 0.66, freshness=1.0,
+                mandatory=False, trust_level="WORKSPACE_DATA", dependencies=(),
+                selection_reason=(f"Exact symbol match: {symbol}" if exact else f"Inferred symbol match: {symbol}"),
+                representation="SYMBOL_BODY" if use_body else "SIGNATURE", content=text,
+            ))
         return candidates
 
     def _indexed_lexical_candidates(
@@ -599,40 +625,40 @@ class HybridRetrievalPipeline:
                 )
         return result
 
-    def _symbol_graph_candidates(self, plan: QueryPlan) -> list[ContextCandidate]:
+    def _symbol_graph_candidates(self, plan: QueryPlan, seeds: list[ContextCandidate]) -> list[ContextCandidate]:
         direction = ("both" if plan.include_dependencies and plan.include_dependents
                      else "upstream" if plan.include_dependents else "downstream")
         result = []
         seen = set()
         spent = 0
         budget = max(0, plan.token_budget // 3)
-        for symbol in plan.exact_symbols[:8]:
-            for row in self.index.symbol_graph(symbol, direction=direction,
-                                               depth=plan.graph_hops, limit=24):
-                key = (row["source_path"], row["source"], row["target_path"], row["target"])
-                if key in seen:
-                    continue
-                seen.add(key)
-                signature = row["signature"] or row["qualified_name"]
-                text = (f'{signature}\n{row["source"]} -> {row["target"]} '
-                        '(inferred call)')
-                cost = TokenCounter.count_tokens(text) + 40
-                if len(text) > 2000 or spent + cost > budget:
-                    continue
-                spent += cost
-                result.append(ContextCandidate(
-                    candidate_id=f"symbol-graph:{row['symbol_id']}:{len(result)}",
-                    source_type="symbol", path=row["path"],
-                    start_line=row["start_line"], end_line=row["start_line"],
-                    content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                    estimated_tokens=cost,
-                    relevance=0.72, confidence=0.55, freshness=0.90,
-                    mandatory=False, trust_level="WORKSPACE_DATA", dependencies=(),
-                    selection_reason="Inferred call graph neighbor; signature only",
-                    representation="SIGNATURE", content=text,
-                ))
-                if len(result) >= 24:
-                    return result
+        ids = [int(c.candidate_id.split(":")[1]) for c in seeds[:8]]
+        for row in self.index.symbol_graph_for_ids(ids, direction=direction,
+                                                   depth=plan.graph_hops, limit=24):
+            key = (row["source_path"], row["source"], row["target_path"], row["target"])
+            if key in seen:
+                continue
+            seen.add(key)
+            signature = row["signature"] or row["qualified_name"]
+            text = (f'{signature}\n{row["source"]} -> {row["target"]} '
+                    '(inferred call)')
+            cost = TokenCounter.count_tokens(text) + 40
+            if len(text) > 2000 or spent + cost > budget:
+                continue
+            spent += cost
+            result.append(ContextCandidate(
+                candidate_id=f"symbol-graph:{row['symbol_id']}:{len(result)}",
+                source_type="symbol", path=row["path"],
+                start_line=row["start_line"], end_line=row["start_line"],
+                content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                estimated_tokens=cost,
+                relevance=0.72, confidence=0.55, freshness=0.90,
+                mandatory=False, trust_level="WORKSPACE_DATA", dependencies=(),
+                selection_reason="Inferred call graph neighbor; signature only",
+                representation="SIGNATURE", content=text,
+            ))
+            if len(result) >= 24:
+                return result
         return result
 
     def _graph_candidates(

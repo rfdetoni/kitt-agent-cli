@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import time
+import sqlite3
 import threading
 from pathlib import Path
 from typing import List
 
 from kitt.context.cache import ContextCache
 from kitt.context.compiler import CompiledContext, ContextCompiler
-from kitt.context.query_plan import QueryPlanner
+from kitt.context.query_plan import QueryPlan, QueryPlanner
 from kitt.context.retrieval import HybridRetrievalPipeline
 from kitt.context.rag.config import RagConfig
 from kitt.context_engine.parser import SymbolParser
@@ -42,6 +43,7 @@ class ContextEngine:
         self._last_refresh_monotonic = 0.0
         self._dirty_paths: set[str] = set()
         self._dirty_lock = threading.Lock()
+        self._workspace_dirty = False
         self._retrieval: HybridRetrievalPipeline | None = None
         self._retrieval_index_identity: int | None = None
         self.last_compiled_context: CompiledContext | None = None
@@ -72,6 +74,7 @@ class ContextEngine:
             self._retrieval_index_identity = None
             with self._dirty_lock:
                 self._dirty_paths.clear()
+                self._workspace_dirty = False
             self.cache.clear()
 
     def mark_dirty(self, paths: List[str] | set[str] | tuple[str, ...]) -> None:
@@ -87,13 +90,19 @@ class ContextEngine:
         with self._dirty_lock:
             self._dirty_paths.update(normalized)
 
-    def _take_dirty_paths(self) -> list[str]:
+    def mark_workspace_dirty(self) -> None:
+        """Coalesce opaque shell changes until the next context retrieval."""
         with self._dirty_lock:
-            if not self._dirty_paths:
-                return []
+            self._workspace_dirty = True
+        self.cache.clear()
+
+    def _take_dirty_paths(self) -> tuple[list[str], bool]:
+        with self._dirty_lock:
             paths = sorted(self._dirty_paths)
+            dirty = self._workspace_dirty
             self._dirty_paths.clear()
-            return paths
+            self._workspace_dirty = False
+            return paths, dirty
 
     def extract_task_focus(self, task_description: str) -> TaskFocus:
         if not task_description:
@@ -132,8 +141,19 @@ class ContextEngine:
         assert self.index is not None
         generation = self.index.index_generation()
         now = time.monotonic()
-        dirty_paths = self._take_dirty_paths()
+        dirty_paths, workspace_dirty = self._take_dirty_paths()
         targeted_paths = list(dict.fromkeys([*bootstrap_paths, *dirty_paths]))
+
+        if workspace_dirty:
+            # An arbitrary shell command may change untracked files too. The
+            # existing bounded reconciler checks metadata, reparses only changes.
+            try:
+                stats = self.index.build_or_update()
+            except (sqlite3.Error, OSError, RuntimeError):
+                self.mark_workspace_dirty()
+                return {**self.index.ready_stats(), "state": "DEGRADED", "partial_reason": "workspace reconciliation failed"}
+            self._last_refresh_monotonic = now
+            return stats
 
         if generation == 0:
             if targeted_paths:
@@ -172,20 +192,21 @@ class ContextEngine:
         max_tokens: int = 2048,
         root_dir: str = ".",
         working_set_paths: List[str] | None = None,
+        query_plan: QueryPlan | None = None,
     ) -> List[ContextBlock]:
         started = time.monotonic()
         root_path = Path(root_dir).resolve()
         index = self._ensure_index(root_path)
-        plan = QueryPlanner.plan(task_description, token_budget=max_tokens)
+        plan = query_plan or QueryPlanner.plan(task_description, token_budget=max_tokens)
         working_set = list(working_set_paths or [])
         bootstrap_paths = list(dict.fromkeys([*plan.exact_paths, *working_set]))
 
         stats = self._refresh_index(bootstrap_paths)
         retrieval = self._get_retrieval()
-        namespace = self._cache_namespace(root_path, retrieval)
+        namespace = f"{self._cache_namespace(root_path, retrieval)}:{plan!r}"
         generation = int(stats.get("generation", index.index_generation()))
 
-        if not working_set:
+        if not working_set and stats.get("state") == "READY":
             cached = self.cache.get(
                 task_description,
                 generation,
@@ -227,10 +248,27 @@ class ContextEngine:
             selected,
             rejected,
             generation=generation,
-            partial=stats.get("state") == "PARTIAL",
+            partial=stats.get("state") in {"PARTIAL", "DEGRADED", "BOOTSTRAP"},
         )
+        # The selector estimates individual evidence cost; JSON metadata and
+        # paths also count. Trim complete atoms locally, never ask an LLM to
+        # compact the pack or cut JSON mid-record.
+        while selected and compiled.total_tokens > max_tokens:
+            excess = compiled.total_tokens - max_tokens
+            average = max(1, compiled.total_tokens // len(selected))
+            drop = max(1, (excess + average - 1) // average)
+            drop = min(drop, len(selected))
+            rejected = [*rejected, *selected[-drop:]]
+            selected = selected[:-drop]
+            compiled = self.compiler.compile(
+                plan, selected, rejected, generation=generation,
+                partial=stats.get("state") in {"PARTIAL", "DEGRADED", "BOOTSTRAP"},
+            )
+        if compiled.total_tokens > max_tokens:
+            from dataclasses import replace
+            compiled = replace(compiled, text="", total_tokens=0)
         self.last_compiled_context = compiled
-        if not working_set:
+        if not working_set and stats.get("state") == "READY":
             self.cache.put(
                 task_description,
                 generation,

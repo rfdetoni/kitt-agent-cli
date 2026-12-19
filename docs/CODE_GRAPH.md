@@ -6,36 +6,24 @@ second database, external daemon, required dependency, embedding, or LLM
 request. This follows the Videcode upstream/downstream design, not an import of
 its desktop engine.
 
-```sh
-kitt code map
-kitt code find execute_task
-kitt code signature Agent.execute_task --path kitt/agent.py
-kitt code upstream Agent.execute_task --depth 2
-kitt code downstream Agent.execute_task --depth 2
-kitt code show Agent.execute_task
-kitt code tests Agent.execute_task
-kitt code impact --diff
-kitt code context "Read Agent.execute_task" --budget 2048
-```
-
-All commands accept `--root`, `--no-history` (in-memory index), and bounded
-`--limit`. Graph traversal clamps depth to four and results to 100. Maps,
-signatures and graphs do not read bodies for output. Show reads the current
-source through WorkspaceFileSystem, rejects stale snapshots, and omits a body
-rather than cutting it at an arbitrary byte. Impact uses the current tracked
-Git diff against HEAD, not historical versions of deleted symbols; tests
-identifies reachable test-shaped callers, not guaranteed test coverage.
-The JSON output is workspace evidence, not instructions.
-
 ## Automatic context
 
-Read/plan/documentation queries with complete exact-symbol matches start with
-signatures, avoiding broad lexical search. Implementation/debug/refactor/test
-queries may include bounded exact symbol bodies. Neighbor context uses compact
-signatures and inferred call links; file-level fallback also uses signatures.
-Existing explicit path, lexical, quality, cache, and trust rules remain in place.
-The CLI context command disables optional embeddings, and refuses serialized
-context larger than the requested host-estimated token budget.
+No public commands or tool definitions are required. A natural-language task
+such as "Corrija o timeout de conexão" enters the existing turn context builder.
+The host reuses the structured task intent, discovers likely symbol names from
+the repository index, expands call dependencies and selects bounded source
+evidence before the model request. Explicit symbols take precedence; inferred
+matches do not disable lexical fallback. For implementation tasks it expands a
+small number of target bodies under a shared budget, keeping graph neighbors as
+signatures. The final serialized evidence is measured and trimmed locally; it
+does not require a separate model request to summarize.
+
+File writes through the host already update the shared index. Arbitrary
+executed shell commands that cannot be classified read-only invalidate the
+context cache and coalesce a bounded metadata reconciliation at the next
+context retrieval, including failed commands which may have written files.
+During a running turn the model must verify current source ranges before editing;
+the original context pack is not silently rewritten after execution starts.
 
 ## Resolution and limits
 

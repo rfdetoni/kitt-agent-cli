@@ -1,7 +1,5 @@
-import json
-
 from kitt.index.repository import RepositoryIndex
-from kitt.interface.cli.main import main
+from kitt.context_engine.engine import ContextEngine
 
 
 def test_signature_and_bidirectional_calls(tmp_path):
@@ -49,12 +47,12 @@ def test_cycles_ambiguity_and_freshness(tmp_path):
         assert index.symbol_body("b") == []
 
 
-def test_cli_signature_is_offline_and_no_body(tmp_path, capsys):
+def test_automatic_read_is_signature_only(tmp_path):
     (tmp_path / "a.py").write_text("def endpoint(x: int):\n    return 'private_body'\n", encoding="utf-8")
-    assert main(["code", "signature", "endpoint", "--root", str(tmp_path)]) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["results"][0]["qualified_name"] == "endpoint"
-    assert "private_body" not in str(result)
+    with ContextEngine(persistence_enabled=False) as engine:
+        blocks = engine.get_relevant_context("Read `endpoint`", root_dir=str(tmp_path))
+        assert "endpoint" in blocks[0].content
+        assert "private_body" not in blocks[0].content
 
 
 def test_signature_first_retrieval_and_selective_expansion(tmp_path):
@@ -95,9 +93,77 @@ def test_body_omission_and_no_outside_workspace_reads(tmp_path):
         assert index.symbol_body("alpha") == []
 
 
-def test_quoted_short_symbol_cli_context(tmp_path, capsys):
+def test_quoted_short_symbol_automatic_context(tmp_path):
     (tmp_path / "code.py").write_text("def a():\n    return b()\ndef b():\n    return 42\n", encoding="utf-8")
-    assert main(["code", "context", "Read `a`", "--root", str(tmp_path), "--budget", "1000"]) == 0
-    text = capsys.readouterr().out
-    assert "def a()" in text
-    assert "not_found:symbol:Read" not in text
+    with ContextEngine(persistence_enabled=False) as engine:
+        blocks = engine.get_relevant_context("Read `a`", root_dir=str(tmp_path), max_tokens=1000)
+        text = blocks[0].content
+        assert "def a()" in text
+        assert "not_found:symbol:Read" not in text
+
+
+def test_natural_language_automatically_discovers_graph_and_body(tmp_path):
+    from dataclasses import replace
+    from kitt.context.query_plan import QueryPlanner
+    from kitt.context.retrieval import HybridRetrievalPipeline
+
+    (tmp_path / "service.py").write_text(
+        "def connect_timeout():\n    return make_connection()\n"
+        "def make_connection():\n    return 987654\n"
+        "def start_service():\n    return connect_timeout()\n", encoding="utf-8",
+    )
+    with RepositoryIndex(tmp_path) as index:
+        index.build_or_update()
+        pipeline = HybridRetrievalPipeline(index)
+        task = "Corrija o timeout de conexão"
+        plan = replace(QueryPlanner.plan(task), intent="DEBUG", exact_symbols=(),
+                       include_dependencies=True, include_dependents=True)
+        selected, _, _ = pipeline.retrieve_with_rejections(task, plan=plan)
+        assert pipeline.last_retrieval_stats["symbol_candidates"] > 0
+        assert pipeline.last_retrieval_stats["graph_candidates"] >= 2
+        assert any("return make_connection()" in item.content for item in selected)
+
+
+def test_opaque_shell_change_refreshes_before_next_prompt(tmp_path):
+    path = tmp_path / "code.py"
+    path.write_text("def old_method():\n    return 1\n", encoding="utf-8")
+    with ContextEngine(persistence_enabled=False) as engine:
+        engine.get_relevant_context("Read old_method", root_dir=str(tmp_path))
+        path.write_text("def replacement_method():\n    return 2\n", encoding="utf-8")
+        engine.mark_workspace_dirty()
+        blocks = engine.get_relevant_context("Read replacement_method", root_dir=str(tmp_path))
+        assert "replacement_method" in blocks[0].content
+        assert not engine.index.symbol_signatures("old_method", exact=True)
+
+
+def test_serialized_context_budget_and_no_public_graph_command(tmp_path):
+    from kitt.domain.shell_facade import shell_contract
+    from kitt.interface.cli.main import build_parser
+    import pytest
+    (tmp_path / "code.py").write_text("def endpoint():\n    return 1\n", encoding="utf-8")
+    with ContextEngine(persistence_enabled=False) as engine:
+        for budget in (10, 120, 350):
+            blocks = engine.get_relevant_context("Read endpoint", root_dir=str(tmp_path), max_tokens=budget)
+            assert sum(block.token_count for block in blocks) <= budget
+    assert "kitt code" not in shell_contract()
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["code", "find", "endpoint"])
+
+
+def test_user_natural_request_delivers_code_evidence_before_first_model_call(tmp_path):
+    from tests.test_shell_wire import Client, run_turn
+    from kitt.domain.providers import FinalResponse
+
+    (tmp_path / "connection.py").write_text(
+        "def connect_timeout(value: int):\n    return make_connection(value)\n"
+        "def make_connection(value: int):\n    return value\n", encoding="utf-8",
+    )
+    client = Client([FinalResponse("A conexão usa um valor de timeout.")])
+    run_turn(tmp_path, client, prompt="Explique o método connect_timeout do código.")
+    assert client.requests
+    messages, kwargs = client.requests[0]
+    input_text = "\n".join(message["content"] for message in messages)
+    input_text += str(kwargs.get("system_prompt", ""))
+    assert "connect_timeout" in input_text
+    assert "make_connection" in input_text
+    assert "kitt code" not in input_text

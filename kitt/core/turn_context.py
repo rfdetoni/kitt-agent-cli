@@ -90,7 +90,10 @@ class TurnContextMixin:
 
     @staticmethod
     def _needs_project_context(task, prompt: str) -> bool:
-        return task.intent != "ASK" or any(term in prompt.lower() for term in ("projeto", "project", "repositório", "repository", "código", "codebase"))
+        return bool(task.paths or task.symbols) or task.intent != "ASK" or any(
+            term in prompt.lower() for term in ("projeto", "project", "repositório", "repository",
+                                               "código", "codebase", "método", "method", "função", "function")
+        )
 
     def _summarize_project_context(
         self,
@@ -104,7 +107,7 @@ class TurnContextMixin:
             return ""
         # The compiled context pack is already selected by value/token. Calling
         # a small model here would spend tokens to summarize a bounded package.
-        if "## Context v" in context_map and TokenCounter.count_tokens(context_map) <= 4096:
+        if "## Context v" in context_map:
             return context_map
         profile = getattr(client, "profile", None)
         cache_key = hashlib.sha256(
@@ -589,7 +592,7 @@ class TurnContextMixin:
                 },
             )
 
-        needs_project_context = bool(plan.enabled_tools) or (self.enable_context_summary and self._needs_project_context(task, cmd.prompt))
+        needs_project_context = bool(plan.enabled_tools or cmd.explicit_files) or self._needs_project_context(task, cmd.prompt)
         working_paths = self.working_set.paths(cmd.conversation_id)
         diagnostics = self.deterministic_extractor.extract_diagnostics(cmd.prompt)
         query_elements = [
@@ -606,7 +609,7 @@ class TurnContextMixin:
         context_query = " ".join(dict.fromkeys(query_elements)) if query_elements else cmd.prompt
         # A generated Goal/Planner prompt may quote a lengthy schema. Search
         # for the operator's objective, not the orchestration contract fields.
-        from kitt.context.query_plan import task_retrieval_text
+        from kitt.context.query_plan import QueryPlanner, task_retrieval_text
         context_query = task_retrieval_text(context_query)
         retrieval_ratio = getattr(self.config, "context_retrieval_token_ratio", 0.25)
         adaptive_fn = self._adaptive_retrieval_ratio_fn
@@ -624,12 +627,26 @@ class TurnContextMixin:
             _tier.repo_map_tokens,
             max(512, int(effective_context_window(exe_profile) * retrieval_ratio)),
         )
+        retrieval_plan = QueryPlanner.plan(context_query, token_budget=retrieval_budget)
+        # Use the existing semantic IR as retrieval hints, not as a replacement
+        # for the operator's request. No new classifier/model call is required.
+        intent = task.intent if task.intent != "UNKNOWN" else retrieval_plan.intent
+        actionable = intent in {"IMPLEMENT", "DEBUG", "REFACTOR", "TEST", "REVIEW"}
+        retrieval_plan = replace(
+            retrieval_plan, intent=intent,
+            exact_symbols=tuple(dict.fromkeys([*task.symbols, *retrieval_plan.exact_symbols]))[:16],
+            exact_paths=tuple(dict.fromkeys([*task.paths, *retrieval_plan.exact_paths])),
+            include_tests=retrieval_plan.include_tests or actionable,
+            include_dependencies=retrieval_plan.include_dependencies or actionable,
+            include_dependents=retrieval_plan.include_dependents or actionable,
+        )
         context_blocks = (
             self.context_engine.get_relevant_context(
                 context_query,
                 max_tokens=retrieval_budget,
                 root_dir=str(self.root_path),
                 working_set_paths=working_paths,
+                query_plan=retrieval_plan,
             )
             if needs_project_context else []
         )
@@ -668,7 +685,6 @@ class TurnContextMixin:
                     and context_map_str
                     and not (
                         "## Context v" in context_map_str
-                        and TokenCounter.count_tokens(context_map_str) <= 4096
                     )
                 ):
                     from kitt.adapters.providers.retry import RetryConfig, RetryPolicy

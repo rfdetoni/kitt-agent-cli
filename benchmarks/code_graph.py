@@ -11,7 +11,6 @@ from pathlib import Path
 
 from kitt.domain.tokens import TokenCounter
 from kitt.index.repository import RepositoryIndex
-from kitt.interface.cli.code import compact_rows
 
 
 def main():
@@ -44,8 +43,8 @@ def main():
                 "fixture_symbols": 100, "compared_symbols": len(rows),
                 "signature_tokens_estimated": TokenCounter.count_tokens(signatures),
                 "body_tokens_estimated": TokenCounter.count_tokens(body),
-                "graph_cli_rows_tokens_estimated": TokenCounter.count_tokens(
-                    json.dumps(compact_rows(rows), ensure_ascii=True, separators=(",", ":"))
+                "graph_projection_tokens_estimated": TokenCounter.count_tokens(
+                    json.dumps([{"from": f'{r["source_path"]}::{r["source"]}', "to": f'{r["target_path"]}::{r["target"]}', "signature": r["signature"], "line": r["start_line"]} for r in rows], ensure_ascii=True, separators=(",", ":"))
                 ),
                 "complete_file_tokens_estimated": TokenCounter.count_tokens(source),
                 "cold_index_ms": round(cold, 2), "graph_query_ms": round(query, 2),
