@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.2.0 — automatic signature-first repository context
+
+- Build a shared incremental symbol and call graph, including upstream and downstream relationships.
+- Retrieve bounded signatures and relevant code bodies automatically inside the shell-first context pipeline; no new user-facing tools.
+- Preserve sandbox policy with profile-specific Bubblewrap capability checks and canonical temporary directory masks.
+- Lock the development-only TLS test dependency and add graph and sandbox regression coverage.
+
 ## 2.1.4 — shell isolation and recovery guidance
 
 - Avoid a shell-classifier crash on empty quoted arguments.
