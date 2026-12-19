@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.5.0 — optional Browserless BAP research
+
+- Optional pinned Browserless BAP SDK; static HTTP is still the default.
+- Automatic rendered Markdown fallback for effectively empty JavaScript HTML shells; explicit rendered reads use the same root-turn authority and budget.
+- Bound WebSocket messages and browser concurrency; deny untrusted endpoints and require operator-confirmed public-only remote network isolation.
+- Add CLI and TUI diagnostics and session mode toggle; no browser binary installed on the CLI host.
+
 ## 2.4.0 — public web research
 
 - Automatically expose bounded public HTTPS research for user-requested documentation, current versions, and online lookups, including shell-first profiles.

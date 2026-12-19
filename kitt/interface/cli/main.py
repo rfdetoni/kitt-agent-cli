@@ -192,6 +192,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
 
+    browserless_parser = subparsers.add_parser(
+        "browserless", parents=[common], help="Inspect optional Browserless research backend",
+    )
+    browserless_parser.add_argument("browserless_action", choices=["status", "discover"], default="status", nargs="?")
+
     memory_parser = subparsers.add_parser(
         "memory", parents=[common], help="Inspect the native KITT memory service",
     )
@@ -1126,9 +1131,22 @@ def main(argv=None) -> int:
     _configure_debug_log(args)
     _log_runtime_identity()
     # Workspace recommendations must not trigger network update checks.
-    if args.subcommand not in {"setup", "acp", "doctor"}:
+    if args.subcommand not in {"setup", "acp", "doctor", "browserless"}:
         from kitt.update_check import start_update_check
         start_update_check(component="agent-cli")
+
+    if args.subcommand == "browserless":
+        import json
+        from kitt.adapters.providers.browserless_bap import discover, status
+        if args.browserless_action == "discover":
+            try:
+                print(json.dumps({"candidates": discover()}, ensure_ascii=False))
+            except (ImportError, OSError):
+                print('{"error":"LAN discovery unavailable"}')
+                return 2
+        else:
+            print(json.dumps(status(), ensure_ascii=False))
+        return 0
 
     if args.subcommand == "memory":
         from kitt.memory.shared_client import KittMemoryClient, KittMemoryUnavailable

@@ -43,3 +43,68 @@ Run `python -m pytest -q tests/test_public_web.py`. Tests use deterministic
 network fixtures for successful research and security boundaries. The execution
 environment blocked external DNS during the live smoke; end-to-end search and
 fetch on a machine with internet access remain to be verified.
+
+## Optional Browserless BAP (rendered documentation)
+
+Install the optional extra into the same Python environment as KITT:
+
+```sh
+python -m pip install browserless-bap==0.5.1
+```
+
+For a source checkout using uv, `uv sync --locked --extra browserless` installs
+the locked SDK and WebSocket dependency. No Chromium binary is installed by
+the Agent CLI. A Browserless server (>=2.64 for core BrowserQL) is required.
+
+Configure only in the operator's environment, never in a project file:
+
+```sh
+export KITT_BROWSERLESS=auto
+export KITT_BROWSERLESS_ENDPOINT=wss://browser.example.org/chromium/bql
+# Set KITT_BROWSERLESS_TOKEN securely in the process environment.
+# Set only after enforcing server-side public-web-only egress isolation:
+export KITT_BROWSERLESS_ISOLATED=1
+```
+
+The default endpoint if omitted is Browserless cloud's SFO Chromium BQL
+endpoint; selecting it explicitly permits public page URLs to leave the device.
+Use WSS for remote/LAN endpoints. Plain WS is only accepted for an explicit
+loopback IP. The SDK is MIT; the separately deployed Browserless server has
+SSPL/commercial licensing, so we neither bundle nor provision it automatically.
+
+`kitt browserless status` shows config/SDK readiness without network requests or
+printing the token. TUI `/browserless status|auto|off` changes process mode only;
+the endpoint, token and isolation attestation come from the operator environment.
+`KITT_BROWSERLESS=off` disables rendered reads without disabling HTTP research.
+Offline/local-only still deny both.
+
+HTTP stays the default. On a successful HTML response with an effectively
+empty JavaScript shell, the agent retries with BAP if enabled. It never retries
+HTTP denials, rate limits or DNS/private network failures through BAP. The
+agent may request a rendered read directly when the page requires JavaScript.
+Four SDK operations (request rejection, navigate, Markdown, current URL) are
+used per rendered page. Page/socket are closed after each read; the existing
+turn-local LRU reuses extracted content and shares the 8-lookup budget across
+HTTP and BAP. Two concurrent renderer slots, 1 MiB WebSocket message cap and
+512 KiB retained Markdown limit. Per-operation SDK deadlines apply; the adapter
+also rejects results after a 25-second elapsed deadline (socket cleanup may
+take longer). No screenshots or unbounded DOM snapshots are sent to the LLM.
+
+**Security boundary:** validating URLs and DNS locally cannot control remote
+DNS, redirects, subresources, or JavaScript. The server must enforce public-only
+egress for all browser traffic (deny private/link-local/metadata destinations;
+no internal network reachability), including DNS rebinding and redirects. The
+isolation flag is operator attestation, not proof of that firewall. Never use
+a renderer with privileged internal access. Browserless browser sessions are
+fresh, no credentials/cookies are supplied to target pages, and common mutating
+HTTP methods and bulky resources are blocked. Arbitrary browser clicks, logins,
+forms and screenshots remain with the existing separately authorized Reverse
+Proxy browser gateway. LAN endpoints must be explicitly configured/trusted. `kitt browserless discover`
+lists up to eight explicitly advertised `_browserless._tcp.local.` mDNS services
+without authenticating or connecting. This is a KITT convention, not a service
+Browserless advertises by default. An operator can publish the endpoint with
+Avahi or another DNS-SD responder. Discovery is never treated as authorization.
+
+The real SDK was tested through its supported pluggable transport with
+GraphQL-over-WebSocket fixture responses. Live cloud/server testing requires a
+configured endpoint and token, which were not supplied.

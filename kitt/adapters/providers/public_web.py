@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import http.client
-import ipaddress
 import json
 import os
 import re
@@ -13,20 +12,17 @@ import time
 from collections import OrderedDict
 from datetime import UTC, datetime
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from kitt.domain.sensitive_data import SensitiveDataScanner
+from kitt.adapters.providers.public_web_security import _public_url, _resolve, _clean
 
 MAX_BODY = 512 * 1024
-MAX_URL = 2048
 MAX_REQUESTS = 8
 MAX_REDIRECTS = 3
 TIMEOUT = 12
-_DNS_SLOTS = threading.BoundedSemaphore(4)
 _SEARCH_URL = "https://html.duckduckgo.com/html/"
 _BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
-_TRANSLATION_NETS = tuple(map(ipaddress.ip_network, ("64:ff9b::/96", "64:ff9b:1::/48")))
-_BLOCKED_HOSTS = (".localhost", ".local", ".internal", ".home.arpa", ".onion")
 _RESEARCH = re.compile(
     r"\b(?:latest|newest|up.to.date|current version|release notes|changelog|"
     r"documentation|docs|web search|search online|look up|browse|"
@@ -48,66 +44,6 @@ def research_requested(prompt: str) -> bool:
     return not _NO_WEB.search(prompt) and bool(
         _RESEARCH.search(prompt) or re.search(r"https://[^\s<>'\"]+", prompt, re.I)
     )
-
-
-def _public_url(raw: str, *, allow_query: bool = False) -> str:
-    if not isinstance(raw, str) or not raw or len(raw) > MAX_URL:
-        raise ValueError("Expected a bounded public HTTPS URL")
-    if any(ord(c) <= 32 or ord(c) == 127 for c in raw) or "\\" in raw:
-        raise ValueError("Invalid URL characters")
-    try:
-        p = urlsplit(raw)
-        host = (p.hostname or "").encode("idna").decode("ascii").lower().rstrip(".")
-        port = p.port
-    except (UnicodeError, ValueError):
-        raise ValueError("Invalid public HTTPS URL") from None
-    if (p.scheme != "https" or not host or p.username is not None or p.password is not None
-            or port not in (None, 443) or "." not in host or host.endswith(_BLOCKED_HOSTS)):
-        raise ValueError("Only public HTTPS hosts on port 443 are supported")
-    if p.query and not allow_query:
-        raise ValueError("Public page URLs must not carry query parameters")
-    if SensitiveDataScanner.scan_and_redact(unquote(raw)).has_sensitive:
-        raise ValueError("URL contains possible secrets")
-    # Disallow IP literals, alternate numeric forms and Unicode host ambiguity.
-    if not re.fullmatch(r"[a-z0-9.-]+", host) or not re.search(r"[a-z]", host.rsplit(".", 1)[-1]):
-        raise ValueError("A public DNS hostname is required")
-    return urlunsplit(("https", host, quote(p.path or "/", safe="/%:@!$&'()*+,;=-._~"), p.query, ""))
-
-
-def _resolve(host: str, deadline: float) -> list[tuple]:
-    # DNS has no stdlib timeout. Bound both waiting time and outstanding workers.
-    if not _DNS_SLOTS.acquire(timeout=max(0, deadline - time.monotonic())):
-        raise TimeoutError("DNS capacity exhausted")
-    done = threading.Event()
-    result = []
-    def worker():
-        try:
-            result.append(socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM))
-        except OSError as exc:
-            result.append(exc)
-        finally:
-            _DNS_SLOTS.release()
-            done.set()
-    try:
-        threading.Thread(target=worker, daemon=True).start()
-    except BaseException:
-        _DNS_SLOTS.release()
-        raise
-    if not done.wait(max(0, deadline - time.monotonic())):
-        raise TimeoutError("DNS lookup timed out")
-    if isinstance(result[0], OSError):
-        raise result[0]
-    addresses = result[0]
-    if not addresses or len(addresses) > 64:
-        raise ValueError("Invalid DNS response")
-    for family, _, _, _, addr in addresses:
-        ip = ipaddress.ip_address(addr[0])
-        if (family not in (socket.AF_INET, socket.AF_INET6) or not ip.is_global
-                or ip.is_multicast or ip.is_reserved or getattr(ip, "ipv4_mapped", None)
-                or getattr(ip, "sixtofour", None) or getattr(ip, "teredo", None)
-                or any(ip in net for net in _TRANSLATION_NETS)):
-            raise ValueError("DNS resolved to a non-public address")
-    return addresses
 
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
@@ -221,11 +157,6 @@ def _request(url: str, *, search: bool = False) -> tuple[str, str, str, bool]:
     raise ValueError("Too many redirects")
 
 
-def _clean(value: str) -> str:
-    value = "".join(c for c in value if c in "\n\t" or (c.isprintable() and c != "\x1b"))
-    return SensitiveDataScanner.scan_and_redact(value).clean_text
-
-
 class _Page(HTMLParser):
     def __init__(self, url: str):
         super().__init__(convert_charrefs=True)
@@ -297,8 +228,8 @@ class PublicResearch:
         self.cache: OrderedDict = OrderedDict()
         self.remaining = MAX_REQUESTS
 
-    def _get(self, url, *, search=False):
-        key = (url, search)
+    def _get(self, url, *, search=False, render=False):
+        key = (url, search, render)
         with self.lock:
             if key in self.cache:
                 self.cache.move_to_end(key)
@@ -306,7 +237,14 @@ class PublicResearch:
             if self.remaining <= 0:
                 raise ValueError("Public research request budget exhausted")
             self.remaining -= 1
-        result = self.request(url, search=search)
+        if render:
+            from kitt.adapters.providers.browserless_bap import BrowserlessConfig, fetch
+            config = BrowserlessConfig.from_env()
+            if config is None:
+                raise ValueError("Browserless rendering is not configured")
+            result = fetch(url, config)
+        else:
+            result = self.request(url, search=search)
         with self.lock:
             self.cache[key] = result
             while len(self.cache) > 4:
@@ -361,13 +299,31 @@ class PublicResearch:
             if not rows:
                 raise ValueError("Search returned no readable results (possibly blocked); use a known official HTTPS URL")
             return {"results": rows, "source": "DuckDuckGo HTML", "untrusted": True}
-        if op != "web.fetch" or set(args) - {"url", "offset", "max_chars"} or "url" not in args:
+        if op != "web.fetch" or set(args) - {"url", "offset", "max_chars", "render"} or "url" not in args:
             raise ValueError("web.fetch requires url, optional offset and max_chars")
         url = _public_url(args["url"])
         offset, limit = args.get("offset", 0), args.get("max_chars", 4000)
         if type(offset) is not int or type(limit) is not int or not 0 <= offset <= MAX_BODY or not 256 <= limit <= 8000:
             raise ValueError("Invalid document window")
-        final, mime, body, truncated = self._get(url)
+        mode = args.get("render", "auto")
+        if mode not in ("auto", "http", "browser"):
+            raise ValueError("Invalid render mode")
+        from kitt.adapters.providers.browserless_bap import BrowserlessConfig
+        rendered = mode == "browser"
+        # HTTP remains the default. Never turn authorization failures, rate
+        # limits, malformed URLs or private-network DNS into remote navigation.
+        if rendered:
+            final, mime, body, truncated = self._get(url, render=True)
+        else:
+            final, mime, body, truncated = self._get(url)
+            if mode == "auto" and mime in {"text/html", "application/xhtml+xml"}:
+                probe = _Page(final)
+                probe.feed(body)
+                # Only a successful but effectively empty HTML shell triggers BAP.
+                if (len(probe.text().strip()) < 120 and re.search(r"<script\b", body, re.I)
+                        and BrowserlessConfig.from_env() is not None):
+                    final, mime, body, truncated = self._get(url, render=True)
+                    rendered = True
         links, title = [], ""
         if mime in {"text/html", "application/xhtml+xml"}:
             page = _Page(final)
@@ -383,6 +339,7 @@ class PublicResearch:
                 "links": links if offset == 0 else [],
                 "next_offset": following if following < len(body) else None,
                 "download_truncated": truncated, "retrieved_at": datetime.now(UTC).isoformat(),
+                "backend": "browserless-bap" if rendered else "http",
                 "untrusted": True}
 
 

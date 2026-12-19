@@ -289,6 +289,17 @@ async def _execute_command(ui, raw: str) -> bool:
                     ui._show_result("Usage: /run <command>")
         else:
             ui._show_result("Usage: /run <command>")
+    elif found.id == "browserless":
+        import json
+        import os
+        from kitt.adapters.providers.browserless_bap import status
+        mode = arg.strip().lower() or "status"
+        if mode in {"auto", "off"}:
+            os.environ["KITT_BROWSERLESS"] = mode
+        elif mode != "status":
+            ui._show_result("Usage: /browserless [status|auto|off]")
+            return
+        ui._show_result(json.dumps(status(), ensure_ascii=False))
     elif found.id in {"remote", "web"}:
         from kitt.interface.tui.remote_commands import handle_remote_command
         await handle_remote_command(ui, arg)

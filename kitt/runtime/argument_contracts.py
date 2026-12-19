@@ -200,7 +200,8 @@ PUBLIC_WEB_ARGUMENT_CONTRACTS = {
     "web.search": {**_object({"query": {"type": "string", "minLength": 2, "maxLength": 240}}, ("query",)), "additionalProperties": False},
     "web.fetch": {**_object({"url": {"type": "string", "maxLength": 2048},
                             "offset": _integer(0, 512 * 1024, 0),
-                            "max_chars": _integer(256, 8000, 4000)}, ("url",)), "additionalProperties": False},
+                            "max_chars": _integer(256, 8000, 4000),
+                            "render": {"type": "string", "enum": ["auto", "http", "browser"]}}, ("url",)), "additionalProperties": False},
 }
 
 

@@ -1,6 +1,6 @@
 # K.I.T.T. Agent CLI
 
-Versão **2.4.0**. Documentação de instalação, arquitetura, configuração e uso. Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico de versões e [integrações opcionais](docs/OPTIONAL_AGENT_ECOSYSTEM.md) para ferramentas externas.
+Versão **2.5.0**. Documentação de instalação, arquitetura, configuração e uso. Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico de versões e [integrações opcionais](docs/OPTIONAL_AGENT_ECOSYSTEM.md) para ferramentas externas.
 
 O runtime lean usa um contrato fixo, receipts recuperáveis e skills sob demanda.
 No benchmark local determinístico, o input estimado caiu de 114.250 para 23.554
@@ -9,7 +9,7 @@ reuso real de KV cache ainda exige medição com o provider local.
 
 ## Pesquisa na internet
 
-Pergunte pela última versão de uma linguagem, biblioteca ou documentação pública. O agente pode buscar fontes e ler páginas HTTPS sem instalar navegador. Consulte [pesquisa web](docs/PUBLIC_WEB.md) para privacidade, limites e configuração opcional.
+Pergunte pela última versão de uma linguagem, biblioteca ou documentação pública. O agente pode buscar fontes e ler páginas HTTPS sem instalar navegador. O backend opcional Browserless BAP renderiza páginas JavaScript em um servidor separado. Consulte [pesquisa web](docs/PUBLIC_WEB.md) para privacidade, limites e configuração opcional.
 
 ## What’s included
 
