@@ -1,5 +1,10 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.2.2 — reliable shell validation evidence
+
+- Warn when a successful shell pipeline can hide an earlier command failure.
+- Do not count piped validation as confirmed success; recognize Maven compile as validation.
+
 ## 2.2.1 — mandatory native Toolbox installation
 
 - Require Rust/Cargo and successful native Toolbox build, installation and engine initialization in the standalone installers.

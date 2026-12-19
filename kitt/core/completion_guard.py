@@ -18,7 +18,8 @@ from typing import Any, Iterator
 
 from kitt.context_filter.fallback import is_workspace_creation_request
 from kitt.core.turn_events import ToolCompleted, ToolStarted, TurnFailed
-from kitt.core.turn_tool_helpers import _goal_contract_uses_outer_verification
+from kitt.core.turn_tool_helpers import _goal_contract_uses_outer_verification, _shell_script_from_args
+from kitt.domain.shell_facade import shell_has_pipeline
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
 from kitt.prompts import host_message
 
@@ -95,7 +96,7 @@ _DEFERRED_IMPLEMENTATION_RE = re.compile(
 )
 _VALIDATION_COMMAND_RE = re.compile(
     r"(?:^|\s)(?:"
-    r"(?:\./)?mvnw?\s+(?:test|verify|package)|"
+    r"(?:\./)?mvnw?\s+(?:compile|test|verify|package)|"
     r"(?:\./)?gradlew?\s+(?:test|check|build)|"
     r"npm\s+(?:test|run\s+(?:test|build|check|lint))|"
     r"pnpm\s+(?:test|run\s+(?:test|build|check|lint)|build)|"
@@ -287,7 +288,7 @@ class _ProgressAwareExecutionLedger:
         self.successful_validation_scopes: set[str] = set()
         self.failed_validations: dict[str, str] = {}
         self.pending_mutations: dict[str, str] = {}
-        self.pending_validations: dict[str, tuple[str, str]] = {}
+        self.pending_validations: dict[str, tuple[str, str, bool]] = {}
         self.pending_explorations: dict[str, tuple[str, str, bool]] = {}
         self.exploration_results: dict[str, tuple[str, int]] = {}
         self.exploration_sequence: list[str] = []
@@ -310,9 +311,11 @@ class _ProgressAwareExecutionLedger:
         if _is_mutation_call(event.tool_name, event.args):
             self.pending_mutations[event.call_id] = signature
         if _is_validation_call(event.tool_name, event.args):
+            script = _shell_script_from_args(event.args)
             self.pending_validations[event.call_id] = (
                 signature,
                 _validation_scope(event.args),
+                bool(script and shell_has_pipeline(script)),
             )
 
         exploration_signature = _exploration_signature(event.tool_name, event.args)
@@ -365,6 +368,7 @@ class _ProgressAwareExecutionLedger:
         exploration_entry = self.pending_explorations.pop(event.call_id, None)
         validation = validation_entry[0] if validation_entry else None
         validation_scope = validation_entry[1] if validation_entry else None
+        validation_ambiguous = validation_entry[2] if validation_entry else False
 
         if mutation is None and event.tool_name in _MUTATION_TOOLS:
             mutation = f"completed:{event.tool_name}:{event.call_id or 'legacy'}"
@@ -373,7 +377,8 @@ class _ProgressAwareExecutionLedger:
             event.success and mutation and mutation not in self.successful_mutations
         )
         new_validation = bool(
-            event.success and validation and validation not in self.successful_validations
+            event.success and validation and not validation_ambiguous
+            and validation not in self.successful_validations
         )
 
         if event.success and mutation:
@@ -382,11 +387,11 @@ class _ProgressAwareExecutionLedger:
         if new_mutation and mutation:
             self.successful_mutations.add(mutation)
         if validation:
-            if event.success:
+            if event.success and not validation_ambiguous:
                 self.successful_validations.add(validation)
                 self.successful_validation_scopes.add(validation_scope or "workspace")
                 self.failed_validations.pop(validation, None)
-            else:
+            elif not event.success:
                 self.successful_validations.discard(validation)
                 self.failed_validations[validation] = str(
                     event.output or event.error or "validation command failed"

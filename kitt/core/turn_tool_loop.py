@@ -37,6 +37,7 @@ from kitt.domain.shell_facade import (
     ShellFacadeError,
     format_shell_output,
     is_readonly_shell_script,
+    shell_has_pipeline,
     parse_shell_response,
     rescue_shell_read,
     shell_wire_enabled,
@@ -1434,6 +1435,13 @@ class TurnToolLoopMixin:
                 shell_wire=shell_action is not None,
                 remaining_model_calls=remaining_model_calls,
             )
+            script = _shell_script_from_args(tool_args)
+            if tool_result.success and script and shell_has_pipeline(script):
+                tool_suffix += (
+                    "\n[KITT PIPELINE STATUS] A zero shell status does not prove earlier "
+                    "pipeline commands succeeded. For validation, run the command directly "
+                    "and check its exit status."
+                )
             if environment_blocked:
                 tool_suffix += (
                     "\n[KITT HOST SANDBOX BLOCKED]\n"
@@ -1858,6 +1866,13 @@ class TurnToolLoopMixin:
             tool_prefix = _host_tool_prefix(name, host_status)
             tool_suffix = _tool_feedback_suffix(
                 state["discovery_streak"], state["tool_calls"], operation)
+            script = _shell_script_from_args(args)
+            if tool_result.success and script and shell_has_pipeline(script):
+                tool_suffix += (
+                    "\n[KITT PIPELINE STATUS] A zero shell status does not prove earlier "
+                    "pipeline commands succeeded. For validation, run the command directly "
+                    "and check its exit status."
+                )
             output_str = self._fit_tool_output(
                 request.system_prompt, execution_messages, output_str,
                 exe_profile, wrapper_prefix=tool_prefix,

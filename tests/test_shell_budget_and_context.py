@@ -56,6 +56,15 @@ def test_is_readonly_shell_script_allows_inspection_and_rejects_mutations():
     assert is_readonly_shell_script("printf '%s' ''")
 
 
+def test_shell_pipeline_detection_distinguishes_literals_and_boolean_or():
+    from kitt.domain.shell_facade import shell_has_pipeline
+
+    assert shell_has_pipeline("mvn compile 2>&1 | tail -40")
+    assert shell_has_pipeline('printf "%s" "$(mvn test | tail)"')
+    assert not shell_has_pipeline("printf '%s' 'a|b' || true # | comment")
+    assert not shell_has_pipeline(r"printf '%s' a\|b")
+
+
 def test_shell_discovery_dedup_and_feedback_warnings():
     read_args = {"argv": ["sh", "-c", "ls -la && cat   src/Main.java"]}
     same_args = {"argv": ["sh", "-c", "ls -la && cat src/Main.java"]}

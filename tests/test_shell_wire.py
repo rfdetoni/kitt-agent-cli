@@ -124,6 +124,14 @@ def test_default_model_profile_uses_shell_first_contract(tmp_path):
     assert shell_contract() in prefix and '"definitions"' not in prefix
 
 
+def test_successful_pipeline_warns_model_status_may_hide_failure(tmp_path, shell_execution):
+    client = Client([ShellResponse("false | cat"), ShellResponse('final_response "Done."')])
+    run_turn(tmp_path, client, prompt="Inspect the command result.")
+    assert len(client.requests) >= 2
+    assert any("[KITT PIPELINE STATUS]" in message.get("content", "")
+               for message in client.requests[1][0])
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_json_provider_payload_matches_pre_change_bytes(monkeypatch, explicit):
     captured = _capture_openai(monkeypatch, _sse('{"operation":"repo.read","arguments":{"path":"a.py"}}'))

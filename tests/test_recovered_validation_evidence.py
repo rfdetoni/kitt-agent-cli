@@ -29,3 +29,19 @@ def test_validation_evidence_does_not_survive_mutation_or_failed_retry():
 def test_explicit_test_request_requires_validation_without_creation():
     assert build_completion_contract("Teste o projeto com npm run build").require_validation
     assert not build_completion_contract("Explain how tests work").require_validation
+
+
+def test_piped_maven_compile_is_not_successful_validation():
+    ledger = _ProgressAwareExecutionLedger()
+    args = {"operation": "process.run", "arguments": {
+        "argv": ["sh", "-c", "mvn compile 2>&1 | tail -40"]}}
+    ledger.start(ToolStarted(tool_name="kitt_runtime", args=args, call_id="piped"))
+    ledger.complete(ToolCompleted(tool_name="kitt_runtime", success=True,
+                                  output="BUILD FAILURE", call_id="piped"))
+    assert not ledger.validation_succeeded
+
+    args["arguments"]["argv"][2] = "mvn compile"
+    ledger.start(ToolStarted(tool_name="kitt_runtime", args=args, call_id="direct"))
+    ledger.complete(ToolCompleted(tool_name="kitt_runtime", success=True,
+                                  output="BUILD SUCCESS", call_id="direct"))
+    assert ledger.validation_succeeded

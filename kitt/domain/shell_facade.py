@@ -72,6 +72,42 @@ def shell_reference() -> str:
     return 'Send {"type":"shell","content":"script"}; scripts run via `sh -c` through `process.run`.'
 
 
+def shell_has_pipeline(script: str) -> bool:
+    """Detect a shell pipeline without treating quoted pipes or || as pipes."""
+    if "|" not in script:
+        return False
+    # Substitutions may contain nested shell syntax, including inside quotes.
+    if "$(" in script or "`" in script:
+        return True
+    quote = ""
+    escaped = False
+    comment = False
+    index = 0
+    while index < len(script):
+        char = script[index]
+        if comment:
+            if char == "\n":
+                comment = False
+        elif escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or script[index - 1].isspace()):
+            comment = True
+        elif char == "|":
+            if index + 1 < len(script) and script[index + 1] == "|":
+                index += 1
+            else:
+                return True
+        index += 1
+    return False
+
+
 def format_shell_output(action: ShellAction, output: str, metadata: dict[str, Any]) -> str:
     return output
 
