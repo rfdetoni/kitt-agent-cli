@@ -22,18 +22,18 @@ class ParserAdapter:
 class ParserRegistry:
     """Select parser adapters by file extension without making optional parsers mandatory."""
 
-    version = "parser-registry-v2"
+    version = "parser-registry-v3"
 
     def __init__(self, symbol_parser: SymbolParser | None = None):
         self.symbol_parser = symbol_parser or SymbolParser()
         self.adapters = (
-            ParserAdapter("tree-sitter-language-pack", "v1", frozenset({
+            ParserAdapter("tree-sitter-language-pack", "v3", frozenset({
                 ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".cs",
                 ".dart", ".go", ".java", ".js", ".jsx", ".mjs", ".cjs",
                 ".kt", ".kts", ".php", ".py", ".pyi", ".rb", ".rs", ".scala",
                 ".swift", ".ts", ".tsx", ".zig",
             })),
-            ParserAdapter("stdlib-symbol-parser", "v2", frozenset({
+            ParserAdapter("stdlib-symbol-parser", "v3", frozenset({
                 ".py", ".java", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs",
             })),
             ParserAdapter("generic-symbol-parser", "v1", frozenset()),
@@ -53,8 +53,14 @@ class ParserRegistry:
                 text = file_path.read_text(encoding="utf-8")
             except (OSError, UnicodeError):
                 text = None
+        # Python AST provides precise ranges, qualified definitions and call sites.
+        if file_path.suffix.lower() in {".py", ".pyi"}:
+            return self.symbol_parser.extract_file_tags(file_path, relative_path, content=text)
         if text is not None and language_for_path(relative_path):
             parsed = parse_tree_sitter(relative_path, text)
             if parsed is not None:
+                fallback = self.symbol_parser.extract_file_tags(file_path, relative_path, content=text)
+                if fallback:
+                    parsed.tags.extend(tag for tag in fallback.tags if tag.kind == "ref")
                 return parsed
         return self.symbol_parser.extract_file_tags(file_path, relative_path, content=text)

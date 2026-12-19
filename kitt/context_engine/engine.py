@@ -9,6 +9,7 @@ from kitt.context.cache import ContextCache
 from kitt.context.compiler import CompiledContext, ContextCompiler
 from kitt.context.query_plan import QueryPlanner
 from kitt.context.retrieval import HybridRetrievalPipeline
+from kitt.context.rag.config import RagConfig
 from kitt.context_engine.parser import SymbolParser
 from kitt.domain.entities import ContextBlock, TaskFocus
 from kitt.index.repository import RepositoryIndex
@@ -28,12 +29,14 @@ class ContextEngine:
         persistence_enabled: bool = True,
         cache: ContextCache | None = None,
         refresh_interval_seconds: float = 60.0,
+        rag_config: RagConfig | None = None,
     ):
         self.parser = SymbolParser()
         self.index = repository_index
         self._owns_index = repository_index is None
         self.persistence_enabled = persistence_enabled
         self.compiler = ContextCompiler()
+        self.rag_config = rag_config
         self.cache = cache or ContextCache()
         self.refresh_interval_seconds = max(0.0, float(refresh_interval_seconds))
         self._last_refresh_monotonic = 0.0
@@ -118,7 +121,7 @@ class ContextEngine:
         assert self.index is not None
         identity = id(self.index)
         if self._retrieval is None or self._retrieval_index_identity != identity:
-            self._retrieval = HybridRetrievalPipeline(self.index)
+            self._retrieval = HybridRetrievalPipeline(self.index, rag_config=self.rag_config)
             self._retrieval_index_identity = identity
         return self._retrieval
 

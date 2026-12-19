@@ -59,6 +59,7 @@ class QueryPlanner:
         "the", "and", "for", "with", "this", "that", "from", "como", "para", "este",
         "esta", "isso", "projeto", "project", "analise", "analyze", "indique", "melhore",
         "crie", "create", "corrija", "corrigir", "fix", "bug", "code", "file", "class", "function", "method",
+        "read", "show", "find", "explain", "leia", "mostrar", "explique",
     }
 
     @classmethod
@@ -87,6 +88,13 @@ class QueryPlanner:
         trace_paths = tuple(path for path in cls._TRACE_PATH_RE.findall(prompt) if not path.startswith("<"))
         paths = tuple(dict.fromkeys((*features.paths, *trace_paths, *explicit_files)))
         quoted = re.findall(r"`([^`]+)`", prompt)
+        # Preserve explicitly quoted identifiers, including one-letter and
+        # qualified names. Do not split them into unrelated class/method seeds.
+        quoted_symbols = tuple(
+            item.replace("::", ".") for item in quoted
+            if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*(?:(?:::|\.)[A-Za-z_$][A-Za-z0-9_$]*)*", item)
+            and item not in paths
+        )
         quoted_ids = set(cls._IDENT_RE.findall(" ".join(quoted)))
         identifiers = [
             item for item in cls._IDENT_RE.findall(" ".join(quoted) + " " + prompt)
@@ -96,7 +104,8 @@ class QueryPlanner:
             item for item in identifiers
             if item in quoted_ids or "_" in item or "." in item or (item[:1].isupper() and not item.isupper())
         ]
-        symbols = tuple(dict.fromkeys([*features.symbols, *symbol_like]))[:16]
+        symbols = tuple(dict.fromkeys([*quoted_symbols, *(item for item in (*features.symbols, *symbol_like)
+                                if item.lower() not in cls._STOP)]))[:16]
         terms = tuple(dict.fromkeys(term.lower() for term in cls._IDENT_RE.findall(prompt) if term.lower() not in cls._STOP))[:12]
         diagnostics = tuple(line.strip()[:240] for line in prompt.splitlines() if cls._DIAG_RE.search(line))[:8]
         prompt_l = prompt.lower()

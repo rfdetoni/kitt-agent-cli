@@ -10,10 +10,11 @@ def _kind(value) -> str:
     return str(raw or value or "symbol").replace("_", " ").casefold()
 
 
-def _walk(items, tags: list[Tag]) -> None:
+def _walk(items, tags: list[Tag], parents: tuple[str, ...] = ()) -> None:
     for item in list(items or []):
         name = getattr(item, "name", None)
         span = getattr(item, "span", None)
+        scope = (*parents, str(name)) if name else parents
         if name and span is not None:
             start = max(1, int(getattr(span, "start_line", 1) or 1))
             end = max(start, int(getattr(span, "end_line", start) or start))
@@ -27,9 +28,10 @@ def _walk(items, tags: list[Tag]) -> None:
                     end_line=end,
                     signature=signature,
                     sub_kind=kind,
+                    qualified_name=".".join(scope),
                 )
             )
-        _walk(getattr(item, "children", None), tags)
+        _walk(getattr(item, "children", None), tags, scope)
 
 
 def parse_tree_sitter(relative_path: str, content: str) -> FileTags | None:

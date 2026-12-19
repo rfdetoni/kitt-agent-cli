@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import hashlib
+import heapq
 import time
 import re
 import threading
@@ -680,32 +681,40 @@ class RepositoryIndex:
         tags = parsed_tags if reuse_parsed else self.parser_registry.parse(path, rel_path, content=content)
         symbol_names = []
         if tags:
-            for tag in tags.tags:
-                if tag.kind == "def":
-                    symbol_hash = hashlib.sha256(f"{content_hash}:{tag.name}:{tag.line}".encode("utf-8")).hexdigest()
-                    self._conn.execute(
-                        """
-                        INSERT INTO symbols
-                            (file_id, name, qualified_name, kind, signature, start_line, end_line, symbol_hash)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            file_id,
-                            tag.name,
-                            tag.qualified_name or tag.name,
-                            tag.sub_kind or "symbol",
-                            tag.signature,
-                            tag.line,
-                            tag.end_line or tag.line,
-                            symbol_hash,
-                        ),
-                    )
-                    symbol_names.append(tag.name)
-                elif tag.kind == "ref":
-                    self._conn.execute(
-                        "INSERT INTO refs (file_id, target_name, kind, line) VALUES (?, ?, ?, ?)",
-                        (file_id, tag.name, tag.sub_kind or "ref", tag.line),
-                    )
+            # Bind references to the innermost enclosing definition without
+            # scanning all symbols per reference. Resolve targets at read time:
+            # changed/deleted targets cannot leave dangling symbol IDs.
+            definitions = []
+            for tag in sorted((t for t in tags.tags if t.kind == "def"), key=lambda t: t.line):
+                end = max(tag.line, tag.end_line or tag.line)
+                symbol_hash = hashlib.sha256(f"{content_hash}:{tag.name}:{tag.line}".encode("utf-8")).hexdigest()
+                cur = self._conn.execute(
+                    """
+                    INSERT INTO symbols (file_id, name, qualified_name, kind, signature,
+                                         start_line, end_line, symbol_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (file_id, tag.name, tag.qualified_name or tag.name,
+                     tag.sub_kind or "symbol", tag.signature, tag.line, end, symbol_hash),
+                )
+                definitions.append((tag.line, end, cur.lastrowid))
+                symbol_names.append(tag.name)
+            active = []
+            offset = 0
+            references = []
+            for tag in sorted((t for t in tags.tags if t.kind == "ref"), key=lambda t: t.line):
+                while offset < len(definitions) and definitions[offset][0] <= tag.line:
+                    start, end, symbol_id = definitions[offset]
+                    heapq.heappush(active, (end - start, -start, end, symbol_id))
+                    offset += 1
+                while active and active[0][2] < tag.line:
+                    heapq.heappop(active)
+                source = active[0][3] if active else None
+                references.append((file_id, source, tag.name, tag.sub_kind or "ref", tag.line))
+            self._conn.executemany(
+                "INSERT INTO refs (file_id, source_symbol_id, target_name, kind, line) VALUES (?, ?, ?, ?, ?)",
+                references,
+            )
 
         lines = content.splitlines() or [""]
         for start in range(0, len(lines), 200):
@@ -1032,6 +1041,61 @@ class RepositoryIndex:
                 "end_line": row["end_line"],
                 "symbol_hash": row["symbol_hash"],
             }
+
+    def symbol_signatures(self, query: str = "", path: str = "", limit: int = 50, *, exact: bool = False) -> List[Dict[str, Any]]:
+        """Return metadata only; do not load source or arbitrary file chunks."""
+        from kitt.index.symbol_graph import symbols
+        with self._lock:
+            return symbols(self._conn, query, path, limit, exact=exact)
+
+    def symbol_graph(self, query: str = "", *, path: str = "", direction: str = "both",
+                     depth: int = 1, limit: int = 50) -> List[Dict[str, Any]]:
+        from kitt.index.symbol_graph import symbols, traverse
+        with self._lock:
+            roots = symbols(self._conn, query, path, limit=min(20, limit), exact=bool(query))
+            if query:
+                normalized = query.replace("::", ".")
+                roots = [row for row in roots if normalized in (row["name"], row["qualified_name"])]
+            return traverse(self._conn, roots, direction, depth, limit)
+
+    def symbol_body(self, query: str, path: str = "", *, max_bytes: int = 128 * 1024) -> List[Dict[str, Any]]:
+        """Read only current source for exact matches; stale ranges are rejected."""
+        normalized = query.replace("::", ".")
+        rows = self.symbol_signatures(normalized, path, limit=20, exact=True)
+        exact = [row for row in rows if normalized in (row["name"], row["qualified_name"])]
+        self.update_paths(list(dict.fromkeys(row["path"] for row in exact)))
+        with self._lock:
+            rows = self.symbol_signatures(normalized, path, limit=20, exact=True)
+            result = []
+            snapshots = {}
+            remaining = max(0, min(max_bytes, 128 * 1024))
+            for row in rows:
+                if normalized not in (row["name"], row["qualified_name"]):
+                    continue
+                if remaining == 0:
+                    result.append({**row, "content_omitted": "body exceeds byte budget"})
+                    continue
+                rel = row["path"]
+                if rel not in snapshots:
+                    try:
+                        snapshots[rel] = self.workspace_fs.read(rel, max_bytes=self.max_file_bytes)
+                    except (OSError, ValueError, PermissionError):
+                        snapshots[rel] = None
+                data = snapshots[rel]
+                if data is None:
+                    continue
+                expected = self._conn.execute("SELECT content_hash FROM files WHERE path=?", (rel,)).fetchone()
+                if not expected or expected[0] != data.sha256:
+                    continue
+                lines = data.content.decode("utf-8", errors="ignore").splitlines()
+                body = "\n".join(lines[row["start_line"]-1:row["end_line"]])
+                size = len(body.encode("utf-8"))
+                if size > remaining:
+                    result.append({**row, "content_omitted": "body exceeds byte budget"})
+                    continue
+                remaining -= size
+                result.append({**row, "content": body})
+            return result
 
     def repository_map(self, mode: str = "workspace", query: str = "", path: str = "", limit: int = 80) -> List[Dict[str, Any]]:
         """Return compact indexed repository facts for tool-facing maps."""

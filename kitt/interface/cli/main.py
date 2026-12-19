@@ -192,6 +192,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
 
+    from kitt.interface.cli.code import add_code_parser
+    add_code_parser(subparsers, common)
+
     memory_parser = subparsers.add_parser(
         "memory", parents=[common], help="Inspect the native KITT memory service",
     )
@@ -1125,6 +1128,9 @@ def main(argv=None) -> int:
     import asyncio
     _configure_debug_log(args)
     _log_runtime_identity()
+    if args.subcommand == "code":
+        from kitt.interface.cli.code import handle_code
+        return handle_code(args)
     # Workspace recommendations must not trigger network update checks.
     if args.subcommand not in {"setup", "acp", "doctor"}:
         from kitt.update_check import start_update_check

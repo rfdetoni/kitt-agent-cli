@@ -58,6 +58,7 @@ def shell_contract() -> str:
         "The shell retains its working directory, variables and functions across actions in this conversation. "
         "Execution uses the host's process permissions and sandbox. "
         "Reuse files already in context instead of rereading them. "
+        "For code navigation use kitt code find/signature/upstream/downstream/show before broad file reads; inferred edges are hints, verify source before edits. "
         "Batch small related reads into one shell script (use targeted sed -n A,Bp ranges for larger files), "
         "then apply focused edits and verify in as few shell actions as possible. "
         "Run validation commands directly: output pipelines can hide failure status. "

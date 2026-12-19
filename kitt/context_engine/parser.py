@@ -42,7 +42,7 @@ class SymbolParser:
         ext = file_path.suffix.lower()
         tags: List[Tag] = []
 
-        if ext == '.py':
+        if ext in {'.py', '.pyi'}:
             tags = self._extract_python_tags(content)
         elif ext in ['.java']:
             tags = self._extract_java_tags(content)
@@ -71,18 +71,14 @@ class SymbolParser:
 
                 @staticmethod
                 def _args(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-                    args = [arg.arg for arg in node.args.posonlyargs + node.args.args]
-                    if node.args.vararg:
-                        args.append("*" + node.args.vararg.arg)
-                    args.extend(arg.arg for arg in node.args.kwonlyargs)
-                    if node.args.kwarg:
-                        args.append("**" + node.args.kwarg.arg)
-                    return ", ".join(args)
+                    return ast.unparse(node.args)
 
                 def visit_ClassDef(self, node: ast.ClassDef):
                     qualname = self._qualname(node.name)
                     bases = ", ".join(ast.unparse(base) for base in node.bases) if node.bases else ""
-                    sig = f"class {qualname}" + (f"({bases}):" if bases else ":")
+                    parameters = getattr(node, "type_params", ())
+                    generics = "[" + ", ".join(ast.unparse(p) for p in parameters) + "]" if parameters else ""
+                    sig = f"class {qualname}{generics}" + (f"({bases}):" if bases else ":")
                     tags.append(Tag(
                         kind='def', name=node.name, line=node.lineno, signature=sig, sub_kind='class',
                         end_line=getattr(node, "end_lineno", node.lineno), qualified_name=qualname,
@@ -101,7 +97,9 @@ class SymbolParser:
                     qualname = self._qualname(node.name)
                     prefix = "async def" if async_def else "def"
                     returns = f" -> {ast.unparse(node.returns)}" if node.returns else ""
-                    sig = f"{prefix} {qualname}({self._args(node)}){returns}"
+                    parameters = getattr(node, "type_params", ())
+                    generics = "[" + ", ".join(ast.unparse(p) for p in parameters) + "]" if parameters else ""
+                    sig = f"{prefix} {qualname}{generics}({self._args(node)}){returns}"
                     tags.append(Tag(
                         kind='def', name=node.name, line=node.lineno, signature=sig, sub_kind='function',
                         end_line=getattr(node, "end_lineno", node.lineno), qualified_name=qualname,
@@ -109,6 +107,23 @@ class SymbolParser:
                     self.stack.append(node.name)
                     self.generic_visit(node)
                     self.stack.pop()
+
+                def visit_Call(self, node: ast.Call):
+                    callee = node.func
+                    name = None
+                    if isinstance(callee, ast.Name):
+                        name = callee.id
+                    elif isinstance(callee, ast.Attribute):
+                        name = callee.attr
+                        if (isinstance(callee.value, ast.Name)
+                                and callee.value.id in {"self", "cls"}
+                                and len(self.stack) >= 2):
+                            name = ".".join([*self.stack[:-1], name])
+                    if name:
+                        tags.append(Tag(kind="ref", name=name, line=node.lineno,
+                                        signature=name, sub_kind="call"))
+                    # Keep generic references for the existing file-level graph.
+                    self.generic_visit(node)
 
                 def visit_Name(self, node: ast.Name):
                     if isinstance(node.ctx, ast.Load):
@@ -190,6 +205,14 @@ class SymbolParser:
                 if ref not in {'String', 'Integer', 'Boolean', 'List', 'Map', 'Set', 'Object', 'Class'}:
                     tags.append(Tag(kind='ref', name=ref, line=idx, signature=ref, sub_kind='type_ref'))
 
+        definition_lines = {tag.line for tag in tags if tag.kind == "def"}
+        for idx, line in enumerate(lines, 1):
+            if idx in definition_lines:
+                continue
+            for call in re.findall(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", line):
+                if call not in {"if", "for", "while", "switch", "catch", "new"}:
+                    tags.append(Tag(kind="ref", name=call, line=idx, signature=call, sub_kind="call"))
+
         return tags
 
     @staticmethod
@@ -244,7 +267,7 @@ class SymbolParser:
                 sig = line.strip().rstrip('{').rstrip(';')
                 tags.append(Tag(kind='def', name=name, line=idx, signature=sig, sub_kind=match.group(3)))
             for call in re.findall(r'\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\(', line):
-                if call not in {'if', 'for', 'while', 'switch', 'catch', 'function'}:
+                if (not match or call != match.group(4)) and call not in {'if', 'for', 'while', 'switch', 'catch', 'function'}:
                     tags.append(Tag(kind='ref', name=call, line=idx, signature=call, sub_kind='call'))
 
         return tags
@@ -256,12 +279,18 @@ class SymbolParser:
         lines = content.splitlines()
         for idx, line in enumerate(lines, start=1):
             mm = go_method.match(line)
+            defined_name = None
             if mm:
+                defined_name = mm.group(1)
                 tags.append(Tag(kind='def', name=mm.group(1), line=idx, signature=line.strip(), sub_kind='method'))
             else:
                 m = go_def.match(line)
                 if m:
+                    defined_name = m.group(2)
                     tags.append(Tag(kind='def', name=m.group(2), line=idx, signature=line.strip(), sub_kind=m.group(1)))
+            for call in re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', line):
+                if call != defined_name and call not in {"if", "for", "while", "match", "switch", "fn", "func"}:
+                    tags.append(Tag(kind="ref", name=call, line=idx, signature=call, sub_kind="call"))
             for ref in re.findall(r'\b([A-Z][A-Za-z0-9_]*)\b', line):
                 tags.append(Tag(kind='ref', name=ref, line=idx, signature=ref, sub_kind='type_ref'))
         return tags
@@ -272,8 +301,12 @@ class SymbolParser:
         lines = content.splitlines()
         for idx, line in enumerate(lines, start=1):
             m = rs_def.match(line)
+            defined_name = m.group(4) if m else None
             if m:
                 tags.append(Tag(kind='def', name=m.group(4), line=idx, signature=line.strip(), sub_kind=m.group(3)))
+            for call in re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', line):
+                if call != defined_name and call not in {"if", "for", "while", "match", "switch", "fn", "func"}:
+                    tags.append(Tag(kind="ref", name=call, line=idx, signature=call, sub_kind="call"))
             for ref in re.findall(r'\b([A-Z][A-Za-z0-9_]*)\b', line):
                 tags.append(Tag(kind='ref', name=ref, line=idx, signature=ref, sub_kind='type_ref'))
         return tags

@@ -49,6 +49,7 @@ def _representation_rank(value: str) -> int:
         "SYMBOL_BODY": 5,
         "TARGETED_SLICE": 4,
         "SLICE": 3,
+        "SIGNATURE": 2,
         "SKELETON": 2,
         "SUMMARY": 1,
     }.get(value, 0)
