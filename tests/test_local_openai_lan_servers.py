@@ -638,6 +638,13 @@ class LocalOpenAILanServerTests(unittest.TestCase):
             def __init__(self, **_kw):
                 self.llm_client = None
 
+            def compact_filter(self, prompt, **kwargs):
+                assert kwargs["decision_profile"] is None
+                recorded.append(True)
+                task = SemanticTask(original_prompt=prompt, intent="IMPLEMENT", goal=prompt)
+                return SimpleNamespace(task=task, plan=ContextPlan(enabled_tools=["write_file"]),
+                                       source="DETERMINISTIC_BYPASS")
+
             def filter_and_plan(self, prompt, **kwargs):
                 recorded.append(kwargs.get("deterministic_only"))
                 task = SemanticTask(original_prompt=prompt, intent="GENERATE", goal=prompt)
@@ -675,7 +682,7 @@ class LocalOpenAILanServerTests(unittest.TestCase):
                     TurnCommand(conversation_id="c1", prompt="crie um html", security_context=sec),
                 )
 
-        self.assertEqual(recorded, [True, True, True, False])
+        self.assertEqual(recorded, [True, True, True, True])
 
 
 if __name__ == "__main__":

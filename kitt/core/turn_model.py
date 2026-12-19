@@ -822,31 +822,30 @@ class TurnModelMixin:
         )
         caps = self._routing_capabilities()
         privacy_mode = getattr(self.config, "privacy_mode", "hybrid_redacted")
-        # The advisor is never a generative execution candidate. Escalation is
-        # opt-in via a separate, explicitly configured execution profile and
-        # occurs only before any workspace action.
-        caps.pop("decision", None)
+        # Advisor-only models are never generative candidates.
         route_settings = getattr(self.router.config, "routing", {})
-        escalation_name = route_settings.get("decision-escalation")
-        from kitt.domain.local_model import is_small_local, uses_local_model_budget
-        escalation_profile = self.router.config.profiles.get(escalation_name)
+        caps.pop("decision", None)
+        advisor_name = route_settings.get("decision")
+        if advisor_name not in {routed_name, configured_exe_name}:
+            caps.pop(advisor_name, None)
+        from kitt.router.escalation import eligible_escalation
         routing_decision = None
-        if (
-            escalation_name and escalation_name in caps and escalation_name != routed_name
-            and principal_type not in {"CONTRACT_PLANNER", "CONTRACT_VALIDATOR", "GOAL"}
-            and self.execution_client is None and cmd.mode != "plan"
-            and getattr(self.config, "decision_mode", "auto") != "off"
-            and route_settings.get("decision") != "off"
-            and is_small_local(routed_profile) and uses_local_model_budget(escalation_profile)
-            and (features.complexity == "HIGH" or features.risk in {"HIGH", "CRITICAL"} or features.cross_module)
-        ):
-            escalation = self.routing_policy.select_route(
-                features, caps, privacy_mode=privacy_mode, user_override_profile=escalation_name,
-            )
-            if escalation.selected_profile == escalation_name:
-                routing_decision = replace(
-                    escalation, reasons=(*escalation.reasons, "Configured preflight escalation for complex task."),
+        alternative = eligible_escalation(self, cmd, routed_profile, features=features, caps=caps)
+        if alternative:
+            escalation_name, _ = alternative
+            # Rank only expressly configured execution candidates. Never
+            # silently select a context/validation/provider profile.
+            choices = {name: caps[name] for name in (routed_name, escalation_name) if name in caps}
+            if choices:
+                routing_decision = self.routing_policy.select_route(
+                    features, choices, privacy_mode=privacy_mode,
+                    user_override_profile=escalation_name if (
+                        features.complexity == "HIGH" or features.risk in {"HIGH", "CRITICAL"}
+                        or features.cross_module
+                    ) else None,
                 )
+                if not routing_decision.selected_profile:
+                    routing_decision = None
         routing_decision = routing_decision or self.routing_policy.select_route(
             features,
             caps,

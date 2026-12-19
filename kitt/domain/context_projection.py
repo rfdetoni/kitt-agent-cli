@@ -103,7 +103,7 @@ def first_divergent_message_index(previous: Sequence[dict[str, Any]], current: S
             json.dumps(msg, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
 
-    for idx, (prev_msg, cur_msg) in enumerate(zip(previous, current)):
+    for idx, (prev_msg, cur_msg) in enumerate(zip(previous, current, strict=False)):
         if _digest(prev_msg) != _digest(cur_msg):
             return idx
     if len(current) < len(previous):

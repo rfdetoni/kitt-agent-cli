@@ -14,7 +14,7 @@ def parse_model_command(arg: str) -> Tuple[str, str, Optional[str], Optional[str
         return "", "", None, None
 
     role = tokens[0].lower()
-    valid_roles = {"principal", "context", "validation", "all"}
+    valid_roles = {"principal", "context", "validation", "escalation", "all"}
     if role not in valid_roles:
         return "all", tokens[0], None, tokens[1] if len(tokens) > 1 else None
     if len(tokens) == 1:
@@ -107,7 +107,7 @@ async def handle_model_command(app: KittUIApp, arg: str) -> None:
         )
         return
 
-    roles = app.model_setup_model.roles if role == "all" else (role,)
+    roles = ("principal", "context", "validation") if role == "all" else (role,)
     if base_url:
         if not base_url.startswith(("http://", "https://")):
             base_url = f"http://{base_url}"

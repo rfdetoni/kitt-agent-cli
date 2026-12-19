@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from kitt.adapters.providers.auth import ProviderAuthService
 from kitt.adapters.providers.backends.kitt_inference import KittInferenceAdapter

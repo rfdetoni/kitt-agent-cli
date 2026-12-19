@@ -667,8 +667,10 @@ class KittRuntime:
                 primary,
                 [
                     profile
-                    for profile in processor.router.config.profiles.values()
-                    if _profile_identity(profile) != _profile_identity(primary)
+                    for name, profile in processor.router.config.profiles.items()
+                    if name not in {"decision", processor.router.config.routing.get("decision"),
+                                    processor.router.config.routing.get("decision-escalation")}
+                    and _profile_identity(profile) != _profile_identity(primary)
                 ],
             )
 

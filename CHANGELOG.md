@@ -1,11 +1,13 @@
 # Changelog — K.I.T.T. Agent CLI
 
-## Unreleased — bounded decision model
+## 2.3.0 — bounded decision models and adaptive execution
 
 - Prepare clear requests deterministically; use a small dedicated advisor only for ambiguous requests.
 - Configure, disable or re-enable the local agent decision model independently of reverse-proxy decisions.
 - Bound advisor output, cache and graph expansion; reserve a model call for execution.
-- Support opt-in preflight escalation without repeating workspace mutations.
+- Support opt-in preflight and bounded in-turn escalation using host receipts and the existing budget/policy.
+- Add decision/escalation roles to model setup, adaptive route feedback, local supervised scope hints and coalesced background indexing.
+- Add reproducible fixture and live decision-stage benchmarks.
 
 ## 2.2.2 — reliable shell validation evidence
 

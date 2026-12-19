@@ -288,6 +288,14 @@ def build_key_bindings(ui):
     def _(event):
         asyncio.create_task(ui._toggle_role_local_limits(ui.model_setup_model.selected_role))
 
+    @kb.add("d", filter=model_setup)
+    @kb.add("D", filter=model_setup)
+    def _(event):
+        from kitt.interface.tui.model_commands import handle_model_command
+        routing = ui.runtime.processor.router.config.routing
+        mode = "auto" if routing.get("decision") == "off" else "off"
+        asyncio.create_task(handle_model_command(ui, "decision " + mode))
+
     @kb.add("a", filter=model_setup)
     @kb.add("A", filter=model_setup)
     @kb.add("+", filter=model_setup)

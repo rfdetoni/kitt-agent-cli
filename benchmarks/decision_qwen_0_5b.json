@@ -1,0 +1,41 @@
+{
+  "mode": "live_model",
+  "model": "qwen2.5-0.5b-instruct-q4_k_m",
+  "note": "Fixture counts are synthetic; live results cover decisions only, not end-to-end coding quality. Python peak is measured by tracemalloc.",
+  "legacy": {
+    "calls": 12,
+    "estimated_input_tokens": 4562,
+    "reported_input_tokens": 4582,
+    "reported_output_tokens": 690,
+    "usage_reports": 12,
+    "intent_matches": 12,
+    "scope_matches": 4,
+    "cases": 12,
+    "sources": {
+      "FALLBACK": 2,
+      "LLM": 10
+    },
+    "elapsed_ms": 9200.19,
+    "median_case_ms": 746.32,
+    "python_peak_bytes": 592155
+  },
+  "compact": {
+    "calls": 4,
+    "estimated_input_tokens": 364,
+    "reported_input_tokens": 373,
+    "reported_output_tokens": 82,
+    "usage_reports": 4,
+    "intent_matches": 12,
+    "scope_matches": 6,
+    "cases": 12,
+    "sources": {
+      "DETERMINISTIC_BYPASS": 6,
+      "DECISION": 4,
+      "DECISION_CACHE": 2
+    },
+    "elapsed_ms": 1392.37,
+    "median_case_ms": 0.41,
+    "python_peak_bytes": 249297
+  },
+  "server_peak_rss_bytes": 711012352
+}

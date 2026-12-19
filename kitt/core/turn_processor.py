@@ -257,7 +257,10 @@ class TurnProcessor(
             if self._closed:
                 return
             self._closed = True
-            self._dispose()
+            try:
+                self._decision_cache.close()
+            finally:
+                self._dispose()
 
     def _cancel_requested(self, turn_id: str) -> bool:
         guard = getattr(self, "turn_guard", None)
@@ -354,7 +357,7 @@ class TurnProcessor(
         candidate = [dict(msg) for msg in messages]
         eligible_ids = {id(r) for r in host_results}
         candidate_results = [
-            cand_msg for orig_msg, cand_msg in zip(messages, candidate) if id(orig_msg) in eligible_ids
+            cand_msg for orig_msg, cand_msg in zip(messages, candidate, strict=False) if id(orig_msg) in eligible_ids
         ]
         calls_compacted = compact_executed_tool_calls(
             candidate, host_results=candidate_results, store=artifact_store, workspace_id=self.workspace_id,
@@ -697,9 +700,14 @@ class TurnProcessor(
     def _routing_capabilities(self) -> Dict[str, ModelCapabilities]:
         from kitt.domain.local_model import capabilities_for_profile
 
+        from kitt.metrics.cost_estimator import estimate_execution_cost
+
         caps: Dict[str, ModelCapabilities] = {}
         for name, profile in self.router.config.profiles.items():
-            caps[name] = capabilities_for_profile(profile, profile_name=name)
+            cap = capabilities_for_profile(profile, profile_name=name)
+            cost = estimate_execution_cost(profile.model, 500000, 500000, backend=profile.backend,
+                                           workspace_root=str(self.root_path)).estimated_usd
+            caps[name] = replace(cap, cost_per_million_tokens=cost)
 
         feedback_fn = self._routing_feedback_snapshot_fn
         if feedback_fn is None:
@@ -722,6 +730,8 @@ class TurnProcessor(
                 tool_call_reliability=blend(cap.tool_call_reliability),
                 code_edit_score=blend(cap.code_edit_score),
                 reasoning_score=blend(cap.reasoning_score),
+                avg_duration_ms=max(0.0, float(feedback.get("avg_duration_ms", 0))) or None,
+                health="degraded" if samples >= 10 and rate < 0.5 else cap.health,
             )
         return caps
 
@@ -1472,6 +1482,10 @@ class TurnProcessor(
                     yield TurnCancelled(reason="Turn cancelled during tool loop")
                     return
                 if ev is not None:
+                    if isinstance(ev, ModelSelected):
+                        selected = self.router.config.profiles.get(ev.profile_name)
+                        if selected is not None:
+                            exe_profile = replace(selected, wire_format=exe_profile.wire_format)
                     yield ev
                 if resp is not None:
                     full_response = resp

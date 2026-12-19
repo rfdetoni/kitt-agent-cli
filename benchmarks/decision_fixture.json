@@ -1,0 +1,40 @@
+{
+  "mode": "synthetic_fixture",
+  "model": "advisor",
+  "note": "Fixture counts are synthetic; live results cover decisions only, not end-to-end coding quality. Python peak is measured by tracemalloc.",
+  "legacy": {
+    "calls": 12,
+    "estimated_input_tokens": 4562,
+    "reported_input_tokens": 4562,
+    "reported_output_tokens": 480,
+    "usage_reports": 12,
+    "intent_matches": 12,
+    "scope_matches": 4,
+    "cases": 12,
+    "sources": {
+      "FALLBACK": 2,
+      "LLM": 10
+    },
+    "elapsed_ms": 5.43,
+    "median_case_ms": 0.32,
+    "python_peak_bytes": 71420
+  },
+  "compact": {
+    "calls": 3,
+    "estimated_input_tokens": 273,
+    "reported_input_tokens": 273,
+    "reported_output_tokens": 29,
+    "usage_reports": 3,
+    "intent_matches": 12,
+    "scope_matches": 12,
+    "cases": 12,
+    "sources": {
+      "DETERMINISTIC_BYPASS": 6,
+      "DECISION": 3,
+      "DECISION_CACHE": 3
+    },
+    "elapsed_ms": 5.03,
+    "median_case_ms": 0.36,
+    "python_peak_bytes": 84734
+  }
+}

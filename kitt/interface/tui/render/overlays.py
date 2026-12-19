@@ -206,7 +206,7 @@ def _model_setup_header_text(ui) -> str:
     setup = ui.model_setup_model
     ui.interactions.begin("model_setup_header")
     lines = [
-        " [Tab] Alternar Cargo  |  [T] Limites Locais  |  [P / Espaço] Menu Provedores (★)  |  [L] Login/Auth  |  [Enter] Selecionar  |  [Esc] Fechar",
+        " [Tab] Alternar Cargo  |  [T] Limites Locais  |  [D] Decisão on/off  |  [P / Espaço] Menu Provedores (★)  |  [L] Login/Auth  |  [Enter] Selecionar  |  [Esc] Fechar",
         " Atribuições de Modelos por Cargo:"
     ]
     ui.interactions.add_text(
@@ -214,6 +214,9 @@ def _model_setup_header_text(ui) -> str:
     )
     ui.interactions.add_text(
         "model_setup_header", 0, lines[0], "[T] Limites Locais", "model.limits"
+    )
+    ui.interactions.add_text(
+        "model_setup_header", 0, lines[0], "[D] Decisão on/off", "model.decision_toggle"
     )
     ui.interactions.add_text(
         "model_setup_header", 0, lines[0], "[P / Espaço] Menu Provedores (★)", "model.providers"

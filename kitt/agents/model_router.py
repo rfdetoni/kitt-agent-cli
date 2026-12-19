@@ -149,7 +149,9 @@ class AgentModelRouter:
         self.router = router
 
     def resolve(self, role: str, policy: AgentLLMPolicy, *, privacy_mode: str) -> dict:
-        configured = self.router.config.profiles
+        routes = getattr(self.router.config, "routing", {})
+        configured = {name: profile for name, profile in self.router.config.profiles.items()
+                      if name not in {"decision", routes.get("decision"), routes.get("decision-escalation")}}
         role = str(role).upper()
         if role not in _ROLE_HINTS:
             raise ValueError("Unknown agent role")

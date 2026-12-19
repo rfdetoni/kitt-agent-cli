@@ -94,6 +94,9 @@ class RoutingPolicy:
             context_fit = 1.0 if cap.input_context_limit >= features.expected_context_tokens * 2 else 0.7
 
             latency_pen = 0.2 if (cap.tokens_per_second and cap.tokens_per_second < 15.0) else 0.0
+            if cap.avg_duration_ms:
+                latency_pen += min(0.18, cap.avg_duration_ms / 120000.0)
+            cost_pen = min(0.15, max(0.0, cap.cost_per_million_tokens or 0.0) * 0.01)
             resource_pen = min(0.3, cap.current_load * 0.3)
             recent_fail_pen = 0.3 if cap.health == "degraded" else 0.0
 
@@ -102,7 +105,7 @@ class RoutingPolicy:
                 capability_fit * 0.25 +
                 privacy_fit * 0.25 +
                 context_fit * 0.15 -
-                latency_pen - resource_pen - recent_fail_pen
+                latency_pen - resource_pen - recent_fail_pen - cost_pen
             )
 
             # Prefer small tier for low/medium complexity, small risk

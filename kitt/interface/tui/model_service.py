@@ -25,6 +25,8 @@ def _role_tasks(ui, role: str) -> tuple[str, tuple[str, ...]]:
         return "validation", ("validate-diff",)
     if role == "decision":
         return "decision", ("decision",)
+    if role == "escalation":
+        return "escalation", ("decision-escalation",)
     return "execute", ("chat", "code-generation", "code-edit")
 
 
@@ -33,6 +35,8 @@ def _model_for_role(ui, role: str) -> str:
     profile_name, tasks = ui._role_tasks(role)
     selected = router.config.routing.get(tasks[0], profile_name)
     profile = router.config.profiles.get(selected) or router.config.profiles.get(profile_name)
+    if role == "decision" and selected == "off":
+        return "off"
     return profile.model if profile else "unconfigured"
 
 
@@ -156,14 +160,15 @@ async def _set_model_role(ui, role: str, model: str, provider: str | None = None
             else (False if is_kitt_proxy else True)
         ),
     )
-    if role == "decision":
+    if role in {"decision", "escalation"}:
         from kitt.domain.local_model import uses_local_model_budget
         if not uses_local_model_budget(candidate):
             raise ValueError("Decision model must use a loopback local provider or KITT Inference")
         if base_url:
             from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
             ProviderEndpointTrustStore().trust(provider, target_url)
-        candidate = replace(candidate, supports_tools=False, think=False, max_output_tokens=96)
+        if role == "decision":
+            candidate = replace(candidate, supports_tools=False, think=False, max_output_tokens=96)
     router.config.profiles[profile_name] = candidate
     for task in tasks:
         router.config.routing[task] = profile_name

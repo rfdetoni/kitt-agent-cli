@@ -12,12 +12,13 @@ import hashlib
 import json
 import re
 import shlex
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator
 
 from kitt.context_filter.fallback import is_workspace_creation_request
-from kitt.core.turn_events import ToolCompleted, ToolStarted, TurnFailed
+from kitt.core.turn_events import ModelSelected, ToolCompleted, ToolStarted, TurnBlocked, TurnFailed
 from kitt.core.turn_tool_helpers import _goal_contract_uses_outer_verification, _shell_script_from_args
 from kitt.domain.shell_facade import shell_has_pipeline
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
@@ -754,7 +755,13 @@ def _failed_mutation_retry_message(failed_mutations: dict[str, str]) -> str:
     )
 
 
-def run_completion_guard(
+def run_completion_guard(*args, **kwargs) -> Iterator:
+    # Escalated clients are turn-scoped, even on cancellation or generator close.
+    with ExitStack() as stack:
+        yield from _run_completion_guard(*args, escalation_stack=stack, **kwargs)
+
+
+def _run_completion_guard(
     processor: Any,
     registry: Any,
     original_loop,
@@ -767,6 +774,7 @@ def run_completion_guard(
     *,
     max_retries: int = 1,
     agent_route=None,
+    escalation_stack: ExitStack,
     **loop_kwargs,
 ) -> Iterator:
     """Apply bounded completion validation around the native tool loop."""
@@ -810,9 +818,47 @@ def run_completion_guard(
         task,
     )
 
+    escalated = False
+    completed_before_handoff: set[str] = set()
+
+    def handoff(reason, messages):
+        nonlocal escalated, exe_profile, exe_client, current_request
+        if escalated or ledger.pending_mutations or ledger.pending_validations:
+            return None
+        from kitt.router.escalation import eligible_escalation
+        selected = eligible_escalation(processor, cmd, exe_profile, current_request)
+        if selected is None:
+            return None
+        name, profile = selected
+        try:
+            client = processor.model_client_factory(profile)
+        except Exception:
+            return None
+        close = getattr(client, "close", None)
+        if callable(close):
+            escalation_stack.callback(close)
+        # Retain the same system prompt, tool schema, policy, budget and host
+        # evidence. The existing projection stage fits the new context window.
+        current_request = replace(current_request, messages=[
+            *messages,
+            {"role": "user", "content": host_message(
+                "[KITT MODEL HANDOFF] " + reason + ". Continue only pending work "
+                "from the host receipts. Do not replay successful mutations or "
+                "bypass validation, approvals or sandbox restrictions."
+            )},
+        ])
+        exe_profile, exe_client = profile, client
+        processor._last_execution_client = client
+        escalated = True
+        completed_before_handoff.update(ledger.successful_mutations)
+        ledger.renew_exploration_budget()
+        return ModelSelected(profile_name=name, model=profile.model)
+
     while True:
         terminal: tuple[str, list] | None = None
         restart_for_stall: str | None = None
+        escalation_reason: str | None = None
+        escalation_terminal = None
         tool_events_this_pass = 0
         stream = original_loop(
             cmd,
@@ -831,21 +877,25 @@ def run_completion_guard(
 
                 if isinstance(event, ToolStarted):
                     tool_events_this_pass += 1
+                    if (escalated and _is_mutation_call(event.tool_name, event.args)
+                            and not _is_validation_call(event.tool_name, event.args)
+                            and _tool_signature(event.tool_name, event.args) in completed_before_handoff):
+                        # ToolStarted is yielded before the host dispatch. Close
+                        # here rather than replaying a completed write across models.
+                        stream.close()
+                        yield TurnBlocked(reason="Handoff blocked a repeated completed mutation. Inspect the existing receipt."), None, None
+                        return
                     stall = ledger.start(event)
                     if stall and mutation_required:
                         if stall_redirects < _MAX_STALL_REDIRECTS:
                             stall_redirects += 1
                             restart_for_stall = stall
                             break
-                        yield TurnFailed(
-                            error=(
-                                "Execution stalled: "
-                                + stall
-                                + ". The implementation requires forward progress; "
-                                "repeated read/list/search calls cannot complete it."
-                            )
-                        ), None, None
-                        return
+                        escalation_reason = "Repeated exploration without progress"
+                        escalation_terminal = TurnFailed(
+                            error="Execution stalled: " + stall + ". The implementation requires forward progress."
+                        )
+                        break
                 elif isinstance(event, ToolCompleted):
                     was_mutation = (
                         event.call_id in ledger.pending_mutations
@@ -861,10 +911,28 @@ def run_completion_guard(
                             failed_mutations[event.tool_name] = (
                                 event.error or "resultado sem detalhes"
                             )
+                # Only host-defined, recoverable progress/limit failures may
+                # trigger a handoff; policy/cancellation/journal failures never do.
+                if (
+                    isinstance(event, TurnBlocked) and event.reason.startswith("No progress:")
+                    or isinstance(event, TurnFailed) and event.error == "Provider output limit reached repeatedly."
+                ):
+                    escalation_reason = "Bounded execution recovery exhausted"
+                    escalation_terminal = event
+                    break
                 yield event, response, messages
         finally:
-            if restart_for_stall is not None and hasattr(stream, "close"):
+            if (restart_for_stall is not None or escalation_reason is not None) and hasattr(stream, "close"):
                 stream.close()
+
+        if escalation_reason is not None:
+            snapshot = getattr(processor, "_execution_message_snapshots", {}).get(cmd.turn_id)
+            event = handoff(escalation_reason, list(snapshot or current_request.messages))
+            if event is not None:
+                yield event, None, None
+                continue
+            yield escalation_terminal, None, None
+            return
 
         if restart_for_stall is not None:
             # Restart from the latest host-confirmed execution history, not the
@@ -917,12 +985,12 @@ def run_completion_guard(
                     messages=retry_messages,
                 )
                 continue
+            event = handoff("Prose-only implementation recovery exhausted", list(messages))
+            if event is not None:
+                yield event, None, None
+                continue
             yield TurnFailed(
-                error=(
-                    "Execution stalled: "
-                    + stall
-                    + ". The requested mutation was never attempted."
-                )
+                error="Execution stalled: " + stall + ". The requested mutation was never attempted."
             ), None, None
             return
 
@@ -990,6 +1058,10 @@ def run_completion_guard(
                         for name, error in failed_mutations.items()
                     )
                 )
+            event = handoff("Completion verification recovery exhausted", list(messages))
+            if event is not None:
+                yield event, None, None
+                continue
             yield TurnFailed(
                 error="Completion verification failed: " + "; ".join(reasons)
             ), None, None

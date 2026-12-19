@@ -67,6 +67,7 @@ class ModelCapabilities:
     cost_per_million_tokens: Optional[float] = None
     health: str = "healthy"  # healthy|degraded|unhealthy
     current_load: float = 0.0
+    avg_duration_ms: Optional[float] = None
 
     def __post_init__(self):
         if self.input_context_limit <= 0 or self.max_output_tokens <= 0:

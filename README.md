@@ -1,6 +1,6 @@
 # K.I.T.T. Agent CLI
 
-Versão **2.2.2**. Documentação de instalação, arquitetura, configuração e uso. Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico de versões e [integrações opcionais](docs/OPTIONAL_AGENT_ECOSYSTEM.md) para ferramentas externas.
+Versão **2.3.0**. Documentação de instalação, arquitetura, configuração e uso. Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico de versões e [integrações opcionais](docs/OPTIONAL_AGENT_ECOSYSTEM.md) para ferramentas externas.
 
 O runtime lean usa um contrato fixo, receipts recuperáveis e skills sob demanda.
 No benchmark local determinístico, o input estimado caiu de 114.250 para 23.554
@@ -721,4 +721,4 @@ KITT uses deterministic preparation and CodeGraph first. Ambiguous requests can 
 - `/model decision auto` restores automatic selection of the dedicated decision or local context profile.
 - `KITT_AGENT_DECISION_MODE=off` overrides the workspace setting.
 
-Loopback providers and KITT Inference are eligible, subject to privacy and endpoint policy. The original reverse-proxy instance command is independent. An optional `decision-escalation` route in `.kitt-router.json` may name a configured local execution profile for complex tasks before any mutation; no automatic replay of writes is performed.
+Loopback providers and KITT Inference are eligible, subject to privacy and endpoint policy. The original reverse-proxy instance command is independent. Configure a separate escalation profile with `/model escalation ollama <model>` or the model picker. KITT can select it before execution or once after bounded host-evidence recovery fails. Same budget, authority and wire schema are preserved; exact replay of a completed mutation is blocked. See [decision models](docs/DECISION_MODELS.md).

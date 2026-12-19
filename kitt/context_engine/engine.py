@@ -134,6 +134,24 @@ class ContextEngine:
             self._retrieval_index_identity = identity
         return self._retrieval
 
+    def prewarm_existing_index(self) -> bool:
+        """Overlap an already due reconciliation with an auxiliary model call.
+
+        No new index, cold full scan, dirty-path consumption or foregound
+        SQLite query. The normal retrieval phase still owns freshness.
+        """
+        index = self.index
+        with self._dirty_lock:
+            dirty = self._workspace_dirty or bool(self._dirty_paths)
+        if index is None or dirty or self._last_refresh_monotonic <= 0:
+            return False
+        now = time.monotonic()
+        if now - self._last_refresh_monotonic < self.refresh_interval_seconds:
+            return False
+        index.schedule_background_update()
+        self._last_refresh_monotonic = now
+        return True
+
     def _refresh_index(
         self,
         bootstrap_paths: list[str],

@@ -439,7 +439,7 @@ def _accept_auth_login(ui, buffer) -> bool:
 
 async def _apply_pending_model(ui, role: str, model: str, provider: str, base_url: str | None) -> None:
     try:
-        if base_url:
+        if base_url and role not in {"decision", "escalation"}:
             from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
             ProviderEndpointTrustStore().trust(provider, base_url)
         await ui._set_model_role(role, model, provider, base_url)

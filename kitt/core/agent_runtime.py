@@ -870,7 +870,14 @@ class DurableTurnJournal:
             )
 
         if name == "ModelSelected":
-            self.profiles[cmd.turn_id] = str(getattr(event, "profile_name", "") or "")
+            selected = str(getattr(event, "profile_name", "") or "")
+            previous = self.profiles.get(cmd.turn_id)
+            now = time.time()
+            if previous and previous != selected:
+                _record_route(self.processor, cmd, previous, False,
+                              max(0.0, (now - self.started.get(cmd.turn_id, now)) * 1000.0))
+                self.started[cmd.turn_id] = now
+            self.profiles[cmd.turn_id] = selected
         if state:
             self.state(cmd, state, getattr(event, "error", None) if state == "FAILED" else None)
         if state in TERMINAL:

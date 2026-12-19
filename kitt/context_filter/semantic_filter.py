@@ -180,11 +180,11 @@ class SemanticFilter:
         self.local_mode = local_mode if local_mode in {"off", "auto", "local"} else "off"
 
     def compact_filter(self, prompt, *, decision_profile=None, cache=None, session_key=None,
-                       attempt_callback=None, usage_callback=None) -> SemanticFilterResult:
+                       attempt_callback=None, usage_callback=None, before_dispatch=None) -> SemanticFilterResult:
         """Deterministic preparation plus at most one short local classification."""
         from kitt.context_filter.decision import (
             DecisionCache, MAX_OUTPUT, MAX_PROMPT, SCHEMA, SYSTEM,
-            apply_decision, parse_decision,
+            apply_decision, parse_decision, learned_scope, SCOPES,
         )
         from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
         from kitt.domain.tokens import TokenCounter
@@ -195,6 +195,9 @@ class SemanticFilter:
         plan = self.planner.build_plan(task) if explicit else self.fallback_planner.generate_plan(task)
         if task.intent in {"DEBUG", "REFACTOR"}:
             plan.graph_hops = 2
+        scope = learned_scope(prompt)
+        if scope is not None:
+            plan.graph_hops = max(plan.graph_hops, SCOPES.index(scope) + 1)
 
         def result(source, reason=None, tokens=0):
             return SemanticFilterResult(task, plan, source, reason,
@@ -217,8 +220,13 @@ class SemanticFilter:
             # Dedicated short-lived transport: no retries, tools or generative
             # session reuse. The provider's existing endpoint/credential policy
             # remains in charge of all egress.
+            inference = decision_profile.backend == "kitt-inference" or decision_profile.protocol == "kitt-inference"
+            cache_kwargs = (
+                {"registry": cache.inference_registry(), "close_provider_sessions": False}
+                if inference and cache is not None else {}
+            )
             with LLMClient(decision_profile, retry_policy=RetryPolicy(
-                RetryConfig(max_retries=0, retry_timeouts=False))) as client:
+                RetryConfig(max_retries=0, retry_timeouts=False)), **cache_kwargs) as client:
                 def reserve(attempt):
                     nonlocal sent
                     if sent or attempt != 0:
@@ -226,10 +234,16 @@ class SemanticFilter:
                     if attempt_callback:
                         attempt_callback(attempt)
                     sent = True
+                    if before_dispatch is not None:
+                        try:
+                            before_dispatch()
+                        except (OSError, RuntimeError, ValueError):
+                            pass
 
                 kwargs = dict(system_prompt=SYSTEM, think=False, loop_action_budget=0,
+                              session_key=("decision:" + DecisionCache.key(decision_profile, session_key, "")[:40]) if session_key else None,
                               attempt_callback=reserve, usage_callback=usage_callback)
-                if decision_profile.supports_json or decision_profile.supports_grammar:
+                if decision_profile.supports_json:
                     kwargs.update(response_format="json", response_schema=SCHEMA)
                 contract = call_contract(client.chat)
                 if not contract.accepts_keyword("attempt_callback"):

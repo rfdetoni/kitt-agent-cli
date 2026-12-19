@@ -413,7 +413,8 @@ class TurnContextMixin:
             compact = False
         decision_setting = getattr(getattr(self.router, "config", None), "routing", {}).get("decision", "auto")
         decision_off = decision_setting == "off" or getattr(self.config, "decision_mode", "auto") == "off"
-        if getattr(self.config, "semantic_mode", "off") != "off" and decision_setting == "auto" and not decision_off:
+        if (getattr(self.config, "semantic_mode", "off") != "off" or self.context_client is not None) and decision_setting == "auto" and not decision_off:
+            # An injected context client is an explicit integration contract.
             compact = False
         original_ctx_profile = ctx_profile
         if compact and decision_profile is not None:
@@ -494,6 +495,7 @@ class TurnContextMixin:
                 cmd.prompt, decision_profile=None if deterministic_only else decision_profile,
                 cache=getattr(self, "_decision_cache", None), session_key=session_key,
                 attempt_callback=reserve_classifier_attempt, usage_callback=observe_classifier_usage,
+                before_dispatch=getattr(getattr(self, "context_engine", None), "prewarm_existing_index", None),
             )
         else:
             filter_res = semantic_filter.filter_and_plan(

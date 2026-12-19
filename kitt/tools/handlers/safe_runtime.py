@@ -32,11 +32,11 @@ def _decode_operation_arguments(raw: str) -> dict:
             node, depth = nodes.pop()
             count += 1
             if count > 10000 or depth > 32:
-                raise ValueError("operation arguments too complex")
+                raise ValueError("operation arguments too complex") from None
             if isinstance(node, ast.Dict):
                 keys = [key.value if isinstance(key, ast.Constant) else None for key in node.keys]
                 if any(not isinstance(key, str) for key in keys) or len(set(keys)) != len(keys):
-                    raise ValueError("object keys must be unique strings")
+                    raise ValueError("object keys must be unique strings") from None
                 nodes.extend((value, depth + 1) for value in node.values)
             elif isinstance(node, ast.List):
                 nodes.extend((item, depth + 1) for item in node.elts)
@@ -44,14 +44,14 @@ def _decode_operation_arguments(raw: str) -> dict:
                 nodes.append((node.operand, depth + 1))
             elif isinstance(node, ast.Constant):
                 if type(node.value) not in (str, int, float, bool, type(None)):
-                    raise ValueError("invalid literal")
+                    raise ValueError("invalid literal") from None
                 if isinstance(node.value, float) and not math.isfinite(node.value):
-                    raise ValueError("non-finite number")
+                    raise ValueError("non-finite number") from None
             else:
-                raise ValueError("invalid literal")
+                raise ValueError("invalid literal") from None
         result = ast.literal_eval(tree)
         if not isinstance(result, dict):
-            raise ValueError("operation arguments must be an object")
+            raise ValueError("operation arguments must be an object") from None
         return result
 
 

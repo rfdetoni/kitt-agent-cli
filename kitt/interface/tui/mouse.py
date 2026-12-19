@@ -192,6 +192,11 @@ def _activate_interaction(ui, region) -> None:
         asyncio.create_task(
             ui._toggle_role_local_limits(ui.model_setup_model.selected_role)
         )
+    elif action == "model.decision_toggle":
+        from kitt.interface.tui.model_commands import handle_model_command
+        routing = ui.runtime.processor.router.config.routing
+        mode = "auto" if routing.get("decision") == "off" else "off"
+        asyncio.create_task(handle_model_command(ui, "decision " + mode))
     elif action == "model.providers":
         ui._open_provider_popup_overlay()
     elif action == "model.auth":

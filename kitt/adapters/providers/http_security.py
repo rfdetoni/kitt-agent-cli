@@ -312,7 +312,7 @@ def _pooled_do_open(
             ConnectionResetError,
             BrokenPipeError,
             urllib.error.URLError,
-        ) as exc:
+        ):
             if token and conn.sock is not None:
                 token.untrack(conn.sock)
             conn.close()

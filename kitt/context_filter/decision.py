@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from kitt.domain.entities import ModelProfile
 from kitt.domain.local_model import has_dedicated_context_profile, uses_local_model_budget, is_local_profile
@@ -61,6 +64,24 @@ class DecisionCache:
         self.capacity, self.ttl = capacity, ttl
         self._entries = OrderedDict()
         self._lock = threading.Lock()
+        self._inference_registry = None
+
+    def inference_registry(self):
+        # Only the advisor owns this registry. Its bounded server cursors
+        # share provider cache state without touching execution sessions.
+        with self._lock:
+            if self._inference_registry is None:
+                from kitt.adapters.providers.registry import ProviderRegistry
+                self._inference_registry = ProviderRegistry()
+            return self._inference_registry
+
+    def close(self):
+        with self._lock:
+            registry, self._inference_registry = self._inference_registry, None
+            self._entries.clear()
+        if registry is not None:
+            adapter = registry.get_adapter_for_protocol("kitt-inference")
+            adapter.close()
 
     @staticmethod
     def key(profile: ModelProfile, session: str, prompt: str) -> str:
@@ -124,11 +145,73 @@ def select_profile(router, config, context, execute):
 
 def apply_decision(task, plan, decision: Decision):
     """Hints may refine scope but must not widen authority or replace facts."""
-    # Intent is allowed to refine within the same capabilities family only.
-    read = {"ASK", "PLAN", "REVIEW"}
+    # A vague read request must not be promoted to planning/review merely
+    # on a tiny model's guess. Scope can still refine retrieval.
     edit = {"IMPLEMENT", "DEBUG", "REFACTOR"}
     if decision.intent != task.intent and (
-        {task.intent, decision.intent} <= read or {task.intent, decision.intent} <= edit
+        {task.intent, decision.intent} <= edit
     ):
         task = replace(task, intent=decision.intent)
     return task, replace(plan, graph_hops=max(plan.graph_hops, decision.graph_hops))
+
+
+# A deliberately small supervised scope classifier. Training uses only curated
+# synthetic requests, never workspace prompts or history. It can only widen
+# retrieval, not infer a new mutation or grant permissions.
+_SCOPE_TRAINING = {
+    "target": (
+        "one specific function single method target signature",
+        "um único método função específica assinatura alvo",
+        "one file only isolated symbol exact path",
+        "apenas um arquivo símbolo isolado caminho exato",
+        "solo una función archivo específico firma",
+        "local change only this class single function",
+    ),
+    "related": (
+        "related dependencies callers callees neighboring functions",
+        "dependências relacionadas chamadas métodos vizinhos",
+        "follow calls related service tests integration",
+        "fluxo chamadas funções relacionadas testes",
+        "dependencias relacionadas llamadas funciones vecinas",
+        "impact direct callers dependencies related symbols",
+    ),
+    "cross_module": (
+        "cross module multiple services entire system architecture",
+        "múltiplos módulos vários serviços arquitetura sistema inteiro",
+        "end to end across packages distributed dependencies",
+        "todos os módulos integração entre serviços dependências distribuídas",
+        "varios módulos todos los servicios arquitectura sistema",
+        "cross module across modules whole repository architecture",
+    ),
+}
+
+
+def _scope_words(value):
+    return set(re.findall(r"[^\W\d_]+", value.casefold()[:MAX_PROMPT]))
+
+
+@lru_cache(maxsize=1)
+def _scope_model():
+    classes = {}
+    vocabulary = set()
+    for scope, examples in _SCOPE_TRAINING.items():
+        counts = Counter(word for example in examples for word in _scope_words(example))
+        classes[scope] = counts, sum(counts.values())
+        vocabulary.update(counts)
+    return classes, vocabulary
+
+
+def learned_scope(prompt: str) -> str | None:
+    """Abstain on sparse evidence or uncertain class margin."""
+    classes, vocabulary = _scope_model()
+    words = sorted(_scope_words(prompt) & vocabulary)
+    if len(words) < 4:
+        return None
+    scores = sorted((
+        (sum(math.log((counts[word] + 1) / (total + len(vocabulary))) for word in words), scope)
+        for scope, (counts, total) in classes.items()
+    ), reverse=True)
+    # Log-likelihood margin, not a calibrated probability.
+    if scores[0][0] - scores[1][0] < math.log(8):
+        return None
+    return scores[0][1]

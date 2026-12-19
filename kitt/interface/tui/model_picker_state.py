@@ -4,7 +4,7 @@ from __future__ import annotations
 class ModelSelectionBehavior:
     """Model/role selection, filtering and model metadata presentation."""
 
-    roles = ("principal", "context", "validation")
+    roles = ("principal", "context", "validation", "decision", "escalation")
 
     @property
     def selected_role(self) -> str:

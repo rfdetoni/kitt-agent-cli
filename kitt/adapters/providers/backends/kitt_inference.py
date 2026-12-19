@@ -5,7 +5,6 @@ import codecs
 import hashlib
 import http.client
 import json
-import os
 import random
 import secrets
 import socket
@@ -46,11 +45,9 @@ from kitt.domain.providers import (
     ProviderContextOverflowError,
     ProviderDiscoveryStatus,
     ProviderHealth,
-    ProviderModelNotFoundError,
     ProviderOutputLimitError,
     ProviderProtocolError,
     ProviderRateLimitError,
-    ProviderRecoverableError,
     ProviderTimeoutError,
     ShellResponse,
 )

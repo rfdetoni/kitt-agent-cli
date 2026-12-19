@@ -398,7 +398,10 @@ class HybridRetrievalPipeline:
                     matches.append((row, term, False))
 
         expand = plan.intent in {"IMPLEMENT", "DEBUG", "REFACTOR", "TEST", "REVIEW"} or bool(plan.diagnostics)
-        remaining = max(0, plan.token_budget // 2)
+        # Exact targets need bodies; inferred cross-module neighbors start
+        # with signatures. Diagnostics get a larger (still capped) seed slice.
+        body_limit = min(4, max(1, plan.graph_hops + bool(plan.diagnostics)))
+        remaining = max(0, plan.token_budget // (2 if plan.diagnostics or plan.exact_symbols else 3))
         for row, symbol, exact in matches:
             key = (row["path"], row["start_line"], row["end_line"])
             if key in seen:
@@ -411,7 +414,7 @@ class HybridRetrievalPipeline:
             use_body = False
             # Scope the read to the selected symbol/file. Only a handful of
             # high-ranked seeds can consume the shared body budget.
-            if expand and remaining >= 64 and len(candidates) < 4 and row["end_line"] - row["start_line"] < 200:
+            if expand and remaining >= 64 and len(candidates) < body_limit and row["end_line"] - row["start_line"] < 200:
                 bodies = self.index.symbol_body(row["qualified_name"], path=row["path"],
                     max_bytes=min(32768, remaining * 3))
                 current = next((item for item in bodies if item["symbol_hash"] == row["symbol_hash"]), None)

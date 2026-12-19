@@ -269,8 +269,10 @@ class LLMClient:
         registry: Optional[ProviderRegistry] = None,
         auth_service: Optional[ProviderAuthService] = None,
         endpoint_policy: Optional[ProviderEndpointTrustStore] = None,
+        close_provider_sessions: bool = True,
     ):
         self.profile = profile
+        self._close_provider_sessions = close_provider_sessions
         self._kitt_session_id = uuid.uuid4().hex[:32]
         self._last_kitt_proxy_capabilities: Optional[KittProxyCapabilities] = None
         self._external_executor = executor is not None
@@ -713,7 +715,7 @@ class LLMClient:
         """Shut down the owned thread pool executor and close KITT Inference sessions."""
         backend = (getattr(self.profile, "backend", "") or "").strip().lower()
         protocol = (getattr(self.profile, "protocol", "") or "").strip().lower()
-        if backend == "kitt-inference" or protocol == "kitt-inference":
+        if getattr(self, "_close_provider_sessions", True) and (backend == "kitt-inference" or protocol == "kitt-inference"):
             try:
                 adapter = self.registry.get_adapter_for_protocol("kitt-inference")
                 base_url = (getattr(self.profile, "base_url", "") or "").strip()

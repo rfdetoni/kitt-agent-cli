@@ -140,3 +140,112 @@ def test_ledger_preserves_token_headroom():
         ledger.reserve_model_call(input_tokens=80, keep_calls=1, keep_input_tokens=50,
                                   keep_output_tokens=96)
     assert ledger.model_calls == 0
+
+
+def test_trained_scope_is_bounded_and_abstains():
+    from kitt.context_filter.decision import learned_scope
+    assert learned_scope("múltiplos módulos vários serviços arquitetura sistema inteiro") == "cross_module"
+    assert learned_scope("hello") is None
+    profile = ModelProfile("ollama", "tiny")
+    result = SemanticFilter(profile).compact_filter(
+        "Explique múltiplos módulos vários serviços arquitetura sistema inteiro")
+    assert result.task.intent == "ASK"
+    assert result.plan.graph_hops == 3
+    assert "write_file" not in result.plan.enabled_tools
+
+
+def test_escalation_respects_privacy_and_budget(tmp_path):
+    from kitt.core.execution_request import ExecutionRequest
+    from kitt.core.turn_command import TurnCommand
+    from kitt.domain.local_model import capabilities_for_profile
+    from kitt.router.escalation import eligible_escalation
+    from kitt.router.policy import RoutingPolicy
+    small = ModelProfile("ollama", "tiny", supports_tools=True, context_window=8192)
+    big = replace(small, model="larger", context_window=32768)
+    config = RouterConfig(profiles={"execute": small, "escalation": big},
+                          routing={"decision-escalation": "escalation"})
+    cmd = TurnCommand(conversation_id="c", prompt="Explique o comportamento do serviço")
+    budget = ExecutionBudgetLedger(ExecutionBudget(2, 5000, 5000, 10000, 1, 10000, 20, 0))
+    proc = SimpleNamespace(config=SimpleNamespace(privacy_mode="offline", decision_mode="auto"),
+        router=SimpleNamespace(config=config), routing_policy=RoutingPolicy(),
+        _routing_capabilities=lambda: {name: capabilities_for_profile(p, profile_name=name)
+                                      for name, p in config.profiles.items()},
+        execution_budgets={cmd.turn_id: budget})
+    request = ExecutionRequest("system", [{"role": "user", "content": cmd.prompt}], [])
+    assert eligible_escalation(proc, cmd, small, request)[0] == "escalation"
+    config.routing["decision"] = "off"
+    assert eligible_escalation(proc, cmd, small, request) is None
+    config.routing["decision"] = "auto"
+    config.profiles["escalation"] = replace(big, backend="kitt-inference", base_url="http://192.168.1.2:8080")
+    assert eligible_escalation(proc, cmd, small, request) is None
+    config.profiles["escalation"] = big
+    budget.reserve_model_call()
+    budget.reserve_model_call()
+    assert eligible_escalation(proc, cmd, small, request) is None
+
+
+def test_completion_handoff_keeps_receipts_and_single_switch(tmp_path, monkeypatch):
+    from kitt.core.completion_guard import run_completion_guard
+    from kitt.core.execution_request import ExecutionRequest
+    from kitt.core.turn_command import TurnCommand
+    from kitt.core.turn_events import ModelSelected, TurnBlocked
+    from kitt.domain.entities import SemanticTask
+    old = ModelProfile("ollama", "tiny")
+    new = replace(old, model="larger")
+    cmd = TurnCommand(conversation_id="c", prompt="Explique o código")
+    request = ExecutionRequest("system", [{"role": "user", "content": cmd.prompt}], ["read_file"])
+    receipt = {"role": "user", "content": "host-confirmed read receipt"}
+    new_client = Mock()
+    processor = SimpleNamespace(session_state=SimpleNamespace(last_task=SemanticTask(cmd.prompt, intent="ASK")),
+        _execution_message_snapshots={cmd.turn_id: [*request.messages, receipt]},
+        model_client_factory=Mock(return_value=new_client))
+    monkeypatch.setattr("kitt.router.escalation.eligible_escalation", lambda *a, **kw: ("escalation", new))
+    calls = []
+    def loop(cmd, req, profile, client, *_args, **_kwargs):
+        calls.append((req, profile, client))
+        yield TurnBlocked(reason="No progress: repeated unchanged host outcomes"), None, None
+    events = list(run_completion_guard(processor, SimpleNamespace(root_path=tmp_path), loop, cmd,
+        request, old, Mock(), "ws", SimpleNamespace(principal_type="USER")))
+    assert len(calls) == 2
+    assert calls[1][0].system_prompt == request.system_prompt
+    assert calls[1][0].enabled_tools == request.enabled_tools
+    assert receipt in calls[1][0].messages
+    assert sum(isinstance(e, ModelSelected) for e, _, _ in events) == 1
+    assert isinstance(events[-1][0], TurnBlocked)
+    new_client.close.assert_called_once()
+
+
+def test_inference_advisor_registry_closes_only_its_resources():
+    cache = DecisionCache()
+    adapter = Mock()
+    cache._inference_registry = Mock()
+    cache._inference_registry.get_adapter_for_protocol.return_value = adapter
+    cache.close()
+    adapter.close.assert_called_once()
+
+
+def test_handoff_blocks_replay_of_completed_write(tmp_path, monkeypatch):
+    from kitt.core.completion_guard import run_completion_guard
+    from kitt.core.execution_request import ExecutionRequest
+    from kitt.core.turn_command import TurnCommand
+    from kitt.core.turn_events import ToolStarted, ToolCompleted, TurnBlocked
+    from kitt.domain.entities import SemanticTask
+    old = ModelProfile("ollama", "tiny")
+    new = replace(old, model="larger")
+    cmd = TurnCommand(conversation_id="c", prompt="Implemente a função em arquivo")
+    request = ExecutionRequest("system", [{"role": "user", "content": cmd.prompt}], ["write_file"])
+    processor = SimpleNamespace(session_state=SimpleNamespace(last_task=SemanticTask(cmd.prompt, intent="IMPLEMENT")),
+        _execution_message_snapshots={cmd.turn_id: list(request.messages)},
+        model_client_factory=Mock(return_value=Mock()))
+    monkeypatch.setattr("kitt.router.escalation.eligible_escalation", lambda *a, **kw: ("escalation", new))
+    executed = []
+    args = {"path": "file.py", "content": "def f(): pass"}
+    def loop(cmd, req, profile, client, *_args, **_kwargs):
+        yield ToolStarted(tool_name="write_file", args=args, call_id=profile.model), None, None
+        executed.append(profile.model)
+        yield ToolCompleted(tool_name="write_file", success=True, call_id=profile.model), None, None
+        yield TurnBlocked(reason="No progress: repeated unchanged host outcomes"), None, None
+    events = list(run_completion_guard(processor, SimpleNamespace(root_path=tmp_path), loop, cmd,
+        request, old, Mock(), "ws", SimpleNamespace(principal_type="USER")))
+    assert executed == ["tiny"]
+    assert "repeated completed mutation" in events[-1][0].reason
