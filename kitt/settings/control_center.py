@@ -64,6 +64,7 @@ class SettingsDescriptorProvider:
             {"key": "process_grace_seconds", "label": "Process grace period (s)", "type": "number", "default": default_config.process_grace_seconds, "minimum": 0.5, "maximum": 60.0, "apply_mode": "component_restart"},
             {"key": "daemon_local_fallback", "label": "Daemon local fallback", "type": "boolean", "default": default_config.daemon_local_fallback, "apply_mode": "component_restart"},
             {"key": "retained_agents_enabled", "label": "Retained agents", "type": "boolean", "default": default_config.retained_agents_enabled, "apply_mode": "component_restart"},
+            {"key": "decision_mode", "label": "Decision model", "type": "enum", "default": default_config.decision_mode, "options": ["auto", "off"], "apply_mode": "component_restart", "description": "Bounded local decision model; off uses deterministic planning."},
             {"key": "semantic_mode", "label": "Local semantic classification", "type": "enum", "default": default_config.semantic_mode, "options": ["off", "auto", "local"], "apply_mode": "component_restart", "description": "Local task classification (not the whole LLM). Off until model and evaluation are ready."},
             {"key": "verify_full_enabled", "label": "Full verification", "type": "boolean", "default": default_config.verify_full_enabled, "apply_mode": "live", "description": "Run project compile/typecheck/lint/test verification after code edits."},
         ]

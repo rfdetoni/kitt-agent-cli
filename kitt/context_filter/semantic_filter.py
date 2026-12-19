@@ -103,7 +103,7 @@ def should_enrich_prompt(
         return False
     return True
 
-FilterSource = Literal['LLM', 'LLM_FIRST', 'DETERMINISTIC_BYPASS', 'FALLBACK', 'LOCAL', 'ABSTAIN']
+FilterSource = Literal['LLM', 'LLM_FIRST', 'DETERMINISTIC_BYPASS', 'FALLBACK', 'LOCAL', 'ABSTAIN', 'DECISION', 'DECISION_CACHE', 'DECISION_FALLBACK']
 
 LLM_FIRST_CAPABILITY_TOOLS = (
     "kitt_runtime",
@@ -135,6 +135,7 @@ class SemanticFilterResult:
     source: FilterSource
     fallback_reason: Optional[str] = None
     latency_ms: float = 0.0
+    decision_output_tokens: int = 0
 
 
 def llm_first_filter_result(prompt: str, *, latency_ms: float = 0.0) -> SemanticFilterResult:
@@ -177,6 +178,70 @@ class SemanticFilter:
         self.fallback_planner = DeterministicFallbackPlanner()
         self.planner = ContextPlanner()
         self.local_mode = local_mode if local_mode in {"off", "auto", "local"} else "off"
+
+    def compact_filter(self, prompt, *, decision_profile=None, cache=None, session_key=None,
+                       attempt_callback=None, usage_callback=None) -> SemanticFilterResult:
+        """Deterministic preparation plus at most one short local classification."""
+        from kitt.context_filter.decision import (
+            DecisionCache, MAX_OUTPUT, MAX_PROMPT, SCHEMA, SYSTEM,
+            apply_decision, parse_decision,
+        )
+        from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+        from kitt.domain.tokens import TokenCounter
+
+        started = time.monotonic()
+        explicit = explicit_task(prompt)
+        task = explicit or self.fallback_planner.generate_task(prompt)
+        plan = self.planner.build_plan(task) if explicit else self.fallback_planner.generate_plan(task)
+        if task.intent in {"DEBUG", "REFACTOR"}:
+            plan.graph_hops = 2
+
+        def result(source, reason=None, tokens=0):
+            return SemanticFilterResult(task, plan, source, reason,
+                                        (time.monotonic() - started) * 1000, tokens)
+
+        if (explicit is not None or self.extractor.is_trivial_prompt(prompt)
+                or self.extractor.is_linguistic_task(prompt) or not decision_profile
+                or len(prompt) > MAX_PROMPT or not prompt.strip()
+                or prompt.strip().casefold() in _NON_ACTIONABLE_SHORT_PROMPTS):
+            return result("DETERMINISTIC_BYPASS")
+
+        key = DecisionCache.key(decision_profile, session_key or "", prompt)
+        cached = cache.get(key) if cache is not None and session_key else None
+        if cached is not None:
+            task, plan = apply_decision(task, plan, cached)
+            return result("DECISION_CACHE")
+
+        sent = False
+        try:
+            # Dedicated short-lived transport: no retries, tools or generative
+            # session reuse. The provider's existing endpoint/credential policy
+            # remains in charge of all egress.
+            with LLMClient(decision_profile, retry_policy=RetryPolicy(
+                RetryConfig(max_retries=0, retry_timeouts=False))) as client:
+                def reserve(attempt):
+                    nonlocal sent
+                    if sent or attempt != 0:
+                        raise RuntimeError("decision attempt limit")
+                    if attempt_callback:
+                        attempt_callback(attempt)
+                    sent = True
+
+                kwargs = dict(system_prompt=SYSTEM, think=False, loop_action_budget=0,
+                              attempt_callback=reserve, usage_callback=usage_callback)
+                if decision_profile.supports_json or decision_profile.supports_grammar:
+                    kwargs.update(response_format="json", response_schema=SCHEMA)
+                contract = call_contract(client.chat)
+                if not contract.accepts_keyword("attempt_callback"):
+                    reserve(0)
+                raw = client.chat([{"role": "user", "content": prompt}], **contract.filter_kwargs(kwargs))
+            decision = parse_decision(raw)
+            if cache is not None and session_key and decision.intent != "UNKNOWN":
+                cache.put(key, decision)
+            task, plan = apply_decision(task, plan, decision)
+            return result("DECISION", tokens=TokenCounter.count_tokens(raw))
+        except Exception as error:
+            return result("DECISION_FALLBACK", type(error).__name__, MAX_OUTPUT if sent else 0)
 
     def filter_and_plan(
         self,

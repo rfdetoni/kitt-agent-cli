@@ -106,6 +106,7 @@ class RuntimeConfig:
     dream_max_sessions: int = 20
     dream_max_entries: int = 200
 
+    decision_mode: str = "auto"  # auto | off (compact decision model)
     semantic_mode: str = "off"  # off | auto | local (semantic step only)
     local_aux_llm: str = "auto"  # auto | on | off (auxiliary LLM calls on small local models)
     prompt_enrichment: str = "auto"  # auto | off (context model expands short prompts into advisory brief)
@@ -171,6 +172,8 @@ class RuntimeConfig:
             values[field] = _env_recovery_limit(env, int(values.get(field, getattr(defaults, field))))
         mode = os.getenv("KITT_SEMANTIC_MODE", str(values.get("semantic_mode", "off"))).strip().lower()
         values["semantic_mode"] = mode if mode in {"off", "auto", "local"} else "off"
+        decision = os.getenv("KITT_AGENT_DECISION_MODE", str(values.get("decision_mode", "auto"))).strip().lower()
+        values["decision_mode"] = decision if decision in {"auto", "off"} else "off"
         aux = os.getenv("KITT_LOCAL_AUX_LLM", str(values.get("local_aux_llm", "auto"))).strip().lower()
         values["local_aux_llm"] = aux if aux in {"auto", "on", "off"} else "auto"
         enrich = os.getenv("KITT_PROMPT_ENRICHMENT", str(values.get("prompt_enrichment", "auto"))).strip().lower()

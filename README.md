@@ -710,3 +710,15 @@ kitt vm container start --profile ~/.local/share/kitt/vm-containers/windows-podm
 
 Read [the Docker/Podman VM guide](docs/VM_DOCKER_PODMAN.md) for image build/pull,
 local web viewer, runtime permissions, network limitations and toolbox usage. See also [REA MCP and investigation workflows](docs/REA.md) and [KITT Inference setup and v1 contract](docs/KITT_INFERENCE.md).
+
+### Agent decision model
+
+KITT uses deterministic preparation and CodeGraph first. Ambiguous requests can use a distinct, configured local advisor with a two-field JSON response, at most 96 output tokens, a profile timeout of at most 12 seconds, and a bounded per-conversation cache. It cannot use tools or grant permissions. Unavailable or disabled advisors fall back to deterministic preparation.
+
+- `/model decision local ollama qwen2.5:0.5b` configures an already available decision model.
+- `/model decision local status` shows the workspace setting.
+- `/model decision off` disables the advisor.
+- `/model decision auto` restores automatic selection of the dedicated decision or local context profile.
+- `KITT_AGENT_DECISION_MODE=off` overrides the workspace setting.
+
+Loopback providers and KITT Inference are eligible, subject to privacy and endpoint policy. The original reverse-proxy instance command is independent. An optional `decision-escalation` route in `.kitt-router.json` may name a configured local execution profile for complex tasks before any mutation; no automatic replay of writes is performed.

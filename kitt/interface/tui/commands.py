@@ -54,7 +54,7 @@ class CommandRegistry:
             ("plan", "Plan Mode", "Turn", "Toggle planning mode or generate execution plan", ["/plan"]),
             ("code", "Code", "Turn", "Force code-editing mode", ["/code"]),
             ("mode", "Turn Mode", "Turn", "Toggle or set mode: /mode [code|plan|ask] (F4 / Ctrl+T)", ["/mode", "/toggle-mode"]),
-            ("model", "Model", "Models", "Choose a generative model, or /model decision <instance> [model] [mode]", ["/model", "/models"]),
+            ("model", "Model", "Models", "Choose a model, or /model decision local [auto|off|status|provider model]", ["/model", "/models"]),
             ("inference", "KITT Inference", "Models", "Discover, register, test, select and manage KITT Inference servers", ["/inference"]),
             ("setup_models", "Setup Models", "Models", "Configure models; optional remote Ollama URL", ["/setup-models"]),
             ("semantic", "Local Semantic", "Models", "Local semantic status, diagnostics and mode: /semantic [status|doctor|auto|local|off|test <prompt>]", ["/semantic"]),

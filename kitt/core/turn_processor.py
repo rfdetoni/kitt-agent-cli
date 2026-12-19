@@ -177,6 +177,8 @@ class TurnProcessor(
         self.enable_context_summary = enable_context_summary
         self._context_summary_cache: Dict[str, str] = {}
         self._cache_lock = threading.Lock()
+        from kitt.context_filter.decision import DecisionCache
+        self._decision_cache = DecisionCache()
         self._agent_trace_context: Optional[tuple[str, str]] = None
         self._adaptive_retrieval_ratio_fn: Optional[Callable[[Any, Any, TurnCommand], float]] = None
         self._routing_feedback_snapshot_fn: Optional[Callable[[Any], Dict[str, Dict[str, Any]]]] = None
@@ -1186,6 +1188,8 @@ class TurnProcessor(
             semantic_detail: Dict[str, Any] = {
                 "source": str(getattr(filter_res, "source", "")),
                 "enriched": bool(enriched_brief),
+                "graph_hops": getattr(plan, "graph_hops", 1),
+                "fallback": str(getattr(filter_res, "fallback_reason", "") or "")[:100],
             }
             if enriched_brief:
                 semantic_detail["enriched_chars"] = len(enriched_brief)

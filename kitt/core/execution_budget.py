@@ -150,6 +150,9 @@ class ExecutionBudgetLedger:
         input_tokens: int = 0,
         cost: float = 0.0,
         stage: str = "model",
+        keep_calls: int = 0,
+        keep_input_tokens: int = 0,
+        keep_output_tokens: int = 0,
     ) -> None:
         with self._lock:
             self._check_duration()
@@ -158,11 +161,15 @@ class ExecutionBudgetLedger:
                 self.model_calls
                 + self.child_model_calls
                 + 1
+                + max(0, int(keep_calls))
                 + reserved_calls
                 > self.budget.max_model_calls
             ):
                 raise ExecutionBudgetExceeded("model call budget exceeded")
-            self._check_tokens(next_input=input_tokens)
+            self._check_tokens(
+                next_input=max(0, input_tokens) + max(0, keep_input_tokens),
+                next_output=keep_output_tokens,
+            )
             if (
                 self.cost
                 + self.child_cost

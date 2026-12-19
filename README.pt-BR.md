@@ -300,3 +300,17 @@ MIT. Consulte [LICENSE](LICENSE).
 ### Léxico semântico local PT-BR / EN / ES
 
 O vocabulário linguístico opcional utiliza comandos revisados e pode importar UniMorph, Open Multilingual Wordnet e enriquecimento por `wordfreq`/Snowball/spaCy **em tempo de compilação**, sem adicionar dependências de runtime. Consulte [o guia do léxico](docs/SEMANTIC_LEXICON.md) para licenças, preparação offline e configuração. O modo semântico continua desligado por padrão e não substitui as aprovações de execução.
+
+### Modelo de decisão do agente
+
+O KITT usa regras determinísticas e o CodeGraph primeiro. Quando a solicitação é ambígua e existe um modelo local dedicado, o modo automático pode pedir uma classificação compacta de intenção e escopo. O modelo não executa ferramentas e não concede permissões. Sem modelo elegível ou em caso de falha, o agente continua deterministicamente.
+
+- `/model decision local ollama qwen2.5:0.5b` — define o modelo do agente (deve estar disponível no provedor).
+- `/model decision local status` — consulta a configuração do projeto.
+- `/model decision off` — desativa o modelo de decisão, mantendo o executor e o CodeGraph.
+- `/model decision auto` — reativa a seleção automática; reaproveita o perfil dedicado ou o perfil de contexto local distinto.
+- `KITT_AGENT_DECISION_MODE=off` — desativa globalmente a classificação por modelo, inclusive se um perfil estiver configurado.
+
+Cada decisão tem até 96 tokens de saída, sem ferramentas ou thinking, e timeout de perfil de até 12 segundos. O cache é limitado e separado por conversa. O modelo principal distinto continua responsável pela execução. Provedores loopback e KITT Inference são elegíveis; a política offline/local-only bloqueia processamento remoto. Não há download automático de pesos. O comando existente `/model decision <instance> [model] [off|shadow|assist]` permanece exclusivo do Reverse Proxy.
+
+Opcionalmente, uma rota `decision-escalation` em `.kitt-router.json` pode apontar para um perfil local de execução explicitamente configurado para tarefas complexas; a seleção ocorre antes de qualquer mutação e respeita a política de roteamento. Não há repetição automática de operações de escrita.

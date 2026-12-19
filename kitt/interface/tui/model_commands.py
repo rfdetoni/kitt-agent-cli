@@ -26,10 +26,51 @@ def parse_model_command(arg: str) -> Tuple[str, str, Optional[str], Optional[str
     return role, tokens[2], tokens[1], tokens[3]
 
 
+async def _handle_local_decision(app: KittUIApp, tokens: list[str]) -> None:
+    """Configure the agent advisor independently of reverse-proxy instances."""
+    router = app.runtime.processor.router
+    setting = tokens[0].lower() if tokens else "status"
+    try:
+        if len(tokens) <= 1 and setting in {"status", "auto", "off"}:
+            if setting != "status":
+                router.config.routing["decision"] = setting
+                await app._run_blocking(router.save_config, app.state.workspace_path)
+                if await app._ensure_daemon_management():
+                    await app.bridge.reload_router()
+            mode = router.config.routing.get("decision", "auto")
+            profile = router.config.profiles.get(mode if mode != "auto" else "decision")
+            configured = f" ({profile.backend}/{profile.model})" if profile else ""
+            runtime_config = getattr(app.runtime.processor, "config", None)
+            if getattr(runtime_config, "decision_mode", "auto") == "off":
+                configured += " [runtime override: off]"
+            app._show_result(
+                f"Agent decision: {mode}{configured}. "
+                "Usage: /model decision local auto|off|status|<provider> <model> [base_url]"
+            )
+            return
+        if len(tokens) not in {2, 3}:
+            raise ValueError("Usage: /model decision local <provider> <model> [base_url]")
+        provider, model = tokens[:2]
+        base_url = tokens[2] if len(tokens) == 3 else None
+        if base_url:
+            if not base_url.startswith(("http://", "https://")):
+                base_url = f"http://{base_url}"
+        await app._set_model_role("decision", model, provider, base_url)
+        app._show_result(f"Agent decision model saved: {provider}/{model}")
+    except Exception as error:
+        app._show_result(f"Agent decision: {error}")
+
+
 async def handle_model_command(app: KittUIApp, arg: str) -> None:
     tokens = shlex.split(arg) if arg else []
     if tokens and tokens[0].lower() == "decision":
-        # Decision models are a separate advisor, not a generative task role.
+        if len(tokens) > 1 and tokens[1].lower() == "local":
+            await _handle_local_decision(app, tokens[2:])
+            return
+        if len(tokens) == 2 and tokens[1].lower() in {"auto", "off", "status"}:
+            await _handle_local_decision(app, tokens[1:])
+            return
+        # Reverse-proxy decision models remain independently configured.
         if len(tokens) == 1:
             await app._open_reverse_proxy_overlay()
             return

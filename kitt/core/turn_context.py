@@ -400,7 +400,25 @@ class TurnContextMixin:
                 )
             return task, plan, filter_res, None, ctx_profile, agent_addressed
 
-        if ctx_profile.max_output_tokens < 1024:
+        from kitt.context_filter.decision import select_profile, MAX_OUTPUT, SYSTEM as DECISION_SYSTEM
+        compact, decision_profile = select_profile(self.router, self.config, ctx_profile, execution_profile)
+        if decision_profile is not None and getattr(getattr(self, "egress_policy", None), "mode", "") in {"offline", "local_only"}:
+            from kitt.adapters.providers.privacy import profile_processing_is_local
+            if not profile_processing_is_local(decision_profile):
+                decision_profile = None
+        # Explicit legacy local embedding mode and specialist/contract execution
+        # retain their already fenced behavior.
+        principal = str(getattr(cmd.security_context, "principal_type", "") or "").upper()
+        if specialist is not None or principal in {"CONTRACT_PLANNER", "CONTRACT_VALIDATOR", "GOAL"}:
+            compact = False
+        decision_setting = getattr(getattr(self.router, "config", None), "routing", {}).get("decision", "auto")
+        decision_off = decision_setting == "off" or getattr(self.config, "decision_mode", "auto") == "off"
+        if getattr(self.config, "semantic_mode", "off") != "off" and decision_setting == "auto" and not decision_off:
+            compact = False
+        original_ctx_profile = ctx_profile
+        if compact and decision_profile is not None:
+            ctx_profile = decision_profile
+        if not compact and ctx_profile.max_output_tokens < 1024:
             ctx_profile = replace(ctx_profile, max_output_tokens=1024)
         semantic_filter = SemanticFilter(
             context_profile=ctx_profile,
@@ -413,10 +431,10 @@ class TurnContextMixin:
             self.context_client is None
             and principal_type in {"CONTRACT_PLANNER", "CONTRACT_VALIDATOR", "GOAL"}
         )
-        deterministic_only = deterministic_contract_step or not auxiliaries_allowed(
+        deterministic_only = decision_off or deterministic_contract_step or not auxiliaries_allowed(
             execution_profile, self.config, context_profile=ctx_profile
         )
-        enrich_enabled = (not deterministic_only) and should_enrich_prompt(
+        enrich_enabled = (not compact and not deterministic_only) and should_enrich_prompt(
             cmd.prompt,
             mode=str(getattr(self.config, "prompt_enrichment", "auto") or "auto"),
             min_chars=int(getattr(self.config, "prompt_enrichment_min_chars", 8)),
@@ -437,7 +455,7 @@ class TurnContextMixin:
         classifier_input = (
             TokenCounter.count_tokens(cmd.prompt)
             + (TokenCounter.count_tokens(repo_facts) if repo_facts else 0)
-            + 256
+            + (TokenCounter.count_tokens(DECISION_SYSTEM) + 32 if compact else 256)
         )
         classifier_input_cost = estimate_execution_cost(
             str(getattr(ctx_profile, "model", "") or ""),
@@ -458,21 +476,31 @@ class TurnContextMixin:
                     input_tokens=classifier_input,
                     cost=classifier_input_cost,
                     stage="classifier",
+                    **({
+                        "keep_calls": 1,
+                        "keep_input_tokens": TokenCounter.count_tokens(cmd.prompt) + 256,
+                        "keep_output_tokens": MAX_OUTPUT + 64,
+                    } if compact else {}),
                 )
 
-        filter_res = semantic_filter.filter_and_plan(
-            cmd.prompt,
-            deterministic_only=deterministic_only,
-            session_key=self._provider_session_key(
-                ctx_profile,
-                cmd.conversation_id,
-                isolated_turn_id=cmd.turn_id if cmd.no_history else None,
-            ),
-            attempt_callback=reserve_classifier_attempt,
-            usage_callback=observe_classifier_usage,
-            enrich_prompt=enrich_enabled,
-            repo_facts=repo_facts,
+        session_key = self._provider_session_key(
+            ctx_profile, cmd.conversation_id,
+            isolated_turn_id=cmd.turn_id if cmd.no_history else None,
         )
+        if compact:
+            # Off and missing/untrusted profiles are deterministic, not a
+            # hidden fallback request to the principal model.
+            filter_res = semantic_filter.compact_filter(
+                cmd.prompt, decision_profile=None if deterministic_only else decision_profile,
+                cache=getattr(self, "_decision_cache", None), session_key=session_key,
+                attempt_callback=reserve_classifier_attempt, usage_callback=observe_classifier_usage,
+            )
+        else:
+            filter_res = semantic_filter.filter_and_plan(
+                cmd.prompt, deterministic_only=deterministic_only, session_key=session_key,
+                attempt_callback=reserve_classifier_attempt, usage_callback=observe_classifier_usage,
+                enrich_prompt=enrich_enabled, repo_facts=repo_facts,
+            )
         if execution_budget is not None and classifier_usage:
             actual_input_raw = classifier_usage.get("prompt_tokens")
             actual_output_raw = classifier_usage.get("completion_tokens")
@@ -486,7 +514,7 @@ class TurnContextMixin:
                 int(actual_output_raw)
                 if isinstance(actual_output_raw, (int, float))
                 and not isinstance(actual_output_raw, bool)
-                else TokenCounter.count_tokens(str(filter_res))
+                else (getattr(filter_res, "decision_output_tokens", 0) if compact else TokenCounter.count_tokens(str(filter_res)))
             )
             actual_input_cost = estimate_execution_cost(
                 str(getattr(ctx_profile, "model", "") or ""),
@@ -514,21 +542,22 @@ class TurnContextMixin:
                 cost=output_cost,
                 stage="classifier",
             )
-        elif execution_budget is not None and getattr(filter_res, "source", "") == "LLM":
+        elif execution_budget is not None and (getattr(filter_res, "source", "") == "LLM" or getattr(filter_res, "decision_output_tokens", 0)):
             # Injected clients may not report usage. The attempt callback still
             # reserved the call; conservatively charge the observed result text.
+            observed_output = getattr(filter_res, "decision_output_tokens", 0) if compact else TokenCounter.count_tokens(str(filter_res))
             execution_budget.record_model_output(
-                output_tokens=TokenCounter.count_tokens(str(filter_res)),
+                output_tokens=observed_output,
                 cost=estimate_execution_cost(
                     str(getattr(ctx_profile, "model", "") or ""),
                     0,
-                    TokenCounter.count_tokens(str(filter_res)),
+                    observed_output,
                     backend=str(getattr(ctx_profile, "backend", "") or ""),
                     workspace_root=str(self.root_path),
                 ).estimated_usd,
                 stage="classifier",
             )
-        sf_client = semantic_filter.llm_client
+        sf_client = None if compact else semantic_filter.llm_client
         task, plan = filter_res.task, filter_res.plan
 
         if cmd.mode == "plan":
@@ -563,7 +592,7 @@ class TurnContextMixin:
                 weight=2.0,
                 kind="explicit",
             )
-        return task, plan, filter_res, sf_client, ctx_profile, agent_addressed
+        return task, plan, filter_res, sf_client, original_ctx_profile if compact else ctx_profile, agent_addressed
 
     def _build_context(
         self,
@@ -634,6 +663,7 @@ class TurnContextMixin:
         actionable = intent in {"IMPLEMENT", "DEBUG", "REFACTOR", "TEST", "REVIEW"}
         retrieval_plan = replace(
             retrieval_plan, intent=intent,
+            graph_hops=max(retrieval_plan.graph_hops, min(3, getattr(plan, "graph_hops", 1))),
             exact_symbols=tuple(dict.fromkeys([*task.symbols, *retrieval_plan.exact_symbols]))[:16],
             exact_paths=tuple(dict.fromkeys([*task.paths, *retrieval_plan.exact_paths])),
             include_tests=retrieval_plan.include_tests or actionable,
@@ -653,7 +683,7 @@ class TurnContextMixin:
         context_map_str = "\n\n".join(b.content for b in context_blocks)
         build_stats = getattr(self.context_engine, "last_build_stats", {}) if needs_project_context else {}
 
-        if self.enable_context_summary:
+        if self.enable_context_summary and "## Context v" not in context_map_str:
             sources = self._source_context_excerpt([block.path for block in context_blocks])
             overview = []
             if any(term in cmd.prompt.lower() for term in ("projeto", "project")):

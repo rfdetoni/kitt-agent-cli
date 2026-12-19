@@ -151,6 +151,7 @@ class ContextPlan:
     validation_commands: List[str] = field(default_factory=list)
     include_original_prompt: bool = True
     confidence: float = 1.0
+    graph_hops: int = 1
 
 
 @dataclass

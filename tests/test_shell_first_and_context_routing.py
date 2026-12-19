@@ -214,6 +214,16 @@ def test_dedicated_context_profile_enables_aux_contract_filter_and_task_routing(
         def __init__(self, **_kw):
             self.llm_client = None
 
+        def compact_filter(self, prompt, **kwargs):
+            profile = kwargs.get("decision_profile")
+            recorded.append(profile is None)
+            assert profile is not None and profile.max_output_tokens == 96
+            return SimpleNamespace(
+                task=SemanticTask(original_prompt=prompt, intent="PLAN", goal=prompt),
+                plan=ContextPlan(enabled_tools=["read_file"]),
+                source="DECISION",
+            )
+
         def filter_and_plan(self, prompt, **kwargs):
             recorded.append(kwargs.get("deterministic_only"))
             return SimpleNamespace(
