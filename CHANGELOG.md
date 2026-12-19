@@ -1,5 +1,10 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.2.1 — mandatory native Toolbox installation
+
+- Require Rust/Cargo and successful native Toolbox build, installation and engine initialization in the standalone installers.
+- Reject native opt-out and report failures without silently accepting a Python-only installation.
+
 ## 2.2.0 — automatic signature-first repository context
 
 - Build a shared incremental symbol and call graph, including upstream and downstream relationships.

@@ -1,6 +1,6 @@
 # K.I.T.T. Agent CLI
 
-Versão **2.2.0**. Documentação de instalação, arquitetura, configuração e uso. Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico de versões e [integrações opcionais](docs/OPTIONAL_AGENT_ECOSYSTEM.md) para ferramentas externas.
+Versão **2.2.1**. Documentação de instalação, arquitetura, configuração e uso. Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico de versões e [integrações opcionais](docs/OPTIONAL_AGENT_ECOSYSTEM.md) para ferramentas externas.
 
 O runtime lean usa um contrato fixo, receipts recuperáveis e skills sob demanda.
 No benchmark local determinístico, o input estimado caiu de 114.250 para 23.554
@@ -27,7 +27,7 @@ reuso real de KV cache ainda exige medição com o provider local.
 - Durable schedules/heartbeats that re-enter the existing follow-up queue, plus pre-output provider parking/failover and headless JSON-RPC.
 - Harness snapshots/materialization receipts plus evidence-backed intervention tracking for controlled self-improvement.
 - Quality gates, evidence-led completion, risk-aware adversarial review and self-evolution integration.
-- Portable Python fallback plus optional native Rust acceleration.
+- Required native Rust Toolbox in supported installers; portable Python fallback for other runtime environments.
 - Daemon/remote integration through the separately packaged Assistant runtime.
 
 ---
@@ -95,9 +95,7 @@ curl -fsSL https://raw.githubusercontent.com/rfdetoni/kitt-agent-cli/main/instal
 irm https://raw.githubusercontent.com/rfdetoni/kitt-agent-cli/main/install.ps1 | iex
 ```
 
-The standalone installer composes the Agent with the Assistant runtime and Evolution/Evals packages. If Rust/Cargo is available it can also build the shared native wheel from `kitt-toolbox`; otherwise K.I.T.T. keeps the portable Python backend.
-
-Use `--no-native` / `-NoNative` to explicitly skip native acceleration.
+The standalone installer composes the Agent with the Assistant runtime and Evolution/Evals packages. It requires Rust/Cargo 1.90+ and builds the shared native wheel from `kitt-toolbox`. Installation succeeds only after the Rust engine is verified; native acceleration cannot be skipped.
 
 ---
 
@@ -364,7 +362,7 @@ kitt_runtime
     ├── repository operations
     ├── process execution
     ├── plugins / MCP / hooks
-    └── optional kitt_native acceleration
+    └── native kitt_native acceleration
 ```
 
 Heavy or independently deployable capabilities are intentionally owned elsewhere:
@@ -580,7 +578,7 @@ Hot-path design emphasizes:
 - semantic context filtering before model calls;
 - context caching and compaction;
 - minimal model-facing tool schemas;
-- optional native acceleration without mandatory native runtime cost.
+- native acceleration installed automatically; portable fallback remains available for other runtime environments.
 
 ---
 

@@ -12,7 +12,7 @@ Skills enter context as metadata; read bodies on demand with `skill.call` and
 - Python 3.14+
 - Git
 - A model/provider reachable either directly or through KITT Reverse Proxy
-- Rust/Cargo is optional for the standalone Agent; native acceleration remains optional
+- Rust/Cargo 1.90+ and a native build toolchain are required for the standalone installer
 
 For the complete ecosystem, prefer the installer in `rfdetoni/kitt`.
 
@@ -35,7 +35,7 @@ Windows PowerShell:
 irm https://raw.githubusercontent.com/rfdetoni/kitt-agent-cli/main/install.ps1 | iex
 ```
 
-To explicitly avoid native acceleration, use `--no-native` on POSIX or `-NoNative` on PowerShell.
+Install Rust/Cargo 1.90+ before running either installer. The required native Toolbox is built and verified automatically.
 
 ## 3. Verify the installation
 

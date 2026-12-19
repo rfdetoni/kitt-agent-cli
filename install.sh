@@ -12,7 +12,6 @@ TOOLBOX_REF="${KITT_TOOLBOX_REF:-main}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 INSTALL_ROOT="${KITT_AGENT_HOME:-$DATA_HOME/kitt-agent-cli}"
 BIN_DIR="${KITT_BIN_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}"
-NATIVE=1
 UNINSTALL=0
 PREPARE_SEMANTIC=0
 WITH_RE_TOOLS=0
@@ -22,10 +21,11 @@ usage() {
   cat <<'EOF'
 K.I.T.T. Agent CLI installer/updater
 
-Usage: install.sh [--ref REF] [--no-native] [--prepare-semantic-model] [--with-re-tools] [--no-re-tools] [--uninstall]
+Usage: install.sh [--ref REF] [--prepare-semantic-model] [--with-re-tools] [--no-re-tools] [--uninstall]
 
 The installer composes the portable Agent control plane with the Assistant
-runtime and Evolution/Evals packages. The shared Rust backend is optional.
+runtime and Evolution/Evals packages. The shared Rust Toolbox is required.
+Requires Rust/Cargo 1.90+ and a supported native build toolchain.
 On Linux with a usable Docker Engine, installation automatically installs or
 repairs the pinned RE Toolbox, Ghidra and Frida images (no Windows VM changes).
 --with-re-tools forces the checks even if the daemon is not initially detected.
@@ -47,7 +47,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --ref) REF="${2:?missing ref}"; shift 2 ;;
-    --no-native) NATIVE=0; shift ;;
+    --no-native) echo "KITT Toolbox is mandatory; --no-native is no longer supported." >&2; exit 2 ;;
     --prepare-semantic-model) PREPARE_SEMANTIC=1; shift ;;
     --with-re-tools) WITH_RE_TOOLS=1; shift ;;
     --no-re-tools) SKIP_RE_TOOLS=1; shift ;;
@@ -119,6 +119,12 @@ stop_kitt_services() {
   fi
 }
 
+if [[ $UNINSTALL -eq 0 ]]; then
+  for cmd in cargo rustc; do
+    command -v "$cmd" >/dev/null || { echo "KITT Toolbox requires Rust/Cargo 1.90+ ($cmd not found)." >&2; exit 1; }
+  done
+fi
+
 stop_kitt_services
 
 if [[ $UNINSTALL -eq 1 ]]; then
@@ -170,19 +176,18 @@ VPY="$VENV/bin/python"
   "$WORKERS_SRC/packages/kitt-evolution" \
   "$WORKERS_SRC/packages/kitt-evals"
 
-installed_native=0
-if [[ $NATIVE -eq 1 ]] && command -v cargo >/dev/null 2>&1; then
-  sync_repo "$TOOLBOX_REPO" "$TOOLBOX_REF" "$TOOLBOX_SRC"
-  rm -rf "$DIST"; mkdir -p "$DIST"
-  if "$VPY" -m pip install --disable-pip-version-check -U 'maturin>=1.8,<2' >/dev/null \
-    && "$VPY" "$TOOLBOX_SRC/packaging/build_native_release.py" --out "$DIST" \
-    && compgen -G "$DIST/*.whl" >/dev/null \
-    && "$VPY" -m pip install --disable-pip-version-check --no-deps --force-reinstall "$DIST"/*.whl; then
-    installed_native=1
-  else
-    echo "Shared native acceleration unavailable; keeping portable Python backend." >&2
-  fi
+# The native Toolbox is a required installation component, not an optional optimization.
+sync_repo "$TOOLBOX_REPO" "$TOOLBOX_REF" "$TOOLBOX_SRC"
+rm -rf "$DIST"; mkdir -p "$DIST"
+"$VPY" -m pip install --disable-pip-version-check -U 'maturin>=1.8,<2' >/dev/null
+"$VPY" "$TOOLBOX_SRC/packaging/build_native_release.py" --out "$DIST"
+if ! compgen -G "$DIST/*.whl" >/dev/null; then
+  echo "KITT Toolbox native wheel was not produced." >&2
+  exit 1
 fi
+"$VPY" -m pip install --disable-pip-version-check --no-deps --force-reinstall "$DIST"/*.whl
+backend="$("$VPY" -c 'import sys; from kitt.native.bridge import NativeCodeEngine; s=NativeCodeEngine(sys.argv[1]).status; sys.exit("KITT Toolbox unavailable: " + s.detail) if not s.available or s.backend != "rust" else print(s.backend)' "$SRC")"
+installed_native=1
 
 ln -sfn "$VENV/bin/kitt" "$LAUNCHER"
 "$LAUNCHER" --help >/dev/null
@@ -202,7 +207,6 @@ finally:
     db.close()
 print('KITT companion packages and state schema: ok')
 PY
-backend="$($VPY -c "from kitt.native.bridge import NativeCodeEngine; print(NativeCodeEngine('$SRC').status.backend)")"
 # Provision pinned RE images on first install when the operator already has a
 # usable Docker Engine. A previously provisioned lab (or explicit opt-in) must
 # fail visibly if Docker stops responding; never silently skip its repair.

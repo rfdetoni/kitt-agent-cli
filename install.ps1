@@ -67,6 +67,15 @@ function Stop-KittServices {
   } catch {}
 }
 
+if (-not $Uninstall) {
+  if ($NoNative) { throw 'KITT Toolbox is mandatory; -NoNative is no longer supported.' }
+  foreach ($Command in @('cargo', 'rustc')) {
+    if (-not (Get-Command $Command -ErrorAction SilentlyContinue)) {
+      throw "KITT Toolbox requires Rust/Cargo 1.90+ ($Command not found)."
+    }
+  }
+}
+
 Stop-KittServices
 
 if ($Uninstall) {
@@ -116,24 +125,21 @@ $EvalsPkg = Join-Path $WorkersSrc 'packages\kitt-evals'
 & $Vpy -m pip install --disable-pip-version-check --no-deps --upgrade --force-reinstall $AssistantRuntime $EvolutionPkg $EvalsPkg
 if ($LASTEXITCODE -ne 0) { throw 'K.I.T.T. companion package installation failed' }
 
-$Native = $false
-if (-not $NoNative -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
-  try {
-    Sync-Repo $ToolboxRepo $ToolboxRef $ToolboxSrc
-    Remove-Item -LiteralPath $Dist -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $Dist | Out-Null
-    & $Vpy -m pip install --disable-pip-version-check -U 'maturin>=1.8,<2' | Out-Null
-    & $Vpy (Join-Path $ToolboxSrc 'packaging\build_native_release.py') --out $Dist
-    if ($LASTEXITCODE -ne 0) { throw 'native build failed' }
-    $Wheel = Get-ChildItem -Path $Dist -Filter '*.whl' | Select-Object -First 1
-    if (-not $Wheel) { throw 'native wheel not produced' }
-    & $Vpy -m pip install --disable-pip-version-check --no-deps --force-reinstall $Wheel.FullName
-    if ($LASTEXITCODE -ne 0) { throw 'native install failed' }
-    $Native = $true
-  } catch {
-    Write-Warning "Shared native acceleration unavailable; keeping portable Python backend. $($_.Exception.Message)"
-  }
-}
+# Required shared native Toolbox, verified before publishing the launcher.
+Sync-Repo $ToolboxRepo $ToolboxRef $ToolboxSrc
+Remove-Item -LiteralPath $Dist -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $Dist | Out-Null
+& $Vpy -m pip install --disable-pip-version-check -U 'maturin>=1.8,<2' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'maturin installation failed' }
+& $Vpy (Join-Path $ToolboxSrc 'packaging\build_native_release.py') --out $Dist
+if ($LASTEXITCODE -ne 0) { throw 'KITT Toolbox native build failed' }
+$Wheel = Get-ChildItem -Path $Dist -Filter '*.whl' | Select-Object -First 1
+if (-not $Wheel) { throw 'KITT Toolbox native wheel not produced' }
+& $Vpy -m pip install --disable-pip-version-check --no-deps --force-reinstall $Wheel.FullName
+if ($LASTEXITCODE -ne 0) { throw 'KITT Toolbox native install failed' }
+$Backend = & $Vpy -c 'import sys; from kitt.native.bridge import NativeCodeEngine; s=NativeCodeEngine(sys.argv[1]).status; sys.exit("KITT Toolbox unavailable: " + s.detail) if not s.available or s.backend != "rust" else print(s.backend)' $Src
+if ($LASTEXITCODE -ne 0 -or $Backend -ne 'rust') { throw 'KITT Toolbox native engine is unavailable' }
+$Native = $true
 
 if ($PrepareSemanticModel) {
   # Explicit model preparation; the Ollama process belongs to the user.
@@ -151,6 +157,5 @@ if ($Parts -notcontains $Bin) {
 & $KittExe --help | Out-Null
 & $Vpy -c "from kitt.history.database import HistoryDatabase; from kitt.history.migrations import CURRENT_SCHEMA_VERSION, MigrationRunner; import kitt.daemon.client, kitt.remote.server, kitt.evolution, kitt.evals.corpus; db=HistoryDatabase(':memory:', in_memory=True); assert MigrationRunner().get_current_version(db._mem_conn)==CURRENT_SCHEMA_VERSION; db.close(); print('KITT companion packages and state schema: ok')"
 if ($LASTEXITCODE -ne 0) { throw 'K.I.T.T. companion package smoke test failed' }
-$Backend = & $Vpy -c "from kitt.native.bridge import NativeCodeEngine; print(NativeCodeEngine(r'$Src').status.backend)"
 Write-Host "K.I.T.T. Agent CLI installed/updated at $Root (backend: $Backend; native wheel: $Native)."
 Write-Host 'Open a new terminal and run: kitt'
