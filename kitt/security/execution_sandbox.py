@@ -115,9 +115,9 @@ class ExecutionSandbox:
         self._bwrap_version_override = bwrap_version
         self._landlock_abi_override = landlock_abi
         self._auto_detect = bool(auto_detect)
-        self._bwrap_cache: tuple[str, tuple[int, int, int]] | None | bool = False
-        self._bwrap_cache_until = 0.0
-        self._bwrap_failures: list[str] = []
+        self._bwrap_cache: dict[
+            bool, tuple[float, tuple[str, tuple[int, int, int]] | None, list[str]]
+        ] = {}
         self._landlock_cache: int | None = None
         self._docker_cache: tuple[str, str] | None | bool = False
         self._docker_cache_until = 0.0
@@ -172,7 +172,7 @@ class ExecutionSandbox:
         return candidates
 
     @staticmethod
-    def _bwrap_runtime_probe(candidate: Path) -> tuple[bool, str]:
+    def _bwrap_runtime_probe(candidate: Path, *, network_isolated: bool = True) -> tuple[bool, str]:
         true_path = next(
             (path for path in (Path("/usr/bin/true"), Path("/bin/true")) if path.exists()),
             None,
@@ -187,7 +187,9 @@ class ExecutionSandbox:
                     "--unshare-user", "--unshare-pid",
                     "--unshare-ipc", "--unshare-uts",
                     "--ro-bind", "/", "/", "--proc", "/proc",
-                    "--dev", "/dev", "--", str(true_path),
+                    "--dev", "/dev",
+                    *(["--unshare-net"] if network_isolated else []),
+                    "--", str(true_path),
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -210,11 +212,12 @@ class ExecutionSandbox:
         )
         return False, f"namespace probe exit {probe.returncode}: {detail or 'no stderr'}.{hint}"
 
-    def _probe_bwrap(self) -> tuple[str, tuple[int, int, int]] | None:
-        if self._bwrap_cache is not False and time.monotonic() < self._bwrap_cache_until:
-            return self._bwrap_cache
-        self._bwrap_failures = []
-        self._bwrap_cache = None
+    def _probe_bwrap(self, *, network_isolated: bool = True) -> tuple[str, tuple[int, int, int]] | None:
+        cached = self._bwrap_cache.get(network_isolated)
+        if cached is not None and time.monotonic() < cached[0]:
+            return cached[1]
+        failures: list[str] = []
+        selected = None
         for candidate in self._bwrap_candidates():
             version = self._bwrap_version_override
             if version is None:
@@ -238,35 +241,37 @@ class ExecutionSandbox:
                 except (OSError, subprocess.SubprocessError):
                     version = None
             if version is None:
-                self._bwrap_failures.append(f"{candidate}: cannot determine version")
+                failures.append(f"{candidate}: cannot determine version")
                 continue
             if tuple(version) < _MIN_BWRAP_VERSION:
-                self._bwrap_failures.append(
+                failures.append(
                     f"{candidate}: {'.'.join(map(str, version))} is below 0.12.0"
                 )
                 continue
             # Explicit version overrides are reserved for hermetic tests.
             if self._bwrap_version_override is None:
-                works, reason = self._bwrap_runtime_probe(candidate)
+                works, reason = self._bwrap_runtime_probe(candidate, network_isolated=network_isolated)
                 if not works:
-                    self._bwrap_failures.append(f"{candidate}: {reason}")
+                    failures.append(f"{candidate}: {reason}")
                     continue
-            self._bwrap_cache = (str(candidate), tuple(version))
+            selected = (str(candidate), tuple(version))
             break
-        if not self._bwrap_failures and self._bwrap_cache is None:
-            self._bwrap_failures.append(
+        if not failures and selected is None:
+            failures.append(
                 "no executable bwrap installation found outside the workspace"
             )
         # Recheck periodically: an updated binary or AppArmor profile can fix a failed probe.
-        self._bwrap_cache_until = time.monotonic() + 60
-        return self._bwrap_cache
+        self._bwrap_cache[network_isolated] = (time.monotonic() + 60, selected, failures)
+        return selected
 
-    def bubblewrap_diagnostic(self) -> str:
+    def bubblewrap_diagnostic(self, *, network_isolated: bool = True) -> str:
         """Bounded explanation of the actual selected candidates, without weakening isolation."""
-        selected = self._probe_bwrap()
+        selected = self._probe_bwrap(network_isolated=network_isolated)
         if selected is not None:
             return f"functional bubblewrap {'.'.join(map(str, selected[1]))} at {selected[0]}"
-        return "; ".join(self._bwrap_failures[:4])[:900]
+        cached = self._bwrap_cache.get(network_isolated)
+        failures = cached[2] if cached is not None else []
+        return "; ".join(failures[:4])[:900] or "bubblewrap unavailable"
 
     def _probe_broker(self) -> str | None:
         """A healthy Unix-socket broker is a separate trusted sandbox backend."""
@@ -478,7 +483,7 @@ class ExecutionSandbox:
             return "none"
         if self._probe_broker() is not None:
             return "broker"
-        if self._probe_bwrap() is not None:
+        if self._probe_bwrap(network_isolated=profile == "workspace-write") is not None:
             return "bubblewrap"
         if profile != "full-access" and self._probe_docker() is not None:
             return "docker"
@@ -489,9 +494,9 @@ class ExecutionSandbox:
             return "landlock"
         return None
 
-    def bubblewrap_executable(self) -> str | None:
+    def bubblewrap_executable(self, *, network_isolated: bool = False) -> str | None:
         """Return a functional bubblewrap executable path, when available."""
-        probe = self._probe_bwrap()
+        probe = self._probe_bwrap(network_isolated=network_isolated)
         return probe[0] if probe is not None else None
 
     def is_strong_available(self, profile: SandboxProfile | None = None) -> bool:
@@ -507,6 +512,15 @@ class ExecutionSandbox:
     @staticmethod
     def _append_sequence(items: list[str], *values: str) -> None:
         items.extend(values)
+
+    @classmethod
+    def _append_temporary_masks(cls, wrapped: list[str], roots: Sequence[Path]) -> None:
+        """Mask canonical directories once; Bubblewrap rejects symlink destinations."""
+        resolved = {root.resolve() for root in roots if root.is_dir()}
+        for root in sorted(resolved, key=lambda path: (len(path.parts), str(path))):
+            if any(parent in resolved for parent in root.parents):
+                continue
+            cls._append_sequence(wrapped, "--tmpfs", str(root))
 
     def _mask_private_path(self, wrapped: list[str], path: Path) -> None:
         try:
@@ -633,9 +647,7 @@ class ExecutionSandbox:
         # Hide host runtime sockets and global temporary data. Bubblewrap bind
         # sources are resolved from /oldroot, so workspace/scratch mounts can be
         # reintroduced safely after these masks.
-        for hidden_root in (Path("/run"), Path("/tmp"), Path("/var/tmp")):
-            if hidden_root.is_dir():
-                self._append_sequence(wrapped, "--tmpfs", str(hidden_root))
+        self._append_temporary_masks(wrapped, (Path("/run"), Path("/tmp"), Path("/var/tmp")))
 
         # The root filesystem is already mounted read-only. Only resolver
         # files hidden behind the new /run tmpfs need to be reintroduced.
@@ -801,7 +813,7 @@ class ExecutionSandbox:
         ):
             return self._docker_plan(docker[0], docker[1], target, argv, cwd_path)
 
-        bwrap = self._probe_bwrap()
+        bwrap = self._probe_bwrap(network_isolated=target == "workspace-write")
         if bwrap is not None:
             return self._bwrap_plan(
                 bwrap[0], target, argv, cwd_path,
@@ -815,7 +827,7 @@ class ExecutionSandbox:
         if require_strong:
             raise SandboxUnavailable(
                 f"Strong sandbox profile '{target}' requires functional bubblewrap >= 0.12 or local Docker with a prepared image. "
-                f"{self.bubblewrap_diagnostic()}"
+                f"{self.bubblewrap_diagnostic(network_isolated=target == 'workspace-write')}"
             )
 
         if (

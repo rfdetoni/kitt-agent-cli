@@ -218,3 +218,45 @@ def test_autonomous_shell_may_write_only_workspace_git_metadata(tmp_path):
     assert str(git_dir) in readonly(ordinary)
     assert str(git_dir) not in readonly(granted)
     assert str(kitt_dir) in readonly(granted)
+
+
+def test_network_namespace_failure_is_cached_separately_and_fails_closed(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    candidate = _executable(tmp_path, "bwrap")
+    sandbox = ExecutionSandbox(workspace)
+    namespace_probes = []
+
+    def run(argv, **_kwargs):
+        if argv[1] == "--version":
+            return SimpleNamespace(returncode=0, stdout="bubblewrap 0.12.0")
+        isolated = "--unshare-net" in argv
+        namespace_probes.append(isolated)
+        return SimpleNamespace(
+            returncode=int(isolated),
+            stderr="loopback: Operation not permitted" if isolated else "",
+        )
+
+    with patch.object(sandbox, "_bwrap_candidates", return_value=[candidate]), (
+        patch("kitt.security.execution_sandbox.subprocess.run", side_effect=run)
+    ), patch.object(sandbox, "_probe_broker", return_value=None), (
+        patch.object(sandbox, "_probe_docker", return_value=None)
+    ):
+        assert sandbox.is_strong_available("workspace-write+network")
+        assert not sandbox.is_strong_available("workspace-write")
+        assert sandbox.is_strong_available("read-only")
+        with pytest.raises(SandboxUnavailable, match="loopback: Operation not permitted"):
+            sandbox.plan(["true"], workspace, require_strong=True)
+        assert namespace_probes == [False, True]
+
+
+def test_temporary_masks_resolve_aliases_and_nested_directories(tmp_path):
+    temporary = tmp_path / "tmp"
+    temporary.mkdir()
+    nested = temporary / "nested"
+    nested.mkdir()
+    alias = tmp_path / "var-tmp"
+    alias.symlink_to(temporary, target_is_directory=True)
+    args = []
+    ExecutionSandbox._append_temporary_masks(args, (temporary, alias, nested))
+    assert args == ["--tmpfs", str(temporary)]
