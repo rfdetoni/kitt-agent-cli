@@ -133,7 +133,7 @@ def test_successful_pipeline_warns_model_status_may_hide_failure(tmp_path, shell
 
 
 @pytest.mark.parametrize("explicit", [False, True])
-def test_json_provider_payload_matches_pre_change_bytes(monkeypatch, explicit):
+def test_json_provider_payload_matches_current_operation_catalog(monkeypatch, explicit):
     captured = _capture_openai(monkeypatch, _sse('{"operation":"repo.read","arguments":{"path":"a.py"}}'))
     settings = {"wire_format": "json"} if explicit else {}
     request = LLMRequest(model="fixture", base_url="http://localhost:1234/v1",
@@ -141,7 +141,7 @@ def test_json_provider_payload_matches_pre_change_bytes(monkeypatch, explicit):
                          tool_definitions=DEFS, structured_action=True, temperature=0, **settings)
     list(OpenAIChatAdapter().stream(request))
     encoded = json.dumps(captured["payload"], sort_keys=True, ensure_ascii=False).encode()
-    assert hashlib.sha256(encoded).hexdigest() == "3af44b0f8ae14f326766836b31efa7327966e792b88e19d31cc5e39c3cadef4f"
+    assert hashlib.sha256(encoded).hexdigest() == "6994f0fe06068b5293b65c0b85c4b44308af284dd611072718f17d278ac56022"
 
 
 @pytest.mark.parametrize("content_type", ["text/event-stream", "application/json"])

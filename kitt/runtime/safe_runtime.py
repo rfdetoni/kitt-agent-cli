@@ -11,6 +11,7 @@ from kitt.runtime.search_fallback import full_scan_search
 from kitt.runtime.read_batch import execute_read_batch, POSITIONAL_DIGEST
 from kitt.runtime.argument_contracts import (
     LEAN_ARGUMENT_CONTRACTS,
+    PUBLIC_WEB_ARGUMENT_CONTRACTS,
     LIST_DEFAULT_LIMIT,
     LIST_MAX_DEPTH,
     LIST_MAX_ENTRIES,
@@ -308,8 +309,9 @@ class SafeRuntime(_core.SafeRuntime):
                     if self.registry is not None and tool and name in _SCHEMA_DELEGATES
                     else []
                 )
-                if name in LEAN_ARGUMENT_CONTRACTS:
-                    arguments = deepcopy(LEAN_ARGUMENT_CONTRACTS[name])
+                contract = LEAN_ARGUMENT_CONTRACTS.get(name) or PUBLIC_WEB_ARGUMENT_CONTRACTS.get(name)
+                if contract is not None:
+                    arguments = deepcopy(contract)
                     schema_source = "runtime"
                 else:
                     arguments = definitions[0].get("args") if definitions else None
@@ -317,7 +319,7 @@ class SafeRuntime(_core.SafeRuntime):
                 disclosed.append({"operation": name, "required_capability": spec.required_capability,
                     "arguments": arguments,
                     "schema_source": schema_source,
-                    "schema_status": "runtime" if name in LEAN_ARGUMENT_CONTRACTS else "delegate" if arguments is not None else "unavailable",
+                    "schema_status": "runtime" if contract is not None else "delegate" if arguments is not None else "unavailable",
                     "capability_permitted": spec.required_capability is None or spec.required_capability in capabilities})
             sandbox = getattr(getattr(self.registry, "process_runner", None), "sandbox", None)
             strong_sandbox = bool(

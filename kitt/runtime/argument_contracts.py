@@ -195,6 +195,14 @@ LEAN_ARGUMENT_CONTRACTS: dict[str, dict[str, Any]] = {
 }
 LEAN_ARGUMENT_CONTRACTS["process.run"]["additionalProperties"] = False
 
+# Disclosed on demand; ordinary turns never pay for these schemas in their prompt.
+PUBLIC_WEB_ARGUMENT_CONTRACTS = {
+    "web.search": {**_object({"query": {"type": "string", "minLength": 2, "maxLength": 240}}, ("query",)), "additionalProperties": False},
+    "web.fetch": {**_object({"url": {"type": "string", "maxLength": 2048},
+                            "offset": _integer(0, 512 * 1024, 0),
+                            "max_chars": _integer(256, 8000, 4000)}, ("url",)), "additionalProperties": False},
+}
+
 
 _TYPE_SHORT = {
     "string": "str", "integer": "int", "number": "num",

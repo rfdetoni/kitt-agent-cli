@@ -101,6 +101,8 @@ class ToolRegistry:
         self.event_bus = None
         self.metrics_collector = None
         self._processor = None
+        from kitt.adapters.providers.public_web import ResearchSessions
+        self.public_research = ResearchSessions()
         self._browser_gateway_lock = threading.RLock()
         self._browser_gateways: Dict[str, Any] = {}
 
@@ -139,6 +141,7 @@ class ToolRegistry:
             except Exception:
                 pass
             self.process_manager = None
+        self.public_research.close()
         with self._browser_gateway_lock:
             self._browser_gateways.clear()
         if self._owns_context_engine and self.context_engine is not None:

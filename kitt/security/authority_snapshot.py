@@ -84,7 +84,7 @@ def capture_authority_snapshot(
         if item.startswith(("repo.", "artifact.", "filesystem.", "state."))
     ]
     network_caps = [
-        item for item in capabilities if item.startswith(("network.", "browser.", "mcp."))
+        item for item in capabilities if item.startswith(("network.", "browser.", "web.", "mcp."))
     ]
     policy_revision = _digest(
         {
@@ -151,7 +151,7 @@ def validate_authority_snapshot(
         if item.startswith(("repo.", "artifact.", "filesystem.", "state."))
     ]
     current_network = [
-        item for item in current_caps if item.startswith(("network.", "browser.", "mcp."))
+        item for item in current_caps if item.startswith(("network.", "browser.", "web.", "mcp."))
     ]
     if list(snapshot.get("filesystem_caps") or []) != current_fs:
         raise PermissionError("execution authority filesystem capability mismatch")

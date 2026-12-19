@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.4.0 — public web research
+
+- Automatically expose bounded public HTTPS research for user-requested documentation, current versions, and online lookups, including shell-first profiles.
+- Search with DuckDuckGo HTML or opt-in Brave Search API; read public HTML, text, Markdown and JSON with source URLs and paging.
+- Enforce host-authorized turn identity, independent read capability, privacy modes, TLS/DNS pinning and bounded temporary caching; no new runtime dependencies.
+
 ## 2.3.0 — bounded decision models and adaptive execution
 
 - Prepare clear requests deterministically; use a small dedicated advisor only for ambiguous requests.

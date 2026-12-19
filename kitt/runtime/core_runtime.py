@@ -922,6 +922,8 @@ class SafeRuntime:
             ),
             "mcp.discover": lambda: self._op_mcp_discover(args, security_context),
             "mcp.describe": lambda: self._op_mcp_describe(args, security_context),
+            "web.search": lambda: self._op_public_web(op, args, turn_id, security_context),
+            "web.fetch": lambda: self._op_public_web(op, args, turn_id, security_context),
             "browser.open": lambda: self._op_browser_action("browser.open", args),
             "browser.inspect": lambda: self._op_browser_action("browser.inspect", args),
             "browser.diagnose": lambda: self._op_browser_diagnose(args),
@@ -1329,6 +1331,29 @@ class SafeRuntime:
             "recent": cleaned, "truncated": bool(data.get("truncated")),
             "evidence": "live Playwright browser session event capture",
         })
+
+    def _op_public_web(self, operation, args, turn_id, security_context):
+        if (security_context is None or security_context.principal_type != "USER"
+                or security_context.parent_principal_id is not None
+                or security_context.is_path_scoped or security_context.turn_id != turn_id):
+            return SafeRuntimeResult(False, operation, error="Public research requires an authorized root user turn")
+        sessions = getattr(self.registry, "public_research", None)
+        session = sessions.get(self.conversation_id, turn_id) if sessions else None
+        if session is None:
+            return SafeRuntimeResult(False, operation, error="Public research is not authorized for this turn")
+        from kitt.adapters.providers.public_web import research_requested
+        processor = getattr(self.registry, "_processor", None)
+        privacy = getattr(getattr(processor, "egress_policy", None), "mode", None)
+        if privacy in {"offline", "local_only"} or not research_requested("web search"):
+            return SafeRuntimeResult(False, operation, error="Public research disabled by privacy policy")
+        try:
+            data = session.execute(operation, args)
+        except (ValueError, OSError, TimeoutError) as exc:
+            # Network errors may contain attacker-controlled URLs or headers.
+            message = str(exc) if isinstance(exc, ValueError) else "Public HTTPS connection failed or timed out"
+            return SafeRuntimeResult(False, operation, error=message[:200])
+        return SafeRuntimeResult(True, operation, data=data,
+                                 metadata={"external_untrusted": True})
 
     def _op_browser_action(self, operation: str, args: dict) -> SafeRuntimeResult:
         if not self.registry or not hasattr(self.registry, "get_browser_gateway"):
