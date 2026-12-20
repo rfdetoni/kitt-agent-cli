@@ -873,6 +873,17 @@ budgets, restricted malformed frames = 0):
 .venv/bin/python benchmarks/local_turn.py --no-startup --check
 ```
 
+Shell-first update: since 2.1.0 the restricted route is the
+schema-enforced shell/final envelope, so the benchmark's restricted
+mode now measures that route (shell contract in the frozen prefix, no
+tool definitions on the wire, scripted steps as real `sh -c` scripts,
+the pack as one batched script). Measured packed discovery on the
+restricted route: 10,171 → 6,947 input, 4,627 → 3,603 prefill, still
+5 rounds and 0 malformed frames; the gate ceilings were tightened to
+~5% above the new values (7,300 / 3,800). The text-route baseline was
+re-recorded at the same time (packed 10,340 → 10,784 input from prompt
+evolution since F6; its ceilings are unchanged).
+
 CI note: no workflow file was edited for F6 (the GitHub App may not
 have workflow-write permission); add the two commands above as a step
 in `pr-checks.yml` to enforce the gates in CI. Until then they are a
