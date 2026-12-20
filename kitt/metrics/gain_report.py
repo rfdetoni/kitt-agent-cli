@@ -268,13 +268,18 @@ def render_gain(
 # ceilings for the packed turn on the restricted and text routes;
 # (c) startup import/module budgets from the F5 measurements (fresh
 # subprocesses); (d) zero malformed frames on the restricted route,
-# including the tiny tier. Ceilings sit ~5% above the F6 measured
-# values so noise passes and regressions fail. This is a repo-local
-# developer gate: it imports benchmarks/local_turn.py from the checkout.
+# including the tiny tier. Ceilings sit ~5% above the measured values
+# so noise passes and regressions fail. The restricted route is the
+# shell-first wire (schema-enforced shell/final envelope) since 2.1.0;
+# its ceilings were re-measured when the benchmark caught up with that
+# route (packed input 10,171 -> 6,947, prefill 4,627 -> 3,603: no tool
+# definitions in the frozen prefix, one batched script per pack). This
+# is a repo-local developer gate: it imports benchmarks/local_turn.py
+# from the checkout.
 
 LOCAL_GATE_CEILINGS = {
-    "restricted_packed_input_tokens": 10_700,    # measured 10,171
-    "restricted_packed_prefill_tokens": 4_900,   # measured 4,627
+    "restricted_packed_input_tokens": 7_300,     # measured 6,947 (shell)
+    "restricted_packed_prefill_tokens": 3_800,   # measured 3,603 (shell)
     "text_packed_input_tokens": 10_900,          # measured 10,340
     "text_packed_prefill_tokens": 4_900,         # measured 4,648
     "composition_import_kitt_modules": 10,       # measured 3

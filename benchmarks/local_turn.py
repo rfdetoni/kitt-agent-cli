@@ -5,9 +5,13 @@ phases can prove wins instead of asserting them:
 
 - F1 (restricted decoding): ``--mode restricted`` runs the production
   route decision (``select_action_route`` over a no-native-tools Ollama
-  profile) and the production envelope conversion
-  (``bridge_from_action_envelope``); the mock emits only schema-shaped
-  action objects, as a constrained sampler would. Baseline
+  profile). Since shell-first became the default wire format, that
+  decision lands on the ``shell`` route: the mock emits only
+  schema-shaped ``{"type":"shell"|"final","content":...}`` envelopes,
+  as a constrained sampler would, and the production conversion
+  (``parse_shell_response`` -> ``process.run`` bridge, as in
+  ``turn_tool_loop``) turns them into host actions; the scripted steps
+  run as real ``sh -c`` scripts against the fixtures. Baseline
   ``--mode text`` injects a deterministic malformed frame on the first attempt
   of every ``--malformed-every``-th planned step (default 3), so
   ``malformed_frames``/``recovery_rounds`` start above zero.
@@ -19,13 +23,14 @@ phases can prove wins instead of asserting them:
   slot-pinning gains read as an upper bound). ``alternating_slots_1`` vs
   ``alternating_slots_2`` is the ready-made comparison.
 - F3 (action packing): ``discovery_packed`` runs the same discovery with
-  the four independent ``repo.read`` calls packed in one response through
-  the production path (restricted ``{"actions":[...]}`` envelope ->
-  ``bridge_from_action_envelope`` -> ``parse_tool_calls`` -> per-action
-  receipts with the aggregate output cap split evenly), instead of four
+  the four independent reads packed in one response, instead of four
   sequential rounds; ``discovery_sequential_clean`` is its malformed-free
-  counterpart. (The pre-F3 counterfactual packed via one
-  ``repo.batch_read``; the realistic pack supersedes it.)
+  counterpart. On the restricted (shell) route the pack is one script
+  batching the four reads (one ``process.run``, one receipt); on the
+  text/native routes it is the concatenated bridge frame with per-action
+  receipts and the aggregate output cap split evenly. (The pre-F3
+  counterfactual packed via one ``repo.batch_read``; the realistic pack
+  supersedes it.)
 - F4 (calibration / num_ctx / think-off): the ``f4`` block replays the
   packed turn's per-round input projections through the production
   on-demand window sizing (grow-only stabilization), simulates provider
@@ -80,6 +85,7 @@ import argparse
 import hashlib
 import json
 import re
+import shlex
 import statistics
 import subprocess
 import sys
@@ -106,7 +112,11 @@ from kitt.application.evict_payloads import (  # noqa: E402
 from kitt.application.project_budget import PromptBudget  # noqa: E402
 from kitt.core.turn_processor import TurnProcessor  # noqa: E402
 from kitt.core.turn_tool_helpers import (  # noqa: E402
-    _format_host_tool_result, _host_tool_prefix, _tool_feedback_suffix,
+    _format_host_tool_result, _host_tool_prefix, _is_environment_discovery,
+    _tool_feedback_suffix,
+)
+from kitt.domain.shell_facade import (  # noqa: E402
+    parse_shell_response, shell_contract,
 )
 from kitt.domain.entities import ModelProfile  # noqa: E402
 from kitt.core.calibration_store import (  # noqa: E402
@@ -123,7 +133,7 @@ from kitt.domain.tool_protocol import (  # noqa: E402
     format_tool_call_bridge, host_message, parse_tool_calls,
 )
 from kitt.adapters.providers.constrained import (  # noqa: E402
-    bridge_from_action_envelope, select_action_route,
+    select_action_route,
 )
 from kitt.adapters.providers.backends.local_server import (  # noqa: E402
     acquire_slot, clear_probe_cache,
@@ -229,9 +239,12 @@ def build_request(task: str, *, native_tools: bool = False, window: int,
     definitions = facade._tool_definitions(tools, planned_tools=tools)
     mode = mode or ("native" if native_tools else "text")
     # Profiles mirror discovery outcomes per mode; the production route
-    # decision (not the benchmark) picks native/schema/text from them.
-    # Text mode is a local server with neither tools nor JSON-schema
-    # support, so it stays on the free-text envelope.
+    # decision (not the benchmark) picks the route from them. Text mode
+    # is a local server with neither tools nor JSON-schema support, so
+    # it stays on the free-text envelope. Restricted mode is the
+    # shell-first default: wire_format stays "shell", so the decision
+    # lands on the schema-enforced shell envelope, not the pre-2.1
+    # action-envelope schema route.
     profile = ModelProfile(
         backend="local" if mode == "text" else "ollama",
         model="mock-local:7b",
@@ -241,11 +254,17 @@ def build_request(task: str, *, native_tools: bool = False, window: int,
         supports_tools=mode == "native",
         supports_json=mode != "text")
     route = select_action_route(profile, definitions)
-    expected = {"native": "native", "restricted": "schema", "text": "text"}
+    expected = {"native": "native", "restricted": "shell", "text": "text"}
     assert route.kind == expected[mode], (mode, route.kind)
-    instructions = facade._tool_instructions(
-        tools, planned_tools=tools, native_tools=mode == "native",
-        structured_action=route.structured)
+    shell_wire = route.kind == "shell"
+    if shell_wire:
+        # turn_context: shell wire replaces tool instructions with the
+        # shell contract and drops definitions from the frozen prefix.
+        instructions = shell_contract()
+    else:
+        instructions = facade._tool_instructions(
+            tools, planned_tools=tools, native_tools=mode == "native",
+            structured_action=route.structured)
     budget = PromptBudget(window, effective_max_output_tokens(profile, "code"))
     context_budget = max(
         256, budget.max_input_tokens - TokenCounter.count_tokens(task) - 128)
@@ -262,7 +281,8 @@ def build_request(task: str, *, native_tools: bool = False, window: int,
                 cache_region=CacheRegion.LIVE_ZONE, lifecycle="turn",
                 ttl_turns=1)
     builder.add(ContextKind.TOOL_SCHEMA,
-                {"definitions": definitions, "instructions": instructions},
+                {**({} if shell_wire else {"definitions": definitions}),
+                 "instructions": instructions},
                 source="tool-registry", trust=ContextTrust.TRUSTED,
                 stability=ContextStability.BUILD, priority=98,
                 recovery=RecoveryMode.RECOMPUTE,
@@ -303,17 +323,23 @@ def build_request(task: str, *, native_tools: bool = False, window: int,
                                  CacheRegion.UNCACHED}),
         label_host=True, compact=small_local)
     if small_local and live:
-        live = (live + "\n\n" + render_weak_model_guidance(
-                    tier_for_window(window).name,
-                    structured=route.structured)
+        guidance = (
+            'Reply with {"type":"shell","content":"script"} or '
+            '{"type":"final","content":"summary"} when done.'
+            if shell_wire else
+            render_weak_model_guidance(
+                tier_for_window(window).name,
+                structured=route.structured))
+        live = (live + "\n\n" + guidance
                 + "\nObjective (repeat): " + task.strip()[:500])
     messages = []
     if live:
         messages.append({"role": "user", "content": live})
     messages.append({"role": "user", "content": task})
     return {"system": system, "messages": messages,
-            "tool_definitions": definitions, "profile": profile,
-            "action_route": route.kind}
+            # Shell wire sends no tool definitions on the wire.
+            "tool_definitions": [] if shell_wire else definitions,
+            "profile": profile, "action_route": route.kind}
 
 
 def prefix_sha256(system: str, tool_definitions: Any) -> str:
@@ -324,12 +350,35 @@ def prefix_sha256(system: str, tool_definitions: Any) -> str:
 
 # --- mock backend with KV slots ----------------------------------------------
 
+def _shell_script(operation: str, arguments: dict[str, Any]) -> str:
+    """The script a shell-first model emits for one scripted step."""
+    if operation == "repo.list":
+        return f"find {shlex.quote(str(arguments.get('path', '.')))} -type f | sort"
+    if operation == "repo.read":
+        return f"cat {shlex.quote(str(arguments['path']))}"
+    if operation == "repo.batch_read":
+        paths = " ".join(
+            shlex.quote(str(call["path"]))
+            for call in arguments.get("calls", []))
+        return f"cat {paths}"
+    if operation == "repo.search":
+        pattern = shlex.quote(str(arguments.get("pattern", "")))
+        return f"grep -rn {pattern} src | head -40"
+    if operation == "patch.apply":
+        return (
+            "sed -i 's/marker_alpha_0 = value_0 + 0/"
+            "marker_alpha_0 = value_0 + 1/' "
+            f"{shlex.quote(FIXTURE_FILES[0])} && "
+            f"echo 'patched {FIXTURE_FILES[0]} (1 hunk applied)'")
+    raise ValueError(f"unscripted operation {operation!r}")
+
+
 class MockLocalBackend:
     """Scripted local model + KV-slot accounting. No network, no randomness.
 
     ``mode``: ``text`` (text envelope, malformed injection on),
-    ``restricted`` (F1 counterfactual: constrained decoding, always valid),
-    ``native`` (wire tools, always valid bridge frame).
+    ``restricted`` (shell route: schema-enforced shell/final envelope,
+    always valid), ``native`` (wire tools, always valid bridge frame).
     """
 
     def __init__(self, *, mode: str = "text", slots: int = 1,
@@ -362,7 +411,7 @@ class MockLocalBackend:
         for index, (owner, cached, _used) in self._slots.items():
             if owner == conversation_id:
                 reused = 0
-                for old, new in zip(cached, tokens):
+                for old, new in zip(cached, tokens, strict=False):
                     if old != new:
                         break
                     reused += 1
@@ -392,8 +441,7 @@ class MockLocalBackend:
             text = str(step["final"])
             if self.mode == "restricted":
                 text = json.dumps(
-                    {"operation": "final_response",
-                     "arguments": {"content": text}}, ensure_ascii=False)
+                    {"type": "final", "content": text}, ensure_ascii=False)
         elif (self.mode == "text" and attempt == 0
               and self.malformed_every > 0
               and (step_index + 1) % self.malformed_every == 0):
@@ -401,10 +449,15 @@ class MockLocalBackend:
                 (step_index // self.malformed_every) % len(_MALFORMED_SHAPES)]
             text = shape.format(op=step["operation"])
         elif step.get("actions"):
-            # F3 pack: restricted emits the actions envelope; native/text
-            # emit the concatenated bridge frame the adapters produce.
+            # F3 pack: restricted batches the reads into one shell
+            # script; native/text emit the concatenated bridge frame
+            # the adapters produce.
             if self.mode == "restricted":
-                text = json.dumps({"actions": step["actions"]},
+                script = "\n".join(
+                    _shell_script(a["operation"],
+                                  dict(a.get("arguments") or {}))
+                    for a in step["actions"])
+                text = json.dumps({"type": "shell", "content": script},
                                   ensure_ascii=False)
             else:
                 text = "".join(
@@ -415,10 +468,11 @@ class MockLocalBackend:
                         f"call_bench_{i}")
                     for i, a in enumerate(step["actions"]))
         elif self.mode == "restricted":
-            # Constrained sampler: only the action object can come out.
+            # Constrained sampler: only the shell envelope can come out.
             text = json.dumps(
-                {"operation": step["operation"],
-                 "arguments": step.get("arguments", {})},
+                {"type": "shell",
+                 "content": _shell_script(
+                     step["operation"], dict(step.get("arguments") or {}))},
                 ensure_ascii=False)
         else:
             frame = {"name": "kitt_runtime",
@@ -442,6 +496,14 @@ def _contained(root: Path, relative: str) -> Path:
 def _execute(root: Path, operation: str, arguments: dict[str, Any],
              window: int) -> str:
     cap_chars = tool_output_token_cap(window) * 4
+    if operation == "process.run":
+        argv = list(arguments.get("argv") or [])
+        assert argv[:2] == ["sh", "-c"] and len(argv) == 3, argv
+        proc = subprocess.run(
+            argv, cwd=root, capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, (
+            f"fixture script failed: {argv[2]!r} -> {proc.stderr[-300:]}")
+        return proc.stdout[:cap_chars]
     if operation == "repo.list":
         base = _contained(root, str(arguments.get("path", ".")))
         listing = sorted(
@@ -492,20 +554,30 @@ def _conversation_gen(*, root: Path, backend: MockLocalBackend,
     store = MemoryArtifacts()
     host_results: list[dict[str, str]] = []
     rounds: list[dict[str, Any]] = []
-    malformed = recovery = discovery_rounds = tool_calls = 0
+    malformed = recovery = discovery_rounds = tool_calls = shell_attempt = 0
     discovery_streak = 0
     prefix_hashes: set[str] = set()
 
     def one_round(step: dict[str, Any], step_index: int, attempt: int) -> str:
+        nonlocal shell_attempt
         prefix_hashes.add(prefix_sha256(system, definitions))
         text, usage = backend.chat(
             conversation_id=conversation_id, system=system,
             tool_definitions=definitions, messages=messages, step=step,
             step_index=step_index, attempt=attempt)
         if backend.mode == "restricted":
-            # Production adapter conversion: constrained envelope ->
-            # internal bridge / final text, host-validated fail-closed.
-            text = bridge_from_action_envelope(text)
+            # Production conversion (turn_tool_loop): shell/final
+            # envelope -> process.run bridge / final text, validated
+            # fail-closed by parse_shell_response.
+            shell_attempt += 1
+            shell_action = parse_shell_response(text)
+            text = (
+                shell_action if isinstance(shell_action, str) else
+                format_tool_call_bridge(
+                    "kitt_runtime",
+                    {"operation": shell_action.operation,
+                     "arguments": shell_action.arguments},
+                    f"shell_{shell_attempt}"))
         rounds.append({
             "round": len(rounds) + 1, "step": step_index, "attempt": attempt,
             "operation": step.get("operation") or (
@@ -566,7 +638,8 @@ def _conversation_gen(*, root: Path, backend: MockLocalBackend,
                                   dict(args.get("arguments") or {}),
                                   per_action_window)
                 tool_calls += 1
-                if operation in DISCOVERY_OPS:
+                if operation in DISCOVERY_OPS or _is_environment_discovery(
+                        operation, args):
                     round_discovery = True
                     discovery_streak += 1
                 else:
@@ -575,7 +648,9 @@ def _conversation_gen(*, root: Path, backend: MockLocalBackend,
                     success=True, output=output, error=None)
                 host_message_text = (
                     _host_tool_prefix(name, status) + body
-                    + _tool_feedback_suffix(discovery_streak, tool_calls, operation))
+                    + _tool_feedback_suffix(
+                        discovery_streak, tool_calls, operation,
+                        shell_wire=backend.mode == "restricted"))
                 result_message = {"role": "user", "content": host_message_text}
                 messages.append(result_message)
                 host_results.append(result_message)
@@ -726,7 +801,7 @@ def _llamacpp_pinned(slots: int) -> dict[str, Any]:
             owner, previous = cached.get(slot, (None, []))
             if owner == conv_id:
                 reused = 0
-                for old, new in zip(previous, tokens):
+                for old, new in zip(previous, tokens, strict=False):
                     if old != new:
                         break
                     reused += 1
@@ -860,8 +935,8 @@ def _tiny_scenario(root: Path, *, malformed_every: int) -> dict[str, Any]:
     schema+example contract, both pseudo-tokenized like the rest of the
     benchmark. The mock runs are mode-independent (restricted packed and
     text main at a 4096 window) so the tiny numbers are comparable
-    whichever ``--mode`` recorded the baseline: restricted decoding must
-    keep malformed frames at zero; the text route keeps the injected
+    whichever ``--mode`` recorded the baseline: the restricted (shell)
+    route must keep malformed frames at zero; the text route keeps the injected
     malformed frames, reported as measured.
     """
     guidance = {}
@@ -908,7 +983,7 @@ def _tiny_scenario(root: Path, *, malformed_every: int) -> dict[str, Any]:
 
 def _common_prefix_len(a: list[str], b: list[str]) -> int:
     n = 0
-    for x, y in zip(a, b):
+    for x, y in zip(a, b, strict=False):
         if x != y:
             break
         n += 1
@@ -978,7 +1053,8 @@ def _rustingstrata_scenario(root: Path) -> dict[str, Any]:
             parked[conv] = tokens
 
     return {
-        "route": "schema>grammar>text (native when tools discovered)",
+        "route": "shell (schema-enforced envelope) > schema>grammar>text "
+                 "(native when tools discovered)",
         "id_slot_sent": False,
         "restricted_packed": {
             key: restricted[key] for key in (

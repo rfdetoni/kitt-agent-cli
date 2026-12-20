@@ -180,26 +180,30 @@ def test_pending_cache_hold_release_paired_and_idempotent():
 
 # --- gates --------------------------------------------------------------------
 
-def _fake_bench(*, malformed=0, packed_input=10_171):
-    run = {
-        "main_turn": {"prefix_stable_within_turn": True,
-                      "prefix_sha256": ["a" * 64],
-                      "malformed_frames": malformed},
-        "discovery_packed": {
-            "prefix_stable_within_turn": True,
-            "prefix_sha256": ["a" * 64],
-            "input_tokens_total": packed_input,
-            "prefill_charged_total": 4_627,
-            "malformed_frames": 0},
-        "tiny": {"restricted_packed": {"malformed_frames": 0}},
-        "rustingstrata": {
-            "restricted_packed": {"malformed_frames": 0},
-            "think_preserved_prefill_total": 411,
-            "think_stripped_prefill_total": 593,
-            "parked_evictions": 0,
-            "id_slot_sent": False},
-    }
-    return {"restricted": run, "text": run,
+def _fake_bench(*, malformed=0, packed_input=None):
+    # Measured shell-route (restricted) and text-route packed values.
+    def run(input_tokens, prefill_tokens):
+        return {
+            "main_turn": {"prefix_stable_within_turn": True,
+                          "prefix_sha256": ["a" * 64],
+                          "malformed_frames": malformed},
+            "discovery_packed": {
+                "prefix_stable_within_turn": True,
+                "prefix_sha256": ["a" * 64],
+                "input_tokens_total": (
+                    packed_input if packed_input is not None
+                    else input_tokens),
+                "prefill_charged_total": prefill_tokens,
+                "malformed_frames": 0},
+            "tiny": {"restricted_packed": {"malformed_frames": 0}},
+            "rustingstrata": {
+                "restricted_packed": {"malformed_frames": 0},
+                "think_preserved_prefill_total": 411,
+                "think_stripped_prefill_total": 593,
+                "parked_evictions": 0,
+                "id_slot_sent": False},
+        }
+    return {"restricted": run(6_947, 3_603), "text": run(10_784, 4_794),
             "tight_budget_prefix_hashes": {"restricted": ["a"], "text": ["b"]}}
 
 
