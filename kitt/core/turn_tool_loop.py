@@ -254,13 +254,15 @@ class TurnToolLoopMixin:
                     if getattr(self, "artifact_store", None) is not None and (
                         pressured or consumed_host_count - last_receipt_attempt >= 2
                     ):
-                        # Keep the last two consumed results and the latest
-                        # host failure verbatim even under proactive pressure.
+                        # Keep the latest failure and any unconsumed result.
+                        # Under hard pressure even recent consumed successes
+                        # may become recoverable receipts.
                         compact_target = select_economy_tool_receipts(
                             execution_messages,
                             consumed_results,
                             min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
                             output_budget=0 if pressured else max(512, min(2048, available_input // 8)),
+                            keep_recent=0 if high_pressure or (pressured and len(consumed_results) == 1) else 2,
                         )
                     else:
                         compact_target = []
@@ -406,7 +408,7 @@ class TurnToolLoopMixin:
                 context_overflow_retried = True
                 consumed_results = select_economy_tool_receipts(
                     execution_messages, host_results[:consumed_host_count],
-                    min_tokens=48, output_budget=0,
+                    min_tokens=48, output_budget=0, keep_recent=0,
                 )
                 if consumed_results:
                     self._compact_consumed_tool_results(

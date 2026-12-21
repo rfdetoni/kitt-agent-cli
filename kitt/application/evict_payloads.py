@@ -24,14 +24,17 @@ def select_economy_tool_receipts(
     *,
     min_tokens: int,
     output_budget: int,
+    keep_recent: int = 2,
 ) -> list[dict[str, Any]]:
     """Batch older tool payloads without consuming the model's context ceiling.
 
     Only results registered by the host and already delivered to the model are
-    considered. Keep the last two verbatim and the latest host error actionable.
+    considered. Normally keep the last two verbatim; under hard pressure the
+    caller may archive more consumed successes. Always keep the latest host error.
     Existing receipts can seed factoring without counting against the budget.
     """
-    if len(consumed_results) <= 2:
+    keep_recent = max(0, keep_recent)
+    if len(consumed_results) <= keep_recent:
         return []
     active_ids = {id(message) for message in messages}
     active_results = [message for message in consumed_results if id(message) in active_ids]
@@ -42,7 +45,8 @@ def select_economy_tool_receipts(
         ),
         None,
     )
-    older = [message for message in active_results[:-2] if message is not latest_error]
+    candidates = active_results[:-keep_recent] if keep_recent else active_results
+    older = [message for message in candidates if message is not latest_error]
     if output_budget <= 0:
         return older
     total = 0

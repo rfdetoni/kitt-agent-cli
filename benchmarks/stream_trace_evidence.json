@@ -1,0 +1,21 @@
+{
+  "scope": "in-memory response log formatting and hashing; not model or disk latency",
+  "machine": {
+    "os": "Linux",
+    "architecture": "x86_64"
+  },
+  "chunks": 1026,
+  "repeats": 20,
+  "arms": {
+    "legacy": {
+      "lines_per_response": 1027,
+      "p50_ms": 62.799881,
+      "p95_ms": 76.34592785
+    },
+    "aggregate": {
+      "lines_per_response": 1,
+      "p50_ms": 0.543064,
+      "p95_ms": 1.9591593
+    }
+  }
+}

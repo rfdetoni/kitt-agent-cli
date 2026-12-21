@@ -164,13 +164,19 @@ def test_router_defaults_and_persists_explicit_json_opt_out(tmp_path):
     assert saved["profiles"]["legacy"]["wire_format"] == "json"
 
 
-def test_localish_endpoint_accepts_private_lan_and_blocks_link_local():
-    custom = LLMClient(ModelProfile(backend="remoto", model="minicpm5", base_url="http://192.168.100.51:8080/v1"))
-    assert custom._localish_endpoint("remoto", "http://192.168.100.51:8080/v1") is True
-    assert custom._localish_endpoint("remoto", "http://169.254.169.254/latest/meta-data") is False
-    assert custom._localish_endpoint("remoto", "https://api.example.com/v1") is False
-    assert custom._localish_endpoint("openai", "http://192.168.100.51:8080/v1") is False
-    assert custom._localish_endpoint("anthropic", "http://127.0.0.1:8080/v1") is False
+def test_localish_endpoint_requires_profile_lan_opt_in_and_blocks_metadata():
+    endpoint = "http://192.168.1.20:8080/v1"
+    generic = LLMClient(ModelProfile(backend="remoto", model="minicpm5", base_url=endpoint))
+    assert generic._localish_endpoint("remoto", endpoint) is False
+    assert generic._localish_endpoint("remoto", "http://169.254.169.254/latest/meta-data") is False
+    assert generic._localish_endpoint("remoto", "https://api.example.com/v1") is False
+    assert generic._localish_endpoint("openai", endpoint) is False
+    assert generic._localish_endpoint("anthropic", "http://127.0.0.1:8080/v1") is False
+
+    local = LLMClient(ModelProfile(backend="local", model="minicpm5", base_url=endpoint, trust_local_network=True))
+    assert local._localish_endpoint("local", endpoint) is True
+    assert local._localish_endpoint("local", "http://192.168.1.21:8080/v1") is False
+    assert local._localish_endpoint("local", "http://169.254.169.254/latest/meta-data") is False
 
 
 def test_read_only_plan_and_ask_turns_never_expose_shell_contract(tmp_path):
@@ -384,10 +390,16 @@ def test_semantic_filter_disables_thinking_and_openai_chat_forwards_to_local_lla
     lan_payload = {"model": "minicpm5", "messages": []}
     with patch("kitt.adapters.providers.backends.local_server.probe_llamacpp", return_value=object()) as probed:
         adapter._prepare_payload(
-            LLMRequest(model="minicpm5", messages=[], base_url="http://192.168.100.51:8080/v1", think=False),
+            LLMRequest(model="minicpm5", messages=[], base_url="http://192.168.1.20:8080/v1", think=False),
             lan_payload,
         )
-        assert probed.call_count == 1
+        probed.assert_not_called()
+        adapter._prepare_payload(
+            LLMRequest(model="minicpm5", messages=[], base_url="http://192.168.1.20:8080/v1",
+                       think=False, conversation_key="authorized-lan-profile"),
+            lan_payload,
+        )
+        probed.assert_called_once()
     assert lan_payload["chat_template_kwargs"] == {"enable_thinking": False}
     assert lan_payload["reasoning_effort"] == "none"
 

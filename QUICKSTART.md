@@ -41,7 +41,7 @@ Install Rust/Cargo 1.90+ before running either installer. The required native To
 
 ### Optional: RustingStrata on your LAN
 
-Export `RUSTINGSTRATA_HOST=http://192.168.100.51:8080/v1` (substitute
+Export `RUSTINGSTRATA_HOST=http://192.168.1.20:8080/v1` (substitute
 your own inference address), then select **RustingStrata** and the
 actual model ID in **F12 → Models**. This establishes trust for the
 exact origin in your user-owned state. A workspace file cannot grant

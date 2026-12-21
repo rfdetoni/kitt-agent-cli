@@ -1,6 +1,6 @@
 {
   "schema": "kitt-local-turn-baseline/1",
-  "source_commit": "47f963f",
+  "source_commit": "e1576c7",
   "deterministic": {
     "schema": "kitt-local-turn/1",
     "prompt_version": "kitt-prompts/6",
@@ -35,41 +35,41 @@
       "tool_calls": 7,
       "malformed_frames": 2,
       "recovery_rounds": 2,
-      "input_tokens_total": 25770,
-      "prefill_charged_total": 8638,
+      "input_tokens_total": 25914,
+      "prefill_charged_total": 8678,
       "prefill_charged_per_round": [
         1142,
         122,
         1329,
         88,
-        1534,
-        1509,
-        1509,
+        1542,
+        1517,
+        1517,
         87,
-        1081,
-        237
+        1089,
+        245
       ],
       "input_tokens_per_round": [
         1142,
         1264,
         2593,
         2681,
-        2859,
-        3100,
-        3280,
-        3367,
-        3032,
-        2452
+        2867,
+        3116,
+        3304,
+        3391,
+        3064,
+        2492
       ],
       "output_tokens_total": 467,
-      "cache_reused_tokens_total": 17132,
+      "cache_reused_tokens_total": 17236,
       "slot_evictions": 0,
       "prefix_sha256": [
         "691b1cf743e67057d413fc94fdf7f4adb95ff2a782b4e4fc0cb280aa46fd46aa"
       ],
       "prefix_stable_within_turn": true,
       "receipts_compacted": 5,
-      "final_context_tokens": 2392,
+      "final_context_tokens": 2432,
       "rounds_detail": [
         {
           "round": 1,
@@ -125,8 +125,8 @@
           "step": 3,
           "attempt": 0,
           "operation": "repo.read",
-          "input_tokens": 2859,
-          "prefill_charged": 1534,
+          "input_tokens": 2867,
+          "prefill_charged": 1542,
           "cache_reused_tokens": 1325,
           "output_tokens": 54,
           "slot": 0,
@@ -137,9 +137,9 @@
           "step": 4,
           "attempt": 0,
           "operation": "repo.read",
-          "input_tokens": 3100,
-          "prefill_charged": 1509,
-          "cache_reused_tokens": 1591,
+          "input_tokens": 3116,
+          "prefill_charged": 1517,
+          "cache_reused_tokens": 1599,
           "output_tokens": 54,
           "slot": 0,
           "evicted": false
@@ -149,9 +149,9 @@
           "step": 5,
           "attempt": 0,
           "operation": "repo.search",
-          "input_tokens": 3280,
-          "prefill_charged": 1509,
-          "cache_reused_tokens": 1771,
+          "input_tokens": 3304,
+          "prefill_charged": 1517,
+          "cache_reused_tokens": 1787,
           "output_tokens": 36,
           "slot": 0,
           "evicted": false,
@@ -162,9 +162,9 @@
           "step": 5,
           "attempt": 1,
           "operation": "repo.search",
-          "input_tokens": 3367,
+          "input_tokens": 3391,
           "prefill_charged": 87,
-          "cache_reused_tokens": 3280,
+          "cache_reused_tokens": 3304,
           "output_tokens": 51,
           "slot": 0,
           "evicted": false
@@ -174,9 +174,9 @@
           "step": 6,
           "attempt": 0,
           "operation": "patch.apply",
-          "input_tokens": 3032,
-          "prefill_charged": 1081,
-          "cache_reused_tokens": 1951,
+          "input_tokens": 3064,
+          "prefill_charged": 1089,
+          "cache_reused_tokens": 1975,
           "output_tokens": 58,
           "slot": 0,
           "evicted": false
@@ -186,9 +186,9 @@
           "step": 7,
           "attempt": 0,
           "operation": "final",
-          "input_tokens": 2452,
-          "prefill_charged": 237,
-          "cache_reused_tokens": 2215,
+          "input_tokens": 2492,
+          "prefill_charged": 245,
+          "cache_reused_tokens": 2247,
           "output_tokens": 19,
           "slot": 0,
           "evicted": false
@@ -204,37 +204,37 @@
       "tool_calls": 7,
       "malformed_frames": 0,
       "recovery_rounds": 0,
-      "input_tokens_total": 19108,
-      "prefill_charged_total": 8288,
+      "input_tokens_total": 19228,
+      "prefill_charged_total": 8328,
       "prefill_charged_per_round": [
         1142,
         122,
         1329,
-        1446,
-        1509,
-        1509,
-        994,
-        237
+        1454,
+        1517,
+        1517,
+        1002,
+        245
       ],
       "input_tokens_per_round": [
         1142,
         1264,
         2593,
-        2771,
-        3012,
-        3192,
-        2857,
-        2277
+        2779,
+        3028,
+        3216,
+        2889,
+        2317
       ],
       "output_tokens_total": 394,
-      "cache_reused_tokens_total": 10820,
+      "cache_reused_tokens_total": 10900,
       "slot_evictions": 0,
       "prefix_sha256": [
         "691b1cf743e67057d413fc94fdf7f4adb95ff2a782b4e4fc0cb280aa46fd46aa"
       ],
       "prefix_stable_within_turn": true,
       "receipts_compacted": 5,
-      "final_context_tokens": 2229,
+      "final_context_tokens": 2269,
       "rounds_detail": [
         {
           "round": 1,
@@ -277,8 +277,8 @@
           "step": 3,
           "attempt": 0,
           "operation": "repo.read",
-          "input_tokens": 2771,
-          "prefill_charged": 1446,
+          "input_tokens": 2779,
+          "prefill_charged": 1454,
           "cache_reused_tokens": 1325,
           "output_tokens": 54,
           "slot": 0,
@@ -289,9 +289,9 @@
           "step": 4,
           "attempt": 0,
           "operation": "repo.read",
-          "input_tokens": 3012,
-          "prefill_charged": 1509,
-          "cache_reused_tokens": 1503,
+          "input_tokens": 3028,
+          "prefill_charged": 1517,
+          "cache_reused_tokens": 1511,
           "output_tokens": 54,
           "slot": 0,
           "evicted": false
@@ -301,9 +301,9 @@
           "step": 5,
           "attempt": 0,
           "operation": "repo.search",
-          "input_tokens": 3192,
-          "prefill_charged": 1509,
-          "cache_reused_tokens": 1683,
+          "input_tokens": 3216,
+          "prefill_charged": 1517,
+          "cache_reused_tokens": 1699,
           "output_tokens": 51,
           "slot": 0,
           "evicted": false
@@ -313,9 +313,9 @@
           "step": 6,
           "attempt": 0,
           "operation": "patch.apply",
-          "input_tokens": 2857,
-          "prefill_charged": 994,
-          "cache_reused_tokens": 1863,
+          "input_tokens": 2889,
+          "prefill_charged": 1002,
+          "cache_reused_tokens": 1887,
           "output_tokens": 58,
           "slot": 0,
           "evicted": false
@@ -325,9 +325,9 @@
           "step": 7,
           "attempt": 0,
           "operation": "final",
-          "input_tokens": 2277,
-          "prefill_charged": 237,
-          "cache_reused_tokens": 2040,
+          "input_tokens": 2317,
+          "prefill_charged": 245,
+          "cache_reused_tokens": 2072,
           "output_tokens": 19,
           "slot": 0,
           "evicted": false
@@ -343,31 +343,31 @@
       "tool_calls": 7,
       "malformed_frames": 0,
       "recovery_rounds": 0,
-      "input_tokens_total": 10784,
-      "prefill_charged_total": 4794,
+      "input_tokens_total": 10856,
+      "prefill_charged_total": 4834,
       "prefill_charged_per_round": [
         1142,
         122,
         1930,
-        1363,
-        237
+        1395,
+        245
       ],
       "input_tokens_per_round": [
         1142,
         1264,
         3194,
-        2882,
-        2302
+        2914,
+        2342
       ],
       "output_tokens_total": 421,
-      "cache_reused_tokens_total": 5990,
+      "cache_reused_tokens_total": 6022,
       "slot_evictions": 0,
       "prefix_sha256": [
         "691b1cf743e67057d413fc94fdf7f4adb95ff2a782b4e4fc0cb280aa46fd46aa"
       ],
       "prefix_stable_within_turn": true,
       "receipts_compacted": 5,
-      "final_context_tokens": 2263,
+      "final_context_tokens": 2303,
       "rounds_detail": [
         {
           "round": 1,
@@ -410,8 +410,8 @@
           "step": 3,
           "attempt": 0,
           "operation": "patch.apply",
-          "input_tokens": 2882,
-          "prefill_charged": 1363,
+          "input_tokens": 2914,
+          "prefill_charged": 1395,
           "cache_reused_tokens": 1519,
           "output_tokens": 58,
           "slot": 0,
@@ -422,9 +422,9 @@
           "step": 4,
           "attempt": 0,
           "operation": "final",
-          "input_tokens": 2302,
-          "prefill_charged": 237,
-          "cache_reused_tokens": 2065,
+          "input_tokens": 2342,
+          "prefill_charged": 245,
+          "cache_reused_tokens": 2097,
           "output_tokens": 14,
           "slot": 0,
           "evicted": false
@@ -437,13 +437,13 @@
       "packed_discovery_rounds": 3,
       "rounds_saved_by_packing": 3,
       "prefill_saved_by_packing": 3494,
-      "input_tokens_saved_by_packing": 8324
+      "input_tokens_saved_by_packing": 8372
     },
     "alternating_slots_1": {
       "slots": 1,
       "rounds": 6,
-      "input_tokens_total": 12348,
-      "prefill_charged_total": 12348,
+      "input_tokens_total": 12364,
+      "prefill_charged_total": 12364,
       "slot_evictions": 5,
       "conversations": {
         "conv-a": {
@@ -455,17 +455,17 @@
           "tool_calls": 2,
           "malformed_frames": 0,
           "recovery_rounds": 0,
-          "input_tokens_total": 6174,
-          "prefill_charged_total": 6174,
+          "input_tokens_total": 6182,
+          "prefill_charged_total": 6182,
           "prefill_charged_per_round": [
             1110,
             2448,
-            2616
+            2624
           ],
           "input_tokens_per_round": [
             1110,
             2448,
-            2616
+            2624
           ],
           "output_tokens_total": 113,
           "cache_reused_tokens_total": 0,
@@ -475,7 +475,7 @@
           ],
           "prefix_stable_within_turn": true,
           "receipts_compacted": 1,
-          "final_context_tokens": 2598,
+          "final_context_tokens": 2606,
           "rounds_detail": [
             {
               "round": 1,
@@ -506,8 +506,8 @@
               "step": 2,
               "attempt": 0,
               "operation": "final",
-              "input_tokens": 2616,
-              "prefill_charged": 2616,
+              "input_tokens": 2624,
+              "prefill_charged": 2624,
               "cache_reused_tokens": 0,
               "output_tokens": 5,
               "slot": 0,
@@ -524,17 +524,17 @@
           "tool_calls": 2,
           "malformed_frames": 0,
           "recovery_rounds": 0,
-          "input_tokens_total": 6174,
-          "prefill_charged_total": 6174,
+          "input_tokens_total": 6182,
+          "prefill_charged_total": 6182,
           "prefill_charged_per_round": [
             1110,
             2448,
-            2616
+            2624
           ],
           "input_tokens_per_round": [
             1110,
             2448,
-            2616
+            2624
           ],
           "output_tokens_total": 113,
           "cache_reused_tokens_total": 0,
@@ -544,7 +544,7 @@
           ],
           "prefix_stable_within_turn": true,
           "receipts_compacted": 1,
-          "final_context_tokens": 2598,
+          "final_context_tokens": 2606,
           "rounds_detail": [
             {
               "round": 1,
@@ -575,8 +575,8 @@
               "step": 2,
               "attempt": 0,
               "operation": "final",
-              "input_tokens": 2616,
-              "prefill_charged": 2616,
+              "input_tokens": 2624,
+              "prefill_charged": 2624,
               "cache_reused_tokens": 0,
               "output_tokens": 5,
               "slot": 0,
@@ -589,8 +589,8 @@
     "alternating_slots_2": {
       "slots": 2,
       "rounds": 6,
-      "input_tokens_total": 12348,
-      "prefill_charged_total": 7786,
+      "input_tokens_total": 12364,
+      "prefill_charged_total": 7802,
       "slot_evictions": 0,
       "conversations": {
         "conv-a": {
@@ -602,17 +602,17 @@
           "tool_calls": 2,
           "malformed_frames": 0,
           "recovery_rounds": 0,
-          "input_tokens_total": 6174,
-          "prefill_charged_total": 3893,
+          "input_tokens_total": 6182,
+          "prefill_charged_total": 3901,
           "prefill_charged_per_round": [
             1110,
             1338,
-            1445
+            1453
           ],
           "input_tokens_per_round": [
             1110,
             2448,
-            2616
+            2624
           ],
           "output_tokens_total": 113,
           "cache_reused_tokens_total": 2281,
@@ -622,7 +622,7 @@
           ],
           "prefix_stable_within_turn": true,
           "receipts_compacted": 1,
-          "final_context_tokens": 2598,
+          "final_context_tokens": 2606,
           "rounds_detail": [
             {
               "round": 1,
@@ -653,8 +653,8 @@
               "step": 2,
               "attempt": 0,
               "operation": "final",
-              "input_tokens": 2616,
-              "prefill_charged": 1445,
+              "input_tokens": 2624,
+              "prefill_charged": 1453,
               "cache_reused_tokens": 1171,
               "output_tokens": 5,
               "slot": 0,
@@ -671,17 +671,17 @@
           "tool_calls": 2,
           "malformed_frames": 0,
           "recovery_rounds": 0,
-          "input_tokens_total": 6174,
-          "prefill_charged_total": 3893,
+          "input_tokens_total": 6182,
+          "prefill_charged_total": 3901,
           "prefill_charged_per_round": [
             1110,
             1338,
-            1445
+            1453
           ],
           "input_tokens_per_round": [
             1110,
             2448,
-            2616
+            2624
           ],
           "output_tokens_total": 113,
           "cache_reused_tokens_total": 2281,
@@ -691,7 +691,7 @@
           ],
           "prefix_stable_within_turn": true,
           "receipts_compacted": 1,
-          "final_context_tokens": 2598,
+          "final_context_tokens": 2606,
           "rounds_detail": [
             {
               "round": 1,
@@ -722,8 +722,8 @@
               "step": 2,
               "attempt": 0,
               "operation": "final",
-              "input_tokens": 2616,
-              "prefill_charged": 1445,
+              "input_tokens": 2624,
+              "prefill_charged": 1453,
               "cache_reused_tokens": 1171,
               "output_tokens": 5,
               "slot": 1,
@@ -744,8 +744,8 @@
           1142,
           1264,
           3194,
-          2882,
-          2302
+          2914,
+          2342
         ],
         "sent_per_round": [
           4096,
@@ -791,16 +791,16 @@
       },
       "restricted_packed": {
         "rounds": 5,
-        "input_tokens_total": 5790,
-        "prefill_charged_total": 2446,
+        "input_tokens_total": 5934,
+        "prefill_charged_total": 2486,
         "malformed_frames": 0,
         "recovery_rounds": 0,
         "prefix_stable_within_turn": true
       },
       "text_main": {
         "rounds": 10,
-        "input_tokens_total": 20231,
-        "prefill_charged_total": 5084,
+        "input_tokens_total": 20375,
+        "prefill_charged_total": 5124,
         "malformed_frames": 2,
         "recovery_rounds": 2,
         "prefix_stable_within_turn": true
@@ -811,8 +811,8 @@
       "id_slot_sent": false,
       "restricted_packed": {
         "rounds": 5,
-        "input_tokens_total": 6947,
-        "prefill_charged_total": 3603,
+        "input_tokens_total": 7091,
+        "prefill_charged_total": 3643,
         "malformed_frames": 0,
         "recovery_rounds": 0
       },

@@ -218,7 +218,7 @@ Com `KITT_PROJECT_TOOL_WIRE=1`, o catálogo JSON pode anunciar
 suportadas pelo projeto. O catálogo congelado padrão não muda. O host
 seleciona a linha de comando isolada e reaproveita a política de execução,
 as aprovações e o sandbox. O retorno de um shell composto, por si só, não
-é evidência de build verificado. Veja [medições e limites](PERFORMANCE.md).
+é evidência de build verificado. Veja [medições e limites](LOCAL_MAVEN_HARNESS.md).
 
 ## Verificação de builds no sandbox
 

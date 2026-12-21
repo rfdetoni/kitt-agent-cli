@@ -130,6 +130,9 @@ def test_native_tool_turn_never_interprets_prose_as_a_mutation(tmp_path, respons
 
 def test_inline_guidance_tracks_the_execution_contract_source(monkeypatch):
     from kitt.runtime.argument_contracts import LEAN_ARGUMENT_CONTRACTS, lean_argument_guidance
+    monkeypatch.delenv("KITT_PROJECT_TOOL_WIRE", raising=False)
+    assert "project.probe_env: " not in lean_argument_guidance()
+    monkeypatch.setenv("KITT_PROJECT_TOOL_WIRE", "1")
     guidance = lean_argument_guidance()
     for operation, contract in LEAN_ARGUMENT_CONTRACTS.items():
         schema = contract.get("oneOf", [contract])[0]

@@ -409,7 +409,10 @@ class LLMClient:
                 return True
         except ValueError:
             return False
-        return is_trusted_lan_profile(self.profile)
+        return (
+            is_trusted_lan_profile(self.profile)
+            and base_url.rstrip("/") == self.profile.base_url.rstrip("/")
+        )
 
     @staticmethod
     def discover_lan_profile(profile, *, api_key=None, policy=None):

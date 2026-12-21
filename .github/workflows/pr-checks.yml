@@ -65,6 +65,12 @@ jobs:
         run: python benchmarks/token_regression.py --check --output benchmarks/token_ci.json
       - name: Repeated evidence context budget
         run: python benchmarks/context_receipts.py --check --output benchmarks/context_receipts_ci.json
+      - name: Local-first Maven scenario and replay gates (no model server)
+        run: |
+          python benchmarks/local_turn.py --no-startup --check > benchmarks/local_turn_ci.json
+          python -m kitt.metrics.gain_report
+          python benchmarks/local_maven_lan_scenario.py --check --output benchmarks/local_maven_lan_ci.json
+          python benchmarks/stream_trace_overhead.py --check > benchmarks/stream_trace_ci.json
       - name: Preserve lean measurements
         if: always()
         uses: actions/upload-artifact@v4
@@ -73,6 +79,9 @@ jobs:
           path: |
             benchmarks/token_ci.json
             benchmarks/context_receipts_ci.json
+            benchmarks/local_turn_ci.json
+            benchmarks/local_maven_lan_ci.json
+            benchmarks/stream_trace_ci.json
           if-no-files-found: ignore
       - name: Static critical checks
         run: ruff check kitt --select F401,F841,F821,E9,B904,B905,S314 --exclude "**/__init__.py"

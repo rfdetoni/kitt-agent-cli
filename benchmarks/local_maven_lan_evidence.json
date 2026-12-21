@@ -1,0 +1,450 @@
+{
+  "schema": "kitt-maven-reference/1",
+  "revision": "97c7950f4ee79d0c34a9700d89b196aaec39d8a5",
+  "machine": {
+    "os": "Linux",
+    "architecture": "x86_64"
+  },
+  "runs": [
+    {
+      "scenario": "local_maven_lan_scenario",
+      "mode": "mock",
+      "server_measurements": false,
+      "passed": true,
+      "gates": {
+        "finished": true,
+        "model_build": true,
+        "independent_verifier": true,
+        "rounds": true,
+        "first_input": true,
+        "malformed": true,
+        "denied": true,
+        "compound_not_evidence": true,
+        "intra_turn_prefix": true,
+        "default_stream_log_is_aggregated": true
+      },
+      "live_targets": null,
+      "live_targets_met": null,
+      "model_rounds": 3,
+      "discovery_requests": {
+        "models": 1,
+        "props": 1,
+        "tokenize": 1
+      },
+      "terminal": "TurnCompleted",
+      "malformed_frames": 0,
+      "denied_actions": 0,
+      "prefix_divergences": 0,
+      "duration_ms": 209.491,
+      "response_trace_lines": {
+        "llm.response.chunk": 0,
+        "llm.response.complete": 3
+      },
+      "host_verification": {
+        "passed": true,
+        "exit_code": 0,
+        "sandbox": "bubblewrap",
+        "simulated": true
+      },
+      "requests": [
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1375,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2112,
+          "cached_tokens": 0,
+          "prefill_tokens": 2112,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.071,
+          "invalid_sse_frames": 0,
+          "sse_events": 32
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1647,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2176,
+          "cached_tokens": 2048,
+          "prefill_tokens": 128,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.049,
+          "invalid_sse_frames": 0,
+          "sse_events": 27
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1809,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2240,
+          "cached_tokens": 2048,
+          "prefill_tokens": 192,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.051,
+          "invalid_sse_frames": 0,
+          "sse_events": 26
+        }
+      ],
+      "playbook_retries": 0
+    },
+    {
+      "scenario": "local_maven_lan_scenario",
+      "mode": "mock",
+      "server_measurements": false,
+      "passed": true,
+      "gates": {
+        "finished": true,
+        "model_build": true,
+        "independent_verifier": true,
+        "rounds": true,
+        "first_input": true,
+        "malformed": true,
+        "denied": true,
+        "compound_not_evidence": true,
+        "intra_turn_prefix": true,
+        "default_stream_log_is_aggregated": true
+      },
+      "live_targets": null,
+      "live_targets_met": null,
+      "model_rounds": 3,
+      "discovery_requests": {
+        "models": 1
+      },
+      "terminal": "TurnCompleted",
+      "malformed_frames": 0,
+      "denied_actions": 0,
+      "prefix_divergences": 0,
+      "duration_ms": 251.671,
+      "response_trace_lines": {
+        "llm.response.chunk": 0,
+        "llm.response.complete": 3
+      },
+      "host_verification": {
+        "passed": true,
+        "exit_code": 0,
+        "sandbox": "bubblewrap",
+        "simulated": true
+      },
+      "requests": [
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1375,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2112,
+          "cached_tokens": 0,
+          "prefill_tokens": 2112,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.104,
+          "invalid_sse_frames": 0,
+          "sse_events": 32
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1647,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2176,
+          "cached_tokens": 2048,
+          "prefill_tokens": 128,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.054,
+          "invalid_sse_frames": 0,
+          "sse_events": 27
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1809,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2240,
+          "cached_tokens": 2048,
+          "prefill_tokens": 192,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.069,
+          "invalid_sse_frames": 0,
+          "sse_events": 26
+        }
+      ],
+      "playbook_retries": 0
+    },
+    {
+      "scenario": "local_maven_lan_scenario",
+      "mode": "mock",
+      "server_measurements": false,
+      "passed": true,
+      "gates": {
+        "finished": true,
+        "model_build": true,
+        "independent_verifier": true,
+        "rounds": true,
+        "first_input": true,
+        "malformed": true,
+        "denied": true,
+        "compound_not_evidence": true,
+        "intra_turn_prefix": true,
+        "default_stream_log_is_aggregated": true
+      },
+      "live_targets": null,
+      "live_targets_met": null,
+      "model_rounds": 3,
+      "discovery_requests": {
+        "models": 1
+      },
+      "terminal": "TurnCompleted",
+      "malformed_frames": 0,
+      "denied_actions": 0,
+      "prefix_divergences": 0,
+      "duration_ms": 108.384,
+      "response_trace_lines": {
+        "llm.response.chunk": 0,
+        "llm.response.complete": 3
+      },
+      "host_verification": {
+        "passed": true,
+        "exit_code": 0,
+        "sandbox": "bubblewrap",
+        "simulated": true
+      },
+      "requests": [
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1375,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2112,
+          "cached_tokens": 0,
+          "prefill_tokens": 2112,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.075,
+          "invalid_sse_frames": 0,
+          "sse_events": 32
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1647,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2176,
+          "cached_tokens": 2048,
+          "prefill_tokens": 128,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.045,
+          "invalid_sse_frames": 0,
+          "sse_events": 27
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1809,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2240,
+          "cached_tokens": 2048,
+          "prefill_tokens": 192,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.068,
+          "invalid_sse_frames": 0,
+          "sse_events": 26
+        }
+      ],
+      "playbook_retries": 0
+    },
+    {
+      "scenario": "local_maven_lan_scenario",
+      "mode": "mock",
+      "server_measurements": false,
+      "passed": true,
+      "gates": {
+        "finished": true,
+        "model_build": true,
+        "independent_verifier": true,
+        "rounds": true,
+        "first_input": true,
+        "malformed": true,
+        "denied": true,
+        "compound_not_evidence": true,
+        "intra_turn_prefix": true,
+        "default_stream_log_is_aggregated": true
+      },
+      "live_targets": null,
+      "live_targets_met": null,
+      "model_rounds": 3,
+      "discovery_requests": {
+        "models": 1
+      },
+      "terminal": "TurnCompleted",
+      "malformed_frames": 0,
+      "denied_actions": 0,
+      "prefix_divergences": 0,
+      "duration_ms": 76.668,
+      "response_trace_lines": {
+        "llm.response.chunk": 0,
+        "llm.response.complete": 3
+      },
+      "host_verification": {
+        "passed": true,
+        "exit_code": 0,
+        "sandbox": "bubblewrap",
+        "simulated": true
+      },
+      "requests": [
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1375,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2112,
+          "cached_tokens": 0,
+          "prefill_tokens": 2112,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.079,
+          "invalid_sse_frames": 0,
+          "sse_events": 32
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1647,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2176,
+          "cached_tokens": 2048,
+          "prefill_tokens": 128,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.065,
+          "invalid_sse_frames": 0,
+          "sse_events": 27
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1809,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2240,
+          "cached_tokens": 2048,
+          "prefill_tokens": 192,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.057,
+          "invalid_sse_frames": 0,
+          "sse_events": 26
+        }
+      ],
+      "playbook_retries": 0
+    },
+    {
+      "scenario": "local_maven_lan_scenario",
+      "mode": "mock",
+      "server_measurements": false,
+      "passed": true,
+      "gates": {
+        "finished": true,
+        "model_build": true,
+        "independent_verifier": true,
+        "rounds": true,
+        "first_input": true,
+        "malformed": true,
+        "denied": true,
+        "compound_not_evidence": true,
+        "intra_turn_prefix": true,
+        "default_stream_log_is_aggregated": true
+      },
+      "live_targets": null,
+      "live_targets_met": null,
+      "model_rounds": 3,
+      "discovery_requests": {
+        "models": 1
+      },
+      "terminal": "TurnCompleted",
+      "malformed_frames": 0,
+      "denied_actions": 0,
+      "prefix_divergences": 0,
+      "duration_ms": 122.734,
+      "response_trace_lines": {
+        "llm.response.chunk": 0,
+        "llm.response.complete": 3
+      },
+      "host_verification": {
+        "passed": true,
+        "exit_code": 0,
+        "sandbox": "bubblewrap",
+        "simulated": true
+      },
+      "requests": [
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1375,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2112,
+          "cached_tokens": 0,
+          "prefill_tokens": 2112,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.065,
+          "invalid_sse_frames": 0,
+          "sse_events": 32
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1647,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2176,
+          "cached_tokens": 2048,
+          "prefill_tokens": 128,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.059,
+          "invalid_sse_frames": 0,
+          "sse_events": 27
+        },
+        {
+          "wire_first_message_tools_sha256": "6e782fbd88826aa510e8a3b9135ebb9c3ddddce8cb3bd7539bfc053782e2c096",
+          "estimated_input_tokens": 1809,
+          "response_format": true,
+          "grammar": false,
+          "native_tools": false,
+          "prompt_tokens": 2240,
+          "cached_tokens": 2048,
+          "prefill_tokens": 192,
+          "prompt_ms": 15,
+          "decode_ms": 8,
+          "ttft_ms": 0.062,
+          "invalid_sse_frames": 0,
+          "sse_events": 26
+        }
+      ],
+      "playbook_retries": 0
+    }
+  ],
+  "p50_duration_ms": 122.734,
+  "p95_duration_ms": 243.235,
+  "comparison_revision_note": "WS-08 integration with release changes under review; revision field is the recorded WS-07 parent."
+}
