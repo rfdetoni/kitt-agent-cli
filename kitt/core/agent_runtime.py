@@ -26,6 +26,7 @@ from kitt.security.authority_snapshot import (
     capture_authority_snapshot,
     validate_authority_snapshot,
 )
+from kitt.security.capabilities import CAP_PROCESS_RUN
 from kitt.validation.orchestrator import VerificationOrchestrator
 from kitt_protocol import ExecutionBudget
 
@@ -1169,8 +1170,33 @@ def execute_tool_with_engineering(
                         registry.process_runner,
                     )
                     registry._agent_verifier = verifier
+                def authorize_targeted_project_check(step):
+                    if (
+                        security_context is None
+                        or getattr(security_context, "is_path_scoped", False)
+                        or CAP_PROCESS_RUN not in getattr(security_context, "capabilities", ())
+                    ):
+                        return False
+                    policy = getattr(registry, "policy", None)
+                    if policy is None:
+                        return False
+                    if policy.evaluate_tool(
+                        "run_command", {"argv": list(step.argv), "cwd": ".", "network": False},
+                        origin=kwargs.get("origin", "MODEL"), conversation_id=conv,
+                        workspace_id=kwargs.get("workspace_id") or getattr(registry, "workspace_id", ""),
+                        executable_identity=f"{security_context.principal_type}:{security_context.principal_id}",
+                    ) != "ALLOW":
+                        return False
+                    try:
+                        if budget is not None:
+                            budget.reserve_tool_call(stage="validator")
+                    except ExecutionBudgetExceeded:
+                        return False
+                    return True
+
                 report = verifier.verify(
                     paths,
+                    allow_targeted_project_check=authorize_targeted_project_check,
                     cancellation=(
                         tokens.token(turn)
                         if tokens is not None and turn

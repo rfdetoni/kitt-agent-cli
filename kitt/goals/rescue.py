@@ -14,7 +14,9 @@ from kitt.adapters.providers.privacy import profile_processing_is_local
 from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.turn_command import execution_profile_id
 from kitt.domain.sensitive_data import SensitiveDataScanner
-from kitt.domain.shell_facade import is_validation_process, validation_status_is_ambiguous
+from kitt.domain.shell_facade import (
+    is_validation_process, shell_command_script, validation_status_is_ambiguous,
+)
 from kitt.goals.review_runtime import ReviewModelCall, redact_for_review
 
 
@@ -63,10 +65,25 @@ def classify_rescue_failure(call, event) -> str | None:
     if call is None or event.success or event.metadata.get("replayed_execution"):
         return None
     name, args = call
+    registered = False
     if name == "kitt_runtime":
-        if not isinstance(args, dict) or args.get("operation") not in {"process.run", "sandbox.run"}:
+        if not isinstance(args, dict):
             return None
-        args = args.get("arguments")
+        operation = args.get("operation")
+        if operation in {"project.build", "project.test"}:
+            registered = True
+            receipt = event.metadata.get("project_verification")
+            if not isinstance(receipt, dict) or receipt.get("source") != "registered_project_gate":
+                return None
+            if event.metadata.get("retry_same_command") is False:
+                return "host_blocked"
+            if receipt.get("state") != "EXERCISED":
+                return None
+            args = receipt
+        elif operation in {"process.run", "sandbox.run"}:
+            args = args.get("arguments")
+        else:
+            return None
     elif name != "run_command":
         return None
     if not isinstance(args, dict):
@@ -76,7 +93,11 @@ def classify_rescue_failure(call, event) -> str | None:
         return None
     if event.metadata.get("retry_same_command") is False:
         return "host_blocked"
-    if not is_validation_process(argv) or validation_status_is_ambiguous(argv):
+    if (
+        validation_status_is_ambiguous(argv)
+        or (registered and shell_command_script(argv) is not None)
+        or (not registered and not is_validation_process(argv))
+    ):
         return None
     output = str(event.output or "")
     # Large output may be an artifact or an incomplete wrapper. Do not fetch it.

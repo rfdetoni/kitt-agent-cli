@@ -210,7 +210,10 @@ class BuildDetector:
             return []
 
         if not full:
-            return self._python_targeted(target_files)
+            steps = self._python_targeted(target_files)
+            if self._relevant(target_files, {".java", ".kt", ".kts"}, {"pom.xml"}):
+                steps.extend(step for step in self.maven_steps() if step.kind == "compile")
+            return steps
 
         steps: list[VerificationStep] = []
         c_build = self._c_build_step(target_files)

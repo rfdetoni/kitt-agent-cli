@@ -5,12 +5,15 @@ import json
 import os
 from pathlib import Path
 
+from kitt.domain.maven import MAVEN_CACHE_DIR
+from kitt.security.toolchain_profile import TOOLCHAIN_CACHE_DIR
+
 
 class AutopilotTaskService:
     STATE_KEY = "autopilot.task.checkpoint"
     VERIFY_KEY = "autopilot.task.verification"
     EXCLUDED = frozenset({
-        ".git", ".kitt", "node_modules", ".venv", "venv", "target",
+        ".git", ".kitt", MAVEN_CACHE_DIR, TOOLCHAIN_CACHE_DIR, "node_modules", ".venv", "venv", "target",
         "build", "dist", ".gradle", ".idea", ".next", "__pycache__",
     })
 
@@ -99,15 +102,12 @@ class AutopilotTaskService:
             root = (self.runtime.autopilot_worktree.directory()
                     if hasattr(self.runtime, "autopilot_worktree")
                     else self.runtime.root)
-            commands = []
-            if (root / "pom.xml").is_file():
-                commands.append(["mvn", "test"])
-            if (root / "build.gradle").is_file() or (root / "build.gradle.kts").is_file():
-                commands.append(["gradle", "test"])
-            if (root / "package.json").is_file():
-                commands.append(["npm", "test"])
-            if (root / "Cargo.toml").is_file():
-                commands.append(["cargo", "test"])
+            from kitt.tools.build_detector import BuildDetector
+
+            commands = [
+                list(step.argv) for steps in BuildDetector(str(root)).project_steps().values()
+                for step in steps if step.kind == "test"
+            ]
             if (root / "pyproject.toml").is_file():
                 commands.append(["python", "-m", "pytest", "-q"])
         if (not isinstance(commands, list) or not 1 <= len(commands) <= 8
@@ -115,6 +115,15 @@ class AutopilotTaskService:
                        or not all(isinstance(x, str) and x and len(x) <= 1024 for x in cmd)
                        for cmd in commands)):
             raise ValueError("No bounded project validation commands are available")
+        from kitt.domain.shell_facade import validation_status_is_ambiguous
+
+        shells = {"sh", "bash", "dash", "zsh", "ksh", "fish", "cmd", "cmd.exe", "pwsh", "powershell"}
+        if any(
+            cmd[0].replace("\\", "/").rsplit("/", 1)[-1].casefold() in shells
+            or validation_status_is_ambiguous(cmd)
+            for cmd in commands
+        ):
+            raise ValueError("Autopilot verification accepts isolated commands, not shell scripts or masked statuses")
         return commands
 
     def verify(self, args: dict, *, allow_network: bool) -> dict:
@@ -136,21 +145,41 @@ class AutopilotTaskService:
             from kitt.tools.process_runner import ProcessRunner
             runner = ProcessRunner(str(self.runtime.autopilot_worktree.directory()))
         self.runtime.state.delete(self.VERIFY_KEY)
+        from kitt.domain.maven import invokes_maven, maven_environment_blocker
+        from kitt.validation.process_diagnostics import source_diagnostics
+        from kitt.runtime.output_retention import normalize_terminal_output
+
         for command in self._commands():
+            maven = invokes_maven(command)
+            if maven and network:
+                command = [argument for argument in command if argument not in {"-o", "--offline"}]
             result = runner.run(
                 command, cwd=task_cwd, timeout_seconds=1800,
                 sandbox_profile="workspace-write+network" if network else "workspace-write",
                 require_strong_sandbox=True,
                 prefer_docker_toolchain=True,
+                preinstalled_toolchain_only=not network,
             )
+            good = result.returncode == 0 and not result.timed_out and not getattr(result, "cancelled", False)
+            stdout = normalize_terminal_output(result.stdout)
+            stderr = normalize_terminal_output(result.stderr)
             checks.append({
                 "argv": command,
                 "exit_code": result.returncode,
                 "timed_out": result.timed_out,
-                "stdout": result.stdout[-2048:],
-                "stderr": result.stderr[-4096:],
+                "state": "OUTCOME_SUPPORTED" if good else "EXERCISED",
+                "stdout": stdout[-2048:],
+                "stderr": stderr[-4096:],
             })
-            if result.returncode != 0 or result.timed_out:
+            if not good:
+                root = self.runtime.autopilot_worktree.directory() if task is not None else self.runtime.root
+                checks[-1]["diagnostics"] = source_diagnostics(stdout, stderr, root)
+                if maven:
+                    blocker = maven_environment_blocker(
+                        f"{stdout}\n{stderr}", network_isolated=not network,
+                    )
+                    if blocker:
+                        checks[-1]["failure_kind"], checks[-1]["remediation_hint"] = blocker
                 return {"ok": False, "checks": checks}
         report = {"ok": True, "checks": checks}
         if (task is not None or

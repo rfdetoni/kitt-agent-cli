@@ -276,7 +276,7 @@ class _ProgressAwareExecutionLedger:
         self.successful_validation_scopes: set[str] = set()
         self.failed_validations: dict[str, str] = {}
         self.pending_mutations: dict[str, str] = {}
-        self.pending_validations: dict[str, tuple[str, str, bool]] = {}
+        self.pending_validations: dict[str, tuple[str, str, bool, bool]] = {}
         self.pending_explorations: dict[str, tuple[str, str, bool]] = {}
         self.exploration_results: dict[str, tuple[str, int]] = {}
         self.exploration_sequence: list[str] = []
@@ -300,10 +300,12 @@ class _ProgressAwareExecutionLedger:
             self.pending_mutations[event.call_id] = signature
         if _is_validation_call(event.tool_name, event.args):
             argv, _ = _command_tokens(event.args)
+            registered = event.tool_name == "kitt_runtime" and event.args.get("operation") in {"project.build", "project.test"}
             self.pending_validations[event.call_id] = (
                 signature,
                 _validation_scope(event.args),
                 validation_status_is_ambiguous(argv),
+                registered,
             )
 
         exploration_signature = _exploration_signature(event.tool_name, event.args)
@@ -357,6 +359,13 @@ class _ProgressAwareExecutionLedger:
         validation = validation_entry[0] if validation_entry else None
         validation_scope = validation_entry[1] if validation_entry else None
         validation_ambiguous = validation_entry[2] if validation_entry else False
+        if validation_entry and validation_entry[3]:
+            receipt = (event.metadata or {}).get("project_verification")
+            validation_ambiguous = not (
+                isinstance(receipt, dict)
+                and receipt.get("source") == "registered_project_gate"
+                and receipt.get("state") == "OUTCOME_SUPPORTED"
+            )
 
         if mutation is None and event.tool_name in _MUTATION_TOOLS:
             mutation = f"completed:{event.tool_name}:{event.call_id or 'legacy'}"
@@ -379,10 +388,10 @@ class _ProgressAwareExecutionLedger:
                 self.successful_validations.add(validation)
                 self.successful_validation_scopes.add(validation_scope or "workspace")
                 self.failed_validations.pop(validation, None)
-            elif not event.success:
+            elif not event.success or (validation_entry and validation_entry[3]):
                 self.successful_validations.discard(validation)
                 self.failed_validations[validation] = str(
-                    event.output or event.error or "validation command failed"
+                    event.output or event.error or "validation command lacks authoritative evidence"
                 )[:1000]
 
         if exploration_entry is not None:
@@ -674,8 +683,12 @@ def _is_exploration_call(tool_name: str, args: Any) -> bool:
 def _is_validation_call(tool_name: str, args: Any) -> bool:
     if not isinstance(args, dict):
         return False
-    if tool_name == "kitt_runtime" and str(args.get("operation") or "") != "process.run":
-        return False
+    if tool_name == "kitt_runtime":
+        operation = str(args.get("operation") or "")
+        if operation in {"project.build", "project.test"}:
+            return True
+        if operation != "process.run":
+            return False
     if tool_name not in {"kitt_runtime", "run_command", "process.run"}:
         return False
     argv, _ = _command_tokens(args)

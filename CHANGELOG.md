@@ -1,6 +1,7 @@
 # Changelog — K.I.T.T. Agent CLI
 
 ## Unreleased
+- Require exercised isolated host evidence for registered build gates and allow a bounded second opinion only for supported compiler failures.
 - Add governed `project.*` toolchain operations, bounded frame recovery, structured build errors, and small-profile wallet/risk ceilings.
 - Isolate Maven, Gradle, npm and Cargo caches and settings in Bubblewrap; classify bootstrap blockers without replaying an already launched build.
 - Keep compact profiles on a live-context budget with precise retrieval, recent receipts and observable plan-to-execute boundaries.

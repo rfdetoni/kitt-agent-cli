@@ -103,6 +103,9 @@ still be measured separately; host token estimates do not prove a latency gain.
 | program.session.clear | repo.read | - | no | 0 | - | - |
 | program.session.execute | repo.read | - | no | 0 | - | - |
 | program.session.get | repo.read | - | no | 0 | - | - |
+| project.build | process.run | run_command | yes | 3 | workspace-write | run_command |
+| project.probe_env | repo.read | - | no | 0 | - | - |
+| project.test | process.run | run_command | yes | 3 | workspace-write | run_command |
 | re.lab.analyze | process.run | re_lab_analyze | yes | 3 | - | - |
 | re.lab.images | repo.read | - | no | 0 | - | - |
 | recipe.apply | repo.write | write_file | yes | 2 | - | - |
@@ -158,6 +161,8 @@ still be measured separately; host token estimates do not prove a latency gain.
 | surface.patch | - | - | no | 0 | - | - |
 | surface.publish | - | - | no | 0 | - | - |
 | test.run | process.run | run_command | yes | 3 | workspace-write | run_command |
+| web.fetch | web.read | - | no | 0 | - | - |
+| web.search | web.read | - | no | 0 | - | - |
 
 `KITT_HOME=/absolute/private/directory` selects private state for the process,
 including provider endpoint trust/cache, workspace persistence, global KITT
@@ -205,6 +210,15 @@ Unsupported providers fail closed. In live `Qwen4-35B-A3B-abliterated-UD-IQ2_XS`
 A/B trials (`2026-12-15`), `"json"` remains the promoted default (`4/4` tasks
 passed vs `0/4` for `"shell"` due to post-write read loops hitting the 6-call budget).
 
+
+## Operações de projeto para modelos pequenos
+
+Com `KITT_PROJECT_TOOL_WIRE=1`, o catálogo JSON pode anunciar
+`project.probe_env`, `project.build` e `project.test` e só sugere operações
+suportadas pelo projeto. O catálogo congelado padrão não muda. O host
+seleciona a linha de comando isolada e reaproveita a política de execução,
+as aprovações e o sandbox. O retorno de um shell composto, por si só, não
+é evidência de build verificado. Veja [medições e limites](PERFORMANCE.md).
 
 ## Verificação de builds no sandbox
 

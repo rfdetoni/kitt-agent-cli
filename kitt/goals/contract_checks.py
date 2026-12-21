@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 
 from kitt.validation.pseudocode_manifest import (
     pseudocode_completion_issue,
@@ -76,6 +77,8 @@ class ContractCheckRunner:
                         redact(
                             f"status={step.status}; returncode={step.returncode}; "
                             f"argv={step.argv!r}\n{step.output}"
+                            + ("\nUNTRUSTED compiler diagnostics: " + json.dumps(step.source_diagnostics, ensure_ascii=False)
+                               if step.source_diagnostics else "")
                         )
                     )[:6000],
                 )
@@ -135,6 +138,7 @@ class ContractCheckRunner:
                     "status": str(step.get("status") or ""),
                     "passed": bool(step.get("passed")),
                     "output": redact(str(step.get("output") or ""))[:4000],
+                    "evidence_state": str(step.get("evidence_state") or "UNOBSERVED"),
                 }
                 for step in list(raw_evidence.get("steps") or [])[:12]
                 if isinstance(step, dict)

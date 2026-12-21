@@ -13,6 +13,8 @@ from typing import Any, Callable, Iterable
 from kitt.domain.maven import invokes_maven, maven_environment_blocker
 from kitt.security.execution_sandbox import SandboxUnavailable
 from kitt.settings.runtime_flags import verification_full_enabled
+from kitt.runtime.output_retention import normalize_terminal_output
+from kitt.validation.process_diagnostics import source_diagnostics
 from kitt.tools.build_detector import BuildDetector, VerificationStep
 from kitt.validation.contract import VerificationContractManager
 from kitt.validation.post_edit import GateDiagnostic, PostEditValidator
@@ -28,6 +30,7 @@ class VerificationStepResult:
     output: str = ""
     status: str = ""
     failure_kind: str | None = None
+    source_diagnostics: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -38,6 +41,8 @@ class VerificationStepResult:
             "status": self.status or ("PASS" if self.passed else "FAIL"),
             "returncode": self.returncode,
             "output": self.output[:4000],
+            "evidence_state": "OUTCOME_SUPPORTED" if self.passed else ("EXERCISED" if self.returncode is not None else "UNOBSERVED"),
+            **({"diagnostics": self.source_diagnostics} if self.source_diagnostics else {}),
             **({"failure_kind": self.failure_kind} if self.failure_kind else {}),
         }
 
@@ -134,6 +139,7 @@ class VerificationOrchestrator:
         check_ids: Iterable[str] | None = None,
         cancellation=None,
         force_full: bool = False,
+        allow_targeted_project_check: Callable[[VerificationStep], bool] | None = None,
     ) -> VerificationReport:
         unique = list(dict.fromkeys(str(path) for path in paths if path))[:64]
         required = set(check_ids or ())
@@ -151,6 +157,11 @@ class VerificationOrchestrator:
             )
 
         plan = self._plan(unique, full)
+        if not full and allow_targeted_project_check is not None:
+            plan = [
+                step for step in plan
+                if step.name != "java.compile" or allow_targeted_project_check(step)
+            ]
         # A contract may require linting after a documentation-only edit.
         # Verify actual workspace Python sources instead of silently marking
         # the required check PASS or declaring it unavailable solely because
@@ -269,6 +280,7 @@ class VerificationOrchestrator:
                         checked_paths=unique,
                     )
             failure_kind = None
+            compiler_diagnostics = []
             try:
                 # Project checks can run plugins, build scripts and tests.
                 # No verification command may fall through to the host.
@@ -285,9 +297,11 @@ class VerificationOrchestrator:
                 timed_out = bool(getattr(result, "timed_out", False))
                 cancelled = bool(getattr(result, "cancelled", False))
                 passed = returncode == 0 and not timed_out and not cancelled
-                stdout = str(getattr(result, "stdout", "") or "")
-                stderr = str(getattr(result, "stderr", "") or "")
+                stdout = normalize_terminal_output(str(getattr(result, "stdout", "") or ""))
+                stderr = normalize_terminal_output(str(getattr(result, "stderr", "") or ""))
                 output = (stderr or stdout).strip()[:4000]
+                if not passed:
+                    compiler_diagnostics = source_diagnostics(stdout, stderr, self.root)
                 status = "TIMED_OUT" if timed_out else ("CANCELLED" if cancelled else ("PASS" if passed else "FAIL"))
                 if is_maven and status == "FAIL":
                     # Maven often emits build errors on stdout, even when the
@@ -328,6 +342,7 @@ class VerificationOrchestrator:
                 output,
                 status,
                 failure_kind,
+                compiler_diagnostics,
             )
             step_results.append(step_result)
             if not passed:
