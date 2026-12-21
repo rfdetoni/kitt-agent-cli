@@ -1327,3 +1327,32 @@ server comparison was performed for this change.
 `first_divergent_message_index`. `benchmarks/kitt_inference_e2e.py` adds `--fixture`
 offline verification and explicit `--live` runs (no hardcoded endpoint); real GPU and
 LAN multi-host benchmarks remain **NOT MEASURED** until integrated with live servers.
+
+### Compact context tier and plan-to-execution boundary
+
+A compact `tier: "tiny"` or `tier: "small"` can target a model even when its
+server advertises a much larger window. The soft 2,500-token allowance covers
+supplementary context, not the literal user request or the frozen tool/system
+contract. Required host guidance may exceed the soft allowance if it still
+fits the actual model window. Named workspace paths and symbols use bounded
+exact index evidence before breadth-first retrieval. The immutable prefix's
+optional server token count is measured only through a trusted local
+`/tokenize` capability; regular requests keep the persistent usage calibration.
+
+The plan/execute boundary compares the first request's frozen contract and
+loadout separately from its live messages. An isolated/no-history planner
+still uses an isolated session. With an unchanged loadout the frozen bytes
+can match; a plan with no tools and an execution with tools must differ.
+`ContextEnvelopeSnapshot` records those digests and the stable workspace
+guidance/preflight digest, without duplicating prompt text. For intra-turn
+diagnostics `tool_loop.dispatch_ready` reports the first changed message index
+when TRACE is enabled. Early receipt compaction can intentionally change
+already-consumed messages under pressure; it never rewrites the system/tool
+prefix.
+
+A deterministic captured-provider Maven fixture
+(`python -m pytest -q tests/test_compact_context_profile.py`, Python 3.14.11)
+compares a 65,536-window profile with and without the explicit compact tier.
+The same one-dispatch workload used **3,660 → 2,754 estimated input tokens**
+(24.8% less), preserving the literal task and named Maven evidence. These
+are host estimates, not provider TTFT, prefill or cache-hit measurements.

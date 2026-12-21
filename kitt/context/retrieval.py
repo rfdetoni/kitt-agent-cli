@@ -124,6 +124,24 @@ class HybridRetrievalPipeline:
                 RankedSource("symbol", symbol_candidates, self.rag_config.symbol_weight)
             )
 
+        if plan.exact_first:
+            exact = [candidate for candidate in symbol_candidates
+                     if candidate.selection_reason.startswith("Exact symbol match: ")]
+            if mandatory or exact:
+                # For a named target on a compact profile, use the index's
+                # exact path/symbol slices. Don't fill unused budget with
+                # unrelated files, a tree, or a semantic reranker request.
+                selected, discarded = ContextSelector.select_candidates(
+                    [*mandatory, *exact], max_token_budget=max_tokens,
+                )
+                self.last_retrieval_stats = {
+                    "lexical_backend": "exact_first",
+                    "symbol_candidates": len(exact),
+                    "selected": len(selected),
+                    "discarded": len(discarded),
+                }
+                return selected, discarded, plan
+
         # Prefer indexed FTS for complete, unambiguous text searches. Native
         # search retains ownership of diagnostics, explicit paths and regex-like
         # requests where FTS tokenization can change exact-match semantics.
@@ -352,7 +370,7 @@ class HybridRetrievalPipeline:
                 text = text[: max(0, char_limit - len(suffix))] + suffix
                 representation = "TARGETED_SLICE"
                 reason = "Explicit file requested by user; truncated to shared budget"
-            estimated = max(1, min(fair_tokens, len(text) // 4 or 1))
+            estimated = max(1, TokenCounter.count_tokens(text))
             remaining_tokens = max(0, remaining_tokens - estimated)
             candidates.append(
                 ContextCandidate(
@@ -390,7 +408,7 @@ class HybridRetrievalPipeline:
         # index; inferred matches never suppress ordinary lexical retrieval.
         terms = [term for term in plan.lexical_terms
                  if len(term) >= 4 and term not in {"method", "class", "function", "update", "change"}][:6]
-        if not matches or plan.exact_paths:
+        if not plan.exact_first and (not matches or plan.exact_paths):
             for term in terms:
                 if len(matches) >= 32:
                     break

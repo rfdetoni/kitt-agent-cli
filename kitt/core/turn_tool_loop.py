@@ -11,12 +11,12 @@ from typing import Iterator, Optional
 
 from kitt.application.evict_payloads import select_economy_tool_receipts
 from kitt.domain.ports import ExecutionJournalUnavailable, ToolExecutionJournal
-from kitt.domain.context_projection import compaction_reserve
+from kitt.domain.context_projection import compaction_reserve, first_divergent_message_index
 from kitt.domain.tokens import TokenCounter
 from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.execution_request import ExecutionRequest
 from kitt.core.progress_tracker import CROSS_TURN_STALL_REASON
-from kitt.adapters.observability.logging import summarize_trace_messages, summarize_trace_text, trace_event
+from kitt.adapters.observability.logging import TRACE_LEVEL, summarize_trace_messages, summarize_trace_text, trace_event
 from kitt.core.turn_command import TurnCommand, execution_profile_id
 from kitt.runtime.output_retention import retain_tool_output
 from kitt.core.turn_events import (
@@ -166,6 +166,7 @@ class TurnToolLoopMixin:
         host_results = []
         consumed_host_count = 0
         last_receipt_attempt = 0
+        previous_dispatch_messages = []
         snapshots = getattr(self, "_execution_message_snapshots", None)
         if snapshots is None:
             snapshots = {}
@@ -246,23 +247,17 @@ class TurnToolLoopMixin:
                         current = TokenCounter.count_tokens(request.system_prompt) + sum(TokenCounter.count_tokens(str(m.get("content") or "")) for m in execution_messages)
                     consumed_results = host_results[:consumed_host_count]
                     high_pressure = current >= int(available_input * 0.80)
-                    if current >= int(available_input * 0.65):
-                        compact_target = (
-                            consumed_results
-                            if high_pressure or len(consumed_results) == 1
-                            else consumed_results[:-1]
-                        )
-                    elif (
-                        getattr(self, "artifact_store", None) is not None
-                        and consumed_host_count - last_receipt_attempt >= 2
+                    pressured = current >= int(available_input * 0.65)
+                    if getattr(self, "artifact_store", None) is not None and (
+                        pressured or consumed_host_count - last_receipt_attempt >= 2
                     ):
-                        # A large advertised window is not a reason to replay
-                        # growing shell logs every round on a small model.
+                        # Keep the last two consumed results and the latest
+                        # host failure verbatim even under proactive pressure.
                         compact_target = select_economy_tool_receipts(
                             execution_messages,
                             consumed_results,
                             min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
-                            output_budget=max(512, min(2048, available_input // 8)),
+                            output_budget=0 if pressured else max(512, min(2048, available_input // 8)),
                         )
                     else:
                         compact_target = []
@@ -337,19 +332,23 @@ class TurnToolLoopMixin:
                     "loop_action_budget": request.loop_action_budget,
                     "context_envelope": context_envelope,
                 }
-                trace_event(
-                    logger,
-                    "tool_loop.dispatch_ready",
-                    turn_id=cmd.turn_id,
-                    route=effective_agent_route,
-                    tool_calls=tool_calls,
-                    context_segments=(
-                        len(context_envelope.get("segments", ()))
-                        if isinstance(context_envelope, dict)
-                        and isinstance(context_envelope.get("segments"), list)
-                        else 0
-                    ),
-                )
+                if logger.isEnabledFor(TRACE_LEVEL):
+                    divergent_at = first_divergent_message_index(previous_dispatch_messages, execution_messages)
+                    previous_dispatch_messages = [dict(message) for message in execution_messages]
+                    trace_event(
+                        logger,
+                        "tool_loop.dispatch_ready",
+                        turn_id=cmd.turn_id,
+                        route=effective_agent_route,
+                        tool_calls=tool_calls,
+                        first_divergent_message_index=divergent_at,
+                        context_segments=(
+                            len(context_envelope.get("segments", ()))
+                            if isinstance(context_envelope, dict)
+                            and isinstance(context_envelope.get("segments"), list)
+                            else 0
+                        ),
+                    )
             except Exception as exc:
                 from kitt.domain.context_projection import ContextBudgetExceeded
                 if isinstance(exc, ContextBudgetExceeded):
@@ -402,7 +401,10 @@ class TurnToolLoopMixin:
                     ), None, None
                     return
                 context_overflow_retried = True
-                consumed_results = host_results[:consumed_host_count]
+                consumed_results = select_economy_tool_receipts(
+                    execution_messages, host_results[:consumed_host_count],
+                    min_tokens=48, output_budget=0,
+                )
                 if consumed_results:
                     self._compact_consumed_tool_results(
                         execution_messages, exe_profile,

@@ -43,6 +43,8 @@ def select_economy_tool_receipts(
         None,
     )
     older = [message for message in active_results[:-2] if message is not latest_error]
+    if output_budget <= 0:
+        return older
     total = 0
     for message in older:
         content = str(message.get("content") or "")

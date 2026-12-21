@@ -54,6 +54,9 @@ def reconcile_context_envelope(
     conversation_id: str,
     turn_id: str,
     provider_profile: Any,
+    mode: str = "",
+    wire_digests: list[str] | None = None,
+    stable_workspace_digest: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Reconcile a typed envelope against the last durable envelope snapshot."""
     # Ephemeral sessions never read/append durable context snapshots.
@@ -142,7 +145,14 @@ def reconcile_context_envelope(
                 {
                     "region": region.value,
                     "key": hashlib.sha256(
-                        f"{envelope.epoch}|{region.value}|{canonical}".encode("utf-8")
+                        json.dumps([
+                            conversation_id, getattr(provider_profile, "backend", ""),
+                            getattr(provider_profile, "base_url", ""),
+                            getattr(provider_profile, "model", ""),
+                            getattr(provider_profile, "protocol", ""),
+                            getattr(provider_profile, "quantization", ""),
+                            region.value, canonical,
+                        ], separators=(",", ":")).encode("utf-8")
                     ).hexdigest(),
                     "segment_ids": [item["id"] for item in members],
                     "token_cost": sum(item["token_cost"] for item in members),
@@ -153,6 +163,24 @@ def reconcile_context_envelope(
         "regions": cache_regions,
         "observed_cached_tokens": None,
     }
+    previous_wire = previous.get("wire_digests")
+    previous_mode = str(previous.get("mode") or "")
+    previous_workspace = str(previous.get("stable_workspace_digest") or "")
+    if (previous_mode == "plan" and mode != "plan"
+            and isinstance(previous_wire, list) and previous_wire and wire_digests):
+        divergence = next(
+            (idx for idx, (old, new) in enumerate(zip(previous_wire, wire_digests, strict=False)) if old != new),
+            len(wire_digests) if len(wire_digests) < len(previous_wire) else None,
+        )
+        cache_plan["plan_execution_boundary"] = {
+            "frozen_prefix_matches": previous_wire[0] == wire_digests[0],
+            # Frame 0 includes the frozen contract and tool loadout.
+            "first_divergent_message_index": divergence,
+            "stable_workspace_matches": (
+                previous_workspace == stable_workspace_digest
+                if previous_workspace and stable_workspace_digest else None
+            ),
+        }
 
     if ledger is not None and conversation_id:
         ledger.append_event(
@@ -163,6 +191,9 @@ def reconcile_context_envelope(
                 "segments": current_segments,
                 "reconciliation": decisions,
                 "cache_plan": cache_plan,
+                "mode": mode,
+                "wire_digests": wire_digests or [],
+                "stable_workspace_digest": stable_workspace_digest,
             },
             turn_id=turn_id,
             source="context-reconciler",

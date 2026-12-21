@@ -47,6 +47,7 @@ class QueryPlan:
     deadline_ms: int
     token_budget: int
     confidence: float
+    exact_first: bool = False
 
 
 class QueryPlanner:

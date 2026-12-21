@@ -219,3 +219,14 @@ def test_shell_wire_receipt_avoids_artifacts_hydrate_hint():
     assert "retained by host" in receipt["recover"]
     assert store.contents[receipt["artifact_id"]] == original
     assert receipt["sha256"] == hashlib.sha256(original.encode()).hexdigest()
+
+
+def test_pressure_keeps_the_newest_two_and_latest_host_error():
+    from kitt.application.evict_payloads import select_economy_tool_receipts
+
+    first, prior_error, same, last_error, tail_one, tail_two = [_marked_result() for _ in range(6)]
+    prior_error["content"] = prior_error["content"].replace("HOST_STATUS: success", "HOST_STATUS: error", 1)
+    last_error["content"] = last_error["content"].replace("HOST_STATUS: success", "HOST_STATUS: error", 1)
+    messages = [first, prior_error, same, last_error, tail_one, tail_two]
+    selected = select_economy_tool_receipts(messages, messages, min_tokens=48, output_budget=0)
+    assert list(map(id, selected)) == list(map(id, (first, prior_error, same)))

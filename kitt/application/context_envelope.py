@@ -122,6 +122,7 @@ def _fit_tool_schema(body: Any, budget: int) -> Any:
 class ContextEnvelopeBuilder:
     epoch: str
     max_tokens: int | None = None
+    max_live_tokens: int | None = None
 
     def __post_init__(self) -> None:
         self._segments: list[ContextSegment] = []
@@ -172,8 +173,20 @@ class ContextEnvelopeBuilder:
             self._segments,
             key=lambda item: (-item.priority, item.id),
         )
-        if self.max_tokens is not None:
-            remaining = max(0, int(self.max_tokens))
+        budget = self.max_tokens
+        if self.max_live_tokens is not None:
+            # The non-frozen zone absorbs the soft diet. Account for the whole
+            # frozen prefix but never cut it, even if the actual window is tight.
+            frozen = sum(s.token_cost for s in segments if s.cache_region == CacheRegion.FROZEN_PREFIX)
+            required_live = sum(
+                s.token_cost for s in segments
+                if s.cache_region != CacheRegion.FROZEN_PREFIX
+                and s.kind != ContextKind.USER_INTENT and s.priority >= 90
+            )
+            limit = frozen + max(required_live, self.max_live_tokens)
+            budget = limit if budget is None else min(budget, limit)
+        if budget is not None:
+            remaining = max(0, int(budget))
             fitted: list[ContextSegment] = []
             for index, segment in enumerate(segments):
                 # User intent is carried by the user message and retained here for

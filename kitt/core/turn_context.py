@@ -4,6 +4,7 @@ from kitt.adapters.providers.call_contract import call_contract
 
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -41,6 +42,7 @@ from kitt.context.reconcile import reconcile_context_envelope
 from kitt_protocol import CacheRegion, ContextKind, ContextStability, ContextTrust, RecoveryMode
 from kitt.adapters.providers.client import LLMClient
 from kitt.adapters.providers.constrained import select_action_route
+from kitt.adapters.providers.privacy import profile_processing_is_local
 from kitt.memory.shared_client import KittMemoryUnavailable
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.prompts import (
@@ -51,10 +53,20 @@ from kitt.prompts import (
 )
 from kitt.domain.local_model import (
     auxiliaries_allowed, effective_context_window, effective_max_output_tokens,
-    has_dedicated_context_profile, is_small_local, native_tools_supported, tier_for_window,
+    has_dedicated_context_profile, is_small_local, native_tools_supported, tier_for_profile,
 )
 from kitt.domain.shell_facade import shell_wire_enabled
 
+
+logger = logging.getLogger("kitt.core.turn_processor")
+
+
+def _compact_profile(profile: ModelProfile) -> bool:
+    return (
+        _reverse_proxy_identity(profile) is None
+        and tier_for_profile(profile).name in {"tiny", "small"}
+        and (bool(getattr(profile, "tier", None)) or is_small_local(profile))
+    )
 
 
 def is_scoped_model_helper(processor, cmd: TurnCommand) -> bool:
@@ -411,10 +423,11 @@ class TurnContextMixin:
 
         from kitt.context_filter.decision import select_profile, MAX_OUTPUT, SYSTEM as DECISION_SYSTEM
         compact, decision_profile = select_profile(self.router, self.config, ctx_profile, execution_profile)
-        if decision_profile is not None and getattr(getattr(self, "egress_policy", None), "mode", "") in {"offline", "local_only"}:
-            from kitt.adapters.providers.privacy import profile_processing_is_local
-            if not profile_processing_is_local(decision_profile):
-                decision_profile = None
+        lan_only = any(getattr(profile, "trust_local_network", False) is True
+                       for profile in (execution_profile, ctx_profile, execution_client_profile))
+        local_aux_only = lan_only or getattr(getattr(self, "egress_policy", None), "mode", "") in {"offline", "local_only"}
+        if local_aux_only and decision_profile is not None and not profile_processing_is_local(decision_profile):
+            decision_profile = None
         # Explicit legacy local embedding mode and specialist/contract execution
         # retain their already fenced behavior.
         principal = str(getattr(cmd.security_context, "principal_type", "") or "").upper()
@@ -433,7 +446,9 @@ class TurnContextMixin:
         semantic_filter = SemanticFilter(
             context_profile=ctx_profile,
             llm_client=self.context_client,
-            local_mode=getattr(self.config, "semantic_mode", "off"),
+            # An environment-configured legacy classifier need not share the
+            # opted-in LAN trust. Prefer deterministic/local-profile paths.
+            local_mode="off" if lan_only else getattr(self.config, "semantic_mode", "off"),
         )
         execution_budget = getattr(self, "execution_budgets", {}).get(cmd.turn_id)
         principal_type = str(getattr(cmd.security_context, "principal_type", "") or "").upper()
@@ -441,8 +456,13 @@ class TurnContextMixin:
             self.context_client is None
             and principal_type in {"CONTRACT_PLANNER", "CONTRACT_VALIDATOR", "GOAL"}
         )
+        classifier_profile = (
+            getattr(self.context_client, "profile", None)
+            if self.context_client is not None and not compact else ctx_profile
+        )
         deterministic_only = (
             is_scoped_model_helper(self, cmd) or decision_off or deterministic_contract_step
+            or (lan_only and not profile_processing_is_local(classifier_profile))
             or not auxiliaries_allowed(execution_profile, self.config, context_profile=ctx_profile)
         )
         enrich_enabled = (not compact and not deterministic_only) and should_enrich_prompt(
@@ -662,13 +682,19 @@ class TurnContextMixin:
                 pass
         retrieval_ratio = max(0.05, min(float(retrieval_ratio), 0.75))
         max_retrieval_cap = getattr(self.config, "max_context_retrieval_tokens", 8192)
-        _tier = tier_for_window(effective_context_window(exe_profile))
+        _tier = tier_for_profile(exe_profile)
         retrieval_budget = min(
             max_retrieval_cap,
             _tier.repo_map_tokens,
             max(512, int(effective_context_window(exe_profile) * retrieval_ratio)),
         )
-        retrieval_plan = QueryPlanner.plan(context_query, token_budget=retrieval_budget)
+        compact = _compact_profile(exe_profile)
+        if compact:
+            retrieval_budget = min(retrieval_budget, 960)
+        retrieval_plan = QueryPlanner.plan(
+            context_query, explicit_files=sorted(cmd.explicit_files) if compact else (),
+            token_budget=retrieval_budget, candidate_limit=8 if compact else 20,
+        )
         # Use the existing semantic IR as retrieval hints, not as a replacement
         # for the operator's request. No new classifier/model call is required.
         intent = task.intent if task.intent != "UNKNOWN" else retrieval_plan.intent
@@ -678,9 +704,10 @@ class TurnContextMixin:
             graph_hops=max(retrieval_plan.graph_hops, min(3, getattr(plan, "graph_hops", 1))),
             exact_symbols=tuple(dict.fromkeys([*task.symbols, *retrieval_plan.exact_symbols]))[:16],
             exact_paths=tuple(dict.fromkeys([*task.paths, *retrieval_plan.exact_paths])),
-            include_tests=retrieval_plan.include_tests or actionable,
-            include_dependencies=retrieval_plan.include_dependencies or actionable,
-            include_dependents=retrieval_plan.include_dependents or actionable,
+            include_tests=retrieval_plan.include_tests or (actionable and not compact),
+            include_dependencies=retrieval_plan.include_dependencies or (actionable and not compact),
+            include_dependents=retrieval_plan.include_dependents or (actionable and not compact),
+            exact_first=compact,
         )
         context_blocks = (
             self.context_engine.get_relevant_context(
@@ -695,7 +722,7 @@ class TurnContextMixin:
         context_map_str = "\n\n".join(b.content for b in context_blocks)
         build_stats = getattr(self.context_engine, "last_build_stats", {}) if needs_project_context else {}
 
-        if self.enable_context_summary and "## Context v" not in context_map_str:
+        if self.enable_context_summary and not compact and "## Context v" not in context_map_str:
             sources = self._source_context_excerpt([block.path for block in context_blocks])
             overview = []
             if any(term in cmd.prompt.lower() for term in ("projeto", "project")):
@@ -706,8 +733,13 @@ class TurnContextMixin:
                 f"Source excerpts:\n{sources}" if sources else "",
             ) if part)
             _, ctx_profile = self.router.resolve_profile_for_task("context-gather")
-            if (not is_scoped_model_helper(self, cmd)
-                    and auxiliaries_allowed(exe_profile, self.config, context_profile=ctx_profile)):
+            summary_profile = getattr(sf_client, "profile", None) if sf_client is not None else ctx_profile
+            if (
+                not is_scoped_model_helper(self, cmd)
+                and auxiliaries_allowed(exe_profile, self.config, context_profile=ctx_profile)
+                and (getattr(exe_profile, "trust_local_network", False) is not True
+                     or profile_processing_is_local(summary_profile))
+            ):
                 summary_session_key = self._provider_session_key(
                     getattr(sf_client, "profile", None) or ctx_profile,
                     cmd.conversation_id,
@@ -749,7 +781,10 @@ class TurnContextMixin:
                             turn_id=cmd.turn_id,
                         )
 
-        working_context = "" if cmd.no_history else self.working_set.context(cmd.conversation_id)
+        working_context = (
+            "" if cmd.no_history or (compact and (retrieval_plan.exact_paths or retrieval_plan.exact_symbols))
+            else self.working_set.context(cmd.conversation_id)
+        )
         if working_context:
             context_map_str = f"Working Set:\n{working_context}\n\n{context_map_str}".strip()
 
@@ -771,12 +806,10 @@ class TurnContextMixin:
         else:
             agents_items = self.context_resolver.resolve_agents_instructions() if plan.enabled_tools else []
         agents_str = "\n\n".join(item.content for item in agents_items)
-        _guideline_cap = tier_for_window(
-            effective_context_window(exe_profile)
-        ).guidelines_chars
+        _guideline_cap = min(_tier.guidelines_chars, 2400) if compact else _tier.guidelines_chars
         if len(agents_str) > _guideline_cap:
             agents_str = agents_str[:_guideline_cap] + "\n[guidelines truncated for context window]"
-        if agents_str and not plan.enabled_tools:
+        if agents_str and not plan.enabled_tools and not compact:
             context_map_str = f"Project Guidelines:\n{agents_str}\n\n{context_map_str}".strip()
 
         discovery_dirs = []
@@ -788,9 +821,7 @@ class TurnContextMixin:
             cmd.prompt,
             max_skills=self.config.max_skills_per_prompt,
         )
-        _skill_desc_cap = tier_for_window(
-            effective_context_window(exe_profile)
-        ).skill_description_chars
+        _skill_desc_cap = _tier.skill_description_chars
         _shell_skills = shell_wire_enabled(exe_profile)
         skills_str = "\n\n".join(
             (
@@ -866,12 +897,13 @@ class TurnContextMixin:
         )
 
         base_sys = EXECUTION_CONTRACT
+        delegation_instruction = ""
         if (
             CAP_CHILD_SPAWN in (getattr(cmd.security_context, "capabilities", ()) or ())
             and len(set(cmd.explicit_files or ()) | set(task.paths)) > 1
         ):
-            base_sys += (
-                " Delegate only independent, bounded discovery or verification "
+            delegation_instruction = (
+                "Delegate only independent, bounded discovery or verification "
                 "that saves work. Give helpers concrete paths; keep changes and "
                 "final host validation with the developer."
             )
@@ -892,7 +924,11 @@ class TurnContextMixin:
                 exclude_prompt=cmd.prompt,
             )
         )
-        _tier = tier_for_window(effective_context_window(exe_profile))
+        _tier = tier_for_profile(exe_profile)
+        compact = _compact_profile(exe_profile)
+        ledger_factory = getattr(self, "_calibrated_token_ledger", None)
+        ledger = ledger_factory(exe_profile, cmd.conversation_id) if compact and ledger_factory else None
+        calibration = ledger.calibration_factor if ledger is not None else 1.0
         allocated = budget.allocate_context(
             system_prompt=base_sys,
             task_prompt=principal_task_prompt,
@@ -904,6 +940,7 @@ class TurnContextMixin:
             component_caps={
                 "repo_map": _tier.repo_map_tokens,
                 "history_context": _tier.history_tokens,
+                **({"files_context": 900} if compact else {}),
             },
         )
         allocated["history_tokens"] = TokenCounter.count_tokens(history_context)
@@ -1044,9 +1081,14 @@ class TurnContextMixin:
             conversation_id=cmd.conversation_id,
             turn_id=cmd.turn_id,
         )
+        # The 2,500 estimated-token allowance is exclusively supplementary
+        # context. Reserve room for labels and one brief action example; the
+        # frozen contract and literal operator request are never cut to fit it.
+        live_limit = max(256, int(2200 / max(1.0, calibration))) if compact else None
         builder = ContextEnvelopeBuilder(
             epoch=context_epoch.epoch_id,
             max_tokens=None if llm_first_proxy else context_budget,
+            max_live_tokens=live_limit,
         )
         builder.add(
             ContextKind.SYSTEM_INSTRUCTION,
@@ -1099,6 +1141,7 @@ class TurnContextMixin:
                         capability_snapshot,
                         execution_instruction,
                         planning_instruction,
+                        delegation_instruction,
                         (
                             "Mandatory constraints:\n"
                             + "\n".join(f"- {item}" for item in mandatory_constraints)
@@ -1308,52 +1351,106 @@ class TurnContextMixin:
             lifecycle="session",
         )
         context_envelope = builder.build()
-        reconciliation, cache_plan = reconcile_context_envelope(
-            self,
-            context_envelope,
-            conversation_id=cmd.conversation_id,
-            turn_id=cmd.turn_id,
-            provider_profile=exe_profile,
-        )
-        allocated["context_reconciliation"] = reconciliation
-        allocated["context_cache_plan"] = cache_plan
-
         # Only the build contract is system-level. Session/turn context stays
         # behind that byte-stable prefix as explicitly labelled user evidence.
         sys_prompt = base_sys if llm_first_proxy else lower_context_envelope(
             context_envelope, cache_regions=frozenset({CacheRegion.FROZEN_PREFIX}),
         )
-        _small_local = is_small_local(exe_profile) and not llm_first_proxy
+        _small_local = compact or (is_small_local(exe_profile) and not llm_first_proxy)
         live_context = "" if llm_first_proxy else lower_context_envelope(
             context_envelope, cache_regions=frozenset({
                 CacheRegion.SESSION_PREFIX, CacheRegion.LIVE_ZONE, CacheRegion.UNCACHED,
             }), label_host=True, compact=_small_local,
         )
-        if _small_local and live_context:
+        if _small_local and live_context and (tool_definitions or not compact):
             if shell_wire:
                 _guidance = (
                     'Reply with {"type":"shell","content":"script"} or '
                     '{"type":"final","content":"summary"} when done.'
                 )
+                if compact:
+                    _guidance += '\nExample: {"type":"shell","content":"git status --short"}'
             else:
                 _guidance = render_weak_model_guidance(
-                    _tier.name, structured=_structured_action)
+                    "tiny" if compact else _tier.name, structured=_structured_action)
             live_context = (
                 live_context
                 + "\n\n" + _guidance
-                + "\nObjective (repeat): " + principal_task_prompt.strip()[:500]
+                + ("" if compact else "\nObjective (repeat): " + principal_task_prompt.strip()[:500])
             )
         request_messages = []
         if live_context:
             request_messages.append({"role": "user", "content": live_context})
         request_messages.append({"role": "user", "content": principal_task_prompt})
-        allocated["total_input_tokens"] = (
-            sum(TokenCounter.count_tokens(m["content"]) for m in request_messages)
-            + (sum(segment.token_cost for segment in context_envelope.segments
-                   if segment.kind != ContextKind.USER_INTENT)
-               if llm_first_proxy else TokenCounter.count_tokens(sys_prompt)
-               + TokenCounter.count_tokens(json.dumps(tool_definitions)))
+        def digest_frame(frame):
+            return hashlib.sha256(json.dumps(
+                frame, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")).hexdigest()
+        wire_digests = [
+            digest_frame([sys_prompt, tool_definitions]),
+            *(digest_frame(message) for message in request_messages),
+        ]
+        stable_workspace = [
+            segment.provenance_digest for segment in context_envelope.segments
+            if (segment.cache_region == CacheRegion.SESSION_PREFIX
+                and segment.kind == ContextKind.PROJECT_GUIDELINE)
+            or segment.source == "workspace-preflight"
+        ]
+        reconciliation, cache_plan = reconcile_context_envelope(
+            self, context_envelope, conversation_id=cmd.conversation_id,
+            turn_id=cmd.turn_id, provider_profile=exe_profile, mode=cmd.mode,
+            wire_digests=wire_digests, stable_workspace_digest=(
+                digest_frame(stable_workspace) if stable_workspace else ""
+            ),
         )
+        allocated["context_reconciliation"] = reconciliation
+        allocated["context_cache_plan"] = cache_plan
+        if ledger is not None:
+            schema_text = "" if shell_wire else json.dumps(tool_definitions, ensure_ascii=False)
+            allocated["total_input_tokens"] = ledger.estimate_request(sys_prompt, request_messages, schema_text)
+            # Query only the immutable contract, never per-message live context.
+            # The provider's trusted local endpoint and content-keyed cache
+            # gate this optional measurement; real usage still calibrates it.
+            exact_factory = getattr(
+                getattr(self, "_last_execution_client", None),
+                "exact_token_counter", LLMClient.exact_token_counter,
+            )
+            if callable(exact_factory) and sys_prompt:
+                try:
+                    exact_counter = exact_factory(exe_profile)
+                    exact = exact_counter(sys_prompt) if exact_counter is not None else None
+                except (OSError, RuntimeError, ValueError):
+                    exact = None
+                if type(exact) is int and exact > 0:
+                    allocated["frozen_prefix_server_tokens"] = exact
+                    allocated["total_input_tokens"] += exact - ledger.system_tokens(sys_prompt)
+        else:
+            allocated["total_input_tokens"] = (
+                sum(TokenCounter.count_tokens(m["content"]) for m in request_messages)
+                + (sum(segment.token_cost for segment in context_envelope.segments
+                       if segment.kind != ContextKind.USER_INTENT)
+                   if llm_first_proxy else TokenCounter.count_tokens(sys_prompt)
+                   + TokenCounter.count_tokens(json.dumps(tool_definitions)))
+            )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "context.segments turn=%s tier=%s live_limit=%s estimated_tokens=%s segments=%s",
+                cmd.turn_id, _tier.name, live_limit, allocated["total_input_tokens"],
+                [
+                    {
+                        "kind": segment.kind.value,
+                        "source": segment.source,
+                        "region": segment.cache_region.value,
+                        "estimated_tokens": round(segment.token_cost * calibration),
+                        "reason": (
+                            "fixed_contract" if segment.cache_region == CacheRegion.FROZEN_PREFIX else
+                            "literal_request" if segment.kind == ContextKind.USER_INTENT else
+                            "required_live" if segment.priority >= 90 else "selected_by_priority"
+                        ),
+                    }
+                    for segment in context_envelope.segments
+                ],
+            )
         allocated["context_envelope_tokens"] = envelope_token_cost(context_envelope)
 
         request = ExecutionRequest(
