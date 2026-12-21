@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.5.6 — persistent terminal approvals
+
+- Keep the approval popup open without an automatic timeout while a decision is pending, including while the runtime confirms it.
+- Show an alert in the top bar only while an approval is pending; otherwise show only K.I.T.T.
+- Route local direct writes through the concrete approval for the exact external file.
+
 ## 2.5.5 — bounded goal rescue and scoped external writes
 
 - Add an opt-in second model for stalled items with supported coding diagnostics. A verified hint can trigger one retry by the original model; host validation remains authoritative.
