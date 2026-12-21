@@ -1,6 +1,7 @@
 # Changelog — K.I.T.T. Agent CLI
 
 ## Unreleased
+- Reuse deterministic workspace environment facts across turns; set `KITT_ENV_PREFLIGHT=0` to compare against a run without this preflight.
 - Enable opt-in local-first LAN routing, explicit small-model tier and think-off controls, and measured prefix-cache diagnostics.
 
 - Aggregate stream diagnostics per response by default, with opt-in chunk traces via `KITT_LOG_STREAM_CHUNKS=1`; preserve incident summaries and coalesce wheel traces.

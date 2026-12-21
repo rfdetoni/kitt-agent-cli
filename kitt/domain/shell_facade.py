@@ -214,7 +214,34 @@ _SED_PRINT_EXPR_RE = re.compile(
 _AWK_FORBIDDEN_RE = re.compile(r"(?i)\b(system|getline|close)\b|[>|]")
 
 
-def _is_safe_readonly_segment(tokens: list[str]) -> bool:
+_VERSION_PROBE_NAMES = frozenset({
+    "java", "javac", "mvn", "mvnw", "gradle", "gradlew", "node", "npm",
+    "pnpm", "yarn", "python", "python3", "cargo", "rustc", "go", "dotnet",
+})
+
+
+def is_version_or_local_port_probe(argv: Sequence[str]) -> bool:
+    """Classify observations for pacing only; never use as authority."""
+    if not argv:
+        return False
+    name = argv[0].rsplit("/", 1)[-1].casefold().removesuffix(".exe")
+    args = list(argv[1:])
+    if name in _VERSION_PROBE_NAMES:
+        return args in (["-version"], ["--version"], ["-V"], ["-v"]) or (
+            name == "go" and args == ["version"]
+        )
+    if name != "pg_isready":
+        return False
+    if all(arg in {"-q", "--quiet"} for arg in args):
+        return True
+    # A known local service probe with a numeric port, not a generic scanner.
+    filtered = [arg for arg in args if arg not in {"-q", "--quiet"}]
+    return len(filtered) == 4 and filtered[0] == "-h" and filtered[1] in {
+        "127.0.0.1", "::1", "localhost",
+    } and filtered[2] == "-p" and filtered[3].isdigit()
+
+
+def _is_safe_readonly_segment(tokens: list[str], *, environment_probes: bool = False) -> bool:
     idx = 0
     while idx < len(tokens) and _ENV_ASSIGN_RE.match(tokens[idx]):
         idx += 1
@@ -223,7 +250,7 @@ def _is_safe_readonly_segment(tokens: list[str]) -> bool:
         return False
     cmd = args[0].rsplit("/", 1)[-1]
     if cmd not in _READONLY_SHELL_CMDS:
-        return False
+        return environment_probes and idx == 0 and is_version_or_local_port_probe(args)
 
     if cmd == "find":
         return not any(arg in _FIND_FORBIDDEN_FLAGS for arg in args[1:])
@@ -301,7 +328,13 @@ def readonly_shell_progress_key(script: str) -> tuple[str, ...] | None:
     return _readonly_shell_tokens(script, for_progress=True)
 
 
-def _readonly_shell_tokens(script: str, *, for_progress: bool) -> tuple[str, ...] | None:
+def is_environment_discovery_script(script: str) -> bool:
+    return _readonly_shell_tokens(script, for_progress=True, environment_probes=True) is not None
+
+
+def _readonly_shell_tokens(
+    script: str, *, for_progress: bool, environment_probes: bool = False,
+) -> tuple[str, ...] | None:
     if not isinstance(script, str) or not script.strip() or len(script) > 8192 or "\x00" in script:
         return None
     try:
@@ -344,7 +377,7 @@ def _readonly_shell_tokens(script: str, *, for_progress: bool) -> tuple[str, ...
         current.append(tok)
     if current:
         segments.append(current)
-    return tuple(tokens) if segments and all(_is_safe_readonly_segment(seg) for seg in segments) else None
+    return tuple(tokens) if segments and all(_is_safe_readonly_segment(seg, environment_probes=environment_probes) for seg in segments) else None
 
 
 _VALIDATION_COMMAND_RE = re.compile(

@@ -11,7 +11,8 @@ from kitt.security.context import ExecutionSecurityContext
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
 from kitt.domain.maven import invokes_maven, is_maven_validation
 from kitt.domain.shell_facade import (
-    is_readonly_shell_script, readonly_shell_progress_key, shell_command_script,
+    is_environment_discovery_script, is_readonly_shell_script, is_version_or_local_port_probe,
+    readonly_shell_progress_key, shell_command_script,
 )
 from kitt.prompts import HOST_MESSAGE_MARKER
 
@@ -309,19 +310,19 @@ def _shell_script_from_args(tool_args: object) -> str | None:
 
 def _is_environment_discovery(operation: str, tool_args: object) -> bool:
     """Count environment probes, not Git mutations or productive commands."""
-    if operation in {"repo.list", "repo.context_map"}:
+    if operation in {"repo.list", "repo.context_map", "project.probe_env"}:
         return True
     if operation != "process.run" or not isinstance(tool_args, dict):
         return False
     script = _shell_script_from_args(tool_args)
-    if script is not None and is_readonly_shell_script(script, for_progress=True):
+    if script is not None and is_environment_discovery_script(script):
         return True
     args = tool_args.get("arguments")
     argv = args.get("argv") if isinstance(args, dict) else None
     if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
         return False
     name = argv[0].rsplit("/", 1)[-1]
-    if name in {"pwd", "ls", "which", "whereis", "uname", "df"}:
+    if is_version_or_local_port_probe(argv) or name in {"pwd", "ls", "cat", "which", "whereis", "uname", "df"}:
         return True
     if name == "git":
         return len(argv) > 1 and argv[1] in {"--version", "status", "rev-parse", "remote"}

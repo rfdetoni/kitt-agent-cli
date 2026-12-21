@@ -20,7 +20,7 @@ from kitt.context_filter.semantic_filter import (
 )
 from kitt.core.execution_request import ExecutionRequest
 from kitt.core.roles import resolve_agent_role, restrict_tools
-from kitt.security.capabilities import CAP_CHILD_SPAWN
+from kitt.security.capabilities import CAP_CHILD_SPAWN, CAP_REPO_READ
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_helpers import (
     _attachment_path_key,
@@ -812,6 +812,46 @@ class TurnContextMixin:
             return False
         return SequenceMatcher(None, original, goal, autojunk=False).ratio() >= 0.90
 
+    def _workspace_environment_context(
+        self, cmd: TurnCommand, task: SemanticTask, workspace_id: str,
+    ) -> str:
+        if (
+            os.environ.get("KITT_ENV_PREFLIGHT") == "0"
+            or not self._needs_project_context(task, cmd.prompt)
+            or is_scoped_model_helper(self, cmd)
+        ):
+            return ""
+        security = cmd.security_context
+        if security is not None and (
+            CAP_REPO_READ not in getattr(security, "capabilities", ())
+            or getattr(security, "path_scope", None) is not None
+        ):
+            # Planning can reuse the same workspace snapshot, but never widens
+            # a restricted helper's access or initiates scoped project reads.
+            return ""
+        if getattr(getattr(self, "registry", None), "process_runner", None) is None:
+            return ""
+        from kitt.tools.environment_preflight import EnvironmentPreflight, workspace_preflight_state
+
+        state = workspace_preflight_state(
+            getattr(getattr(self, "history_service", None), "db", None), workspace_id,
+            enabled=bool(getattr(self.config, "persistence_enabled", False)),
+        )
+        snapshot = EnvironmentPreflight(
+            self.root_path, state=state, process_runner=self.registry.process_runner,
+        ).snapshot()
+        self._record_latency(
+            cmd.turn_id, "environment_preflight", snapshot.duration_ms,
+            detail={
+                "preflight_duration_ms": snapshot.duration_ms,
+                "rounds_saved_by_preflight": int(bool(snapshot.facts.get("build_tools"))),
+                "rounds_saved_basis": "estimated_one_environment_probe_batch",
+                "cache_hit": snapshot.cache_hit,
+                "host_probes": snapshot.probes,
+            },
+        )
+        return snapshot.context_segment()
+
     def _build_system_prompt(self, cmd: TurnCommand, task: SemanticTask, plan: ContextPlan,
                              exe_profile: ModelProfile, context_map_str: str, explicit_str: str,
                              agents_str: str, skills_str: str, agent_addressed: bool,
@@ -879,6 +919,7 @@ class TurnContextMixin:
             if plan.enabled_tools
             else ""
         )
+        environment_context = self._workspace_environment_context(cmd, task, workspace_id)
         memory_context = ""
         if plan.enabled_tools and not cmd.no_history:
             from kitt.context.query_plan import task_retrieval_text
@@ -906,12 +947,12 @@ class TurnContextMixin:
                         max_tokens=_tier.memory_tokens,
                     )
                 if not str(memory_context or "").strip():
-                    memory_status = "empty"
+                    memory_status = "workspace_facts" if environment_context else "empty"
             except KittMemoryUnavailable:
                 # Recall enriches context but is never execution authority. A local
                 # memory outage must not block or fail the coding hot path.
                 memory_context = ""
-                memory_status = "unavailable"
+                memory_status = "unavailable_workspace_facts" if environment_context else "unavailable"
             finally:
                 self._record_latency(
                     cmd.turn_id,
@@ -1080,6 +1121,20 @@ class TurnContextMixin:
             lifecycle="turn",
             ttl_turns=1,
         )
+        if environment_context:
+            builder.add(
+                ContextKind.SEARCH_EVIDENCE,
+                "[CTX:ENV]\n" + environment_context,
+                source="workspace-preflight",
+                trust=ContextTrust.UNTRUSTED_WORKSPACE,
+                stability=ContextStability.TURN,
+                priority=89,
+                sensitivity="private",
+                recovery=RecoveryMode.RECOMPUTE,
+                cache_region=CacheRegion.LIVE_ZONE,
+                lifecycle="turn",
+                ttl_turns=1,
+            )
         enriched_brief = "" if llm_first_proxy else str(getattr(task, "enriched_brief", "") or "").strip()
         if enriched_brief:
             builder.add(
