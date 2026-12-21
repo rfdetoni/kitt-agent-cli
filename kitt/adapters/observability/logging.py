@@ -90,6 +90,10 @@ def summarize_trace_messages(messages: Any) -> list[Dict[str, Any]]:
 
 
 def sanitize_value(value: Any, key: str = "") -> Any:
+    if key in {"cached_tokens", "cache_hit_tokens", "tokens_per_second"} and (
+        value is None or (type(value) in (int, float) and 0 <= value <= 1_000_000_000)
+    ):
+        return value
     if key and _SENSITIVE_KEY.search(key):
         return "[REDACTED]"
     if isinstance(value, str):

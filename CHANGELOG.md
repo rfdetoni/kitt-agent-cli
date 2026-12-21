@@ -1,5 +1,9 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## Unreleased
+
+- Aggregate stream diagnostics per response by default, with opt-in chunk traces via `KITT_LOG_STREAM_CHUNKS=1`; preserve incident summaries and coalesce wheel traces.
+
 ## 2.5.7 — native terminal title
 
 - Set the actual terminal window title to K.I.T.T. in supported emulators.

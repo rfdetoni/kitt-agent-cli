@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -134,12 +135,22 @@ def register_scrollable_window(
         invalidate=invalidate,
         after_scroll=after_scroll,
     )
+    last_wheel = float("-inf")
+    last_direction = None
+
     def traced_wheel(mouse_event):
+        nonlocal last_wheel, last_direction
         handled = wheel(mouse_event)
-        if handled is not NotImplemented:
+        if handled is NotImplemented or not logger.isEnabledFor(logging.DEBUG):
+            return handled
+        now = time.monotonic()
+        direction = mouse_event.event_type
+        starts_gesture = direction != last_direction or now - last_wheel >= 0.25
+        last_wheel, last_direction = now, direction
+        if starts_gesture:
             logger.debug(
                 "tui.mouse.wheel surface=%s direction=%s scroll=%s",
-                name, mouse_event.event_type.name,
+                name, direction.name,
                 getattr(window, "vertical_scroll", None),
             )
         return handled

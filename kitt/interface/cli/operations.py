@@ -313,8 +313,10 @@ def collect_incidents(
             ).casefold()
             if session_filter and session_filter not in haystack:
                 continue
+            is_stream = event in {"llm.request", "llm.response.complete", "llm.response.error"}
             interesting = (
-                level in {"WARNING", "WARN", "ERROR", "CRITICAL"}
+                is_stream
+                or level in {"WARNING", "WARN", "ERROR", "CRITICAL"}
                 or any(term in haystack for term in _INCIDENT_TERMS)
             )
             if not interesting:
@@ -335,6 +337,19 @@ def collect_incidents(
                 if extra.get(key):
                     subject = _clean(extra.get(key), 80)
                     break
+            if event == "llm.response.complete":
+                metrics = {
+                    key: extra[key]
+                    for key in ("chunk_count", "bytes", "sha256", "outcome", "ttft_ms",
+                                "prefill_ms", "decode_ms", "tokens_per_second", "cached_tokens")
+                    if type(extra.get(key)) in {int, float}
+                }
+                for key, pattern in (("sha256", r"[0-9a-f]{16,64}"),
+                                     ("outcome", r"success|error|interrupted")):
+                    value = extra.get(key)
+                    if isinstance(value, str) and re.fullmatch(pattern, value):
+                        metrics[key] = value
+                detail = _clean(json.dumps(metrics, sort_keys=True), 400)
             incidents.append(
                 {
                     "timestamp": timestamp.isoformat().replace("+00:00", "Z"),

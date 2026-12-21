@@ -5,6 +5,7 @@ import asyncio
 import concurrent.futures
 import hashlib
 import logging
+import os
 import threading
 import time
 import urllib.error
@@ -208,26 +209,51 @@ _SHARED_LLM_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
 
 
 class _StreamingTraceSummary:
-    __slots__ = ("chars", "bytes", "chunks", "_sha256")
+    _MAX_DIGEST_BYTES = 1024 * 1024
 
-    def __init__(self):
+    def __init__(self) -> None:
+        self.payload = bytearray()
         self.chars = 0
         self.bytes = 0
         self.chunks = 0
-        self._sha256 = hashlib.sha256()
+        self.started = time.monotonic()
+        self.first: float | None = None
+        self.last: float | None = None
+        self.usage: Dict[str, object] = {}
 
     def update(self, chunk: str) -> None:
+        self.last = time.monotonic()
+        if self.first is None:
+            self.first = self.last
         encoded = chunk.encode("utf-8", "replace")
         self.chars += len(chunk)
         self.bytes += len(encoded)
         self.chunks += 1
-        self._sha256.update(encoded)
+        if self.bytes <= self._MAX_DIGEST_BYTES:
+            self.payload.extend(encoded)
+        elif self.payload:
+            self.payload.clear()
 
     def summary(self) -> Dict[str, object]:
+        timings = self.usage.get("timings")
+        timings = timings if isinstance(timings, dict) else {}
+        details = self.usage.get("prompt_tokens_details")
+        details = details if isinstance(details, dict) else {}
+        elapsed = (self.last - self.first) * 1000 if self.first is not None and self.last is not None else None
+        decode = timings.get("predicted_ms", elapsed)
+        tokens = timings.get("predicted_n", self.usage.get("completion_tokens"))
+        cached = details.get("cached_tokens", timings.get("cache_n"))
         return {
             "chars": self.chars,
             "bytes": self.bytes,
-            "sha256": self._sha256.hexdigest()[:16],
+            "sha256": hashlib.sha256(bytes(self.payload)).hexdigest() if self.bytes <= self._MAX_DIGEST_BYTES else None,
+            "chunk_count": self.chunks,
+            "ttft_ms": (self.first - self.started) * 1000 if self.first is not None else None,
+            "prefill_ms": timings.get("prompt_ms"),
+            "decode_ms": decode,
+            "tokens_per_second": tokens * 1000 / decode if type(tokens) is int and isinstance(decode, (int, float)) and decode > 0 else None,
+            "cached_tokens": cached if type(cached) is int and cached >= 0 else None,
+            "cache_hit_tokens": cached if type(cached) is int and cached >= 0 else None,
         }
 
 
@@ -1152,6 +1178,16 @@ class LLMClient:
                     ).hexdigest(),
                     _window,
                 )
+        trace_enabled = logger.isEnabledFor(TRACE_LEVEL)
+        trace_summary = _StreamingTraceSummary() if trace_enabled else None
+        trace_chunks = trace_enabled and os.environ.get("KITT_LOG_STREAM_CHUNKS") == "1"
+
+        def record_usage(usage: Dict[str, object]) -> None:
+            if trace_summary is not None:
+                trace_summary.usage.update(usage)
+            if usage_callback is not None:
+                usage_callback(usage)
+
         request = LLMRequest(
             model=self.profile.model,
             messages=messages,
@@ -1160,7 +1196,7 @@ class LLMClient:
             tool_definitions=list(tool_definitions or ()),
             context_envelope=dict(context_envelope) if context_envelope else None,
             request_metadata=dict(request_metadata) if request_metadata else None,
-            usage_callback=usage_callback,
+            usage_callback=record_usage if trace_enabled else usage_callback,
             temperature=self.profile.temperature,
             context_window=_window,
             max_output_tokens=_max_output,
@@ -1203,8 +1239,6 @@ class LLMClient:
                 native_tools=_native_tools or _structured_action,
             ),
         )
-        trace_enabled = logger.isEnabledFor(TRACE_LEVEL)
-        trace_summary = _StreamingTraceSummary() if trace_enabled else None
         if trace_enabled:
             trace_event(
                 logger,
@@ -1215,6 +1249,7 @@ class LLMClient:
                 base_url=self.profile.base_url,
                 route=extra_headers.get(AGENT_ROUTE_HEADER),
                 session_key=session_key,
+                turn_id=(request_metadata or {}).get("turn_id"),
                 system_prompt=summarize_trace_text(system_prompt),
                 messages=summarize_trace_messages(messages),
                 response_format=response_format,
@@ -1259,6 +1294,7 @@ class LLMClient:
                     raise
         _capture_parts: list = []
         _capture_chars = 0
+        outcome = "interrupted"
         try:
             for chunk in self.retry_policy.execute_with_retry(
                 cancellable_stream,
@@ -1270,6 +1306,7 @@ class LLMClient:
                     _capture_chars += len(chunk)
                 if trace_summary is not None:
                     trace_summary.update(chunk)
+                if trace_chunks:
                     trace_event(
                         logger,
                         "llm.response.chunk",
@@ -1283,7 +1320,9 @@ class LLMClient:
             if _capture_parts:
                 _remember_think_blocks(
                     _think_scope, "".join(_capture_parts))
+            outcome = "success"
         except Exception as exc:
+            outcome = "error"
             if trace_summary is not None:
                 trace_event(
                     logger,
@@ -1292,8 +1331,9 @@ class LLMClient:
                     protocol=self.profile.protocol,
                     model=self.profile.model,
                     route=extra_headers.get(AGENT_ROUTE_HEADER),
+                    session_key=session_key,
+                    turn_id=(request_metadata or {}).get("turn_id"),
                     error=exc,
-                    partial_response=trace_summary.summary(),
                 )
             raise
         finally:
@@ -1305,6 +1345,8 @@ class LLMClient:
                     protocol=self.profile.protocol,
                     model=self.profile.model,
                     route=extra_headers.get(AGENT_ROUTE_HEADER),
-                    response=trace_summary.summary(),
-                    chunk_count=trace_summary.chunks,
+                    session_key=session_key,
+                    turn_id=(request_metadata or {}).get("turn_id"),
+                    outcome=outcome,
+                    **trace_summary.summary(),
                 )
