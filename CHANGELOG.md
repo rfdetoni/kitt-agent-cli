@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.5.5 — bounded goal rescue and scoped external writes
+
+- Add an opt-in second model for stalled items with supported coding diagnostics. A verified hint can trigger one retry by the original model; host validation remains authoritative.
+- Allow direct reads of ordinary external text files. On supported POSIX hosts, replacing an existing external text file requires a persistent approval for that exact path and workspace; protected files and links remain blocked.
+- Require a strong sandbox for command execution and executable plugins; an ordinary approval never expands host filesystem access.
+
 ## 2.5.4 — small-model autonomy and host verification
 
 - Keep autonomous Maven verification offline in a strong workspace sandbox and reuse the same writable cache as manual agent tool runs. Distinguish missing dependencies, JDK, Maven, and worker failures from code failures.
