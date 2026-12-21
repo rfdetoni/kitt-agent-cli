@@ -277,3 +277,15 @@ em host POSIX compatível, e respeita as permissões do processo. Autorizar uma
 escrita externa não muda as montagens do sandbox: comandos, verificações e
 plugins não recebem acesso irrestrito ao host. Para operações de diretório ou
 outros tipos de mudança, selecione explicitamente o workspace apropriado.
+
+
+### Aprovações no terminal
+
+Uma solicitação válida abre um popup e sinaliza a pendência na barra superior.
+A ação fica pausada sem prazo automático. O popup permanece até o KITT confirmar
+a decisão; Esc e Ctrl+C não descartam a solicitação. Use `y` para permitir,
+`n` para negar, ou escolha uma ação com Tab/setas e confirme com Enter. Sem
+pendências, a barra superior exibe apenas `K.I.T.T.`.
+
+Um erro de escopo de pasta não é uma solicitação de aprovação. O popup não
+libera diretórios ou amplia o acesso do sandbox.

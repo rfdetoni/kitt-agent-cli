@@ -413,7 +413,10 @@ def handle_tool_completed(state: UIState, event: ToolCompleted) -> None:
 
 def handle_approval_required(state: UIState, event: ApprovalRequired) -> None:
     conv_id = str(event.conversation_id or "").strip()
-    if not conv_id:
+    request_id = event.approval_request_id
+    if not conv_id or not request_id or any(
+        request.get("approval_id") == request_id for request in state.pending_approvals
+    ):
         return
     state.status_text = "APPROVAL"
     args_dict = event.args if isinstance(event.args, dict) else {}
@@ -439,7 +442,6 @@ def handle_approval_required(state: UIState, event: ApprovalRequired) -> None:
         if not any(g in running_tool.text for g in ("⏸", "✔", "✖", "∅")):
             running_tool.text = f"{running_tool.text} ⏸ (aguardando aprovação)"
 
-    state.push_overlay("permission")
 
 
 def handle_context_events(state: UIState, event: object) -> None:

@@ -39,12 +39,16 @@ def _permission_text(ui):
 
     text = strip_ansi(
         PermissionCardComponent().render(
-            ui.state, max(50, ui.state.width - 10), ui.approval_menu_index
+            ui.state, max(16, ui.state.width - 13), ui.approval_menu_index,
+            submitting=getattr(ui, "_approval_in_flight", False),
         )
     )
     ui.interactions.begin("permission")
     lines = text.splitlines()
-    for index, (action, label, shortcut) in enumerate(PermissionCardComponent.ACTIONS):
+    pending = ui.state.pending_approval
+    if pending is None:
+        return text
+    for index, (action, label, shortcut) in enumerate(PermissionCardComponent.actions_for(pending)):
         marker = f"[{shortcut}] {label}"
         for row, line in enumerate(lines):
             if marker in line:
@@ -54,7 +58,7 @@ def _permission_text(ui):
                     line,
                     marker,
                     "permission.action",
-                    (index, action),
+                    (index, action, pending["approval_id"]),
                 )
                 break
     return text

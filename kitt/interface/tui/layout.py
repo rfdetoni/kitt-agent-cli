@@ -76,7 +76,6 @@ def build_root_container(ui):
             or (ui.dimensions.mode == "tablet" and ui.state.sidebar_open)
         )
     )
-    short = Condition(lambda: ui.state.height < 18)
     model_wizard_visible = Condition(lambda: ui.state.active_overlay in _MODEL_STEPS)
     context_panel_visible = Condition(lambda: ui.state.active_overlay in _CONTEXT_TABS)
 
@@ -146,10 +145,19 @@ def build_root_container(ui):
     ui.sidebar_window = sidebar
     body = VSplit([transcript, ConditionalContainer(sidebar, filter=sidebar_visible)], padding=1)
 
-    header = ConditionalContainer(
-        Window(ui.header_control, height=1, wrap_lines=False, style="class:surface.raised"),
-        filter=~short,
+    approval_alert = FormattedTextControl(
+        lambda: f" ! Aprovação pendente ({len(ui.state.pending_approvals)}) "
     )
+    header = VSplit([
+        Window(ui.header_control, width=Dimension(min=10), height=1, wrap_lines=False, style="class:surface.raised"),
+        ConditionalContainer(
+            Window(
+                approval_alert, width=Dimension(min=0, preferred=26, max=26),
+                height=1, wrap_lines=False, align=WindowAlign.RIGHT, style="class:warning",
+            ),
+            filter=Condition(lambda: bool(ui.state.pending_approvals)),
+        ),
+    ])
     live_agents = ConditionalContainer(
         Window(ui.live_agents_control, height=1, wrap_lines=False, style="class:primary"),
         filter=Condition(lambda: bool(ui.state.active_tasks)),
@@ -171,7 +179,7 @@ def build_root_container(ui):
         Window(ui.toast_control, height=2, wrap_lines=False, style="class:warning"),
         filter=Condition(lambda: bool(ui.state.active_toasts())),
     )
-    session = HSplit([header, body, live_agents, prompt, notice, status_bar()])
+    session = HSplit([body, live_agents, prompt, notice, status_bar()])
 
     home = HSplit([
         Window(height=Dimension(weight=1)),
@@ -189,7 +197,7 @@ def build_root_container(ui):
         notice,
         status_bar(),
     ])
-    content = DynamicContainer(lambda: home if ui.state.route == "home" else session)
+    content = HSplit([header, DynamicContainer(lambda: home if ui.state.route == "home" else session)])
 
     permission = register_scrollable_window(ui, "permission", ui.permission_window)
 
@@ -340,7 +348,7 @@ def build_root_container(ui):
     floats = [
         Float(
             content=ConditionalContainer(
-                Box(Frame(permission, title="Approval"), padding=1),
+                Box(Frame(permission, title="Autorização"), padding=1),
                 filter=visible("permission"),
             ),
             left=4,

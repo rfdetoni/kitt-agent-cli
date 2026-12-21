@@ -102,7 +102,7 @@ def build_controls(ui) -> None:
         wrap_lines=True,
         right_margins=[ScrollbarMargin(display_arrows=True)],
     )
-    ui.approval_menu_index = 0
+    ui.approval_menu_index = -1
     ui.palette_control = FormattedTextControl(ui._palette_text, focusable=True)
     ui.palette_control.mouse_handler = lambda event: ui._interactive_mouse_handler("palette", event)
     ui.session_picker_control = FormattedTextControl(ui._session_picker_text, focusable=True)

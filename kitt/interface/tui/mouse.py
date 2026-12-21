@@ -147,7 +147,7 @@ def _activate_interaction(ui, region) -> None:
             ui.close_overlay()
             asyncio.create_task(ui._execute_command(f"/resume {selected['id']}"))
     elif action == "permission.action":
-        asyncio.create_task(ui.resolve_approval(str(value[1])))
+        asyncio.create_task(ui.resolve_approval(str(value[1]), expected_id=value[2]))
     elif action == "recovery.action":
         asyncio.create_task(ui._recover_model_turn(str(value)))
     elif action == "autonomy.profile":

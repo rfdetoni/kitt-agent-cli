@@ -261,22 +261,9 @@ class OverlayManager:
             self._sync_state()
             return None
 
+        if cancel_pending and self.frames[-1].name == "permission" and self.app.state.pending_approvals:
+            return None
         top = self.frames.pop()
-        was_permission = (top.spec.name == "permission")
-
-        # Clean up denied permissions if permission modal is closed by cancel/Esc
-        if cancel_pending and was_permission and self.app.state.pending_approvals:
-            for req in list(self.app.state.pending_approvals):
-                try:
-                    self.app.runtime.approval.deny(
-                        req["approval_id"],
-                        "Permission closed with escape/cancel",
-                    )
-                except Exception:
-                    pass
-            self.app.state.pending_approvals.clear()
-            if self.app.bridge and self.app.bridge.is_active:
-                asyncio.create_task(self.app.bridge.cancel("Permission cancelled"))
 
         # Unsuspend parent or next highest priority frame
         if self.frames:
@@ -353,8 +340,8 @@ class OverlayManager:
         return target
 
     def close_all(self) -> None:
-        while self.frames:
-            self.close()
+        while self.frames and self.close() is not None:
+            pass
 
     def _sync_state(self) -> None:
         top = self.top_frame()

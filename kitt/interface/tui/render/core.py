@@ -33,14 +33,7 @@ def _home_text(ui):
 
 
 def _header_text(ui):
-    model_name = ui.state.large_model or "execution"
-    mode_tag = ("class:warning", " [PLAN MODE] ") if ui.state.planning_mode else ("class:status", f" [{model_name}] ")
-    return [
-        ("class:primary", " K.I.T.T. "),
-        ("class:text.muted", f" {ui.state.workspace_path} "),
-        mode_tag,
-        ("class:primary", f" 🧠 Reasoning: {ui.state.reasoning_effort}% (Ctrl+←/→) "),
-    ]
+    return [("class:primary", " K.I.T.T. ")]
 
 
 def _transcript_text(ui):

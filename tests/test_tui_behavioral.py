@@ -6,13 +6,14 @@ import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from kitt.composition.runtime import KittRuntime
 from kitt.core.runtime_config import RuntimeConfig
-from kitt.core.turn_events import BudgetApplied, TextDelta, TurnCancelled, TurnCompleted, TurnStarted
+from kitt.core.turn_events import ApprovalRequired, BudgetApplied, TextDelta, TurnCancelled, TurnCompleted, TurnStarted
 from kitt.interface.tui.app import KittUIApp
 from kitt.interface.tui.capabilities import create_backend
 from kitt.interface.tui.event_bridge import TurnEventBridge
@@ -111,6 +112,19 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(active), 1)
         self.assertEqual(active[0].text, "Persistent")
 
+    async def test_session_header_shows_only_the_agent_name(self):
+        with create_pipe_input() as pipe:
+            ui = KittUIApp(self.runtime, "tui", input=pipe, output=DummyOutput(), no_animation=True)
+            ui.state.route = "session"
+            ui.state.large_model = "local-model"
+            ui.state.planning_mode = True
+            ui.state.reasoning_effort = 67
+            ui.build_application()
+
+            header = "".join(text for _, text in ui.header_control.text())
+            self.assertEqual(header.strip(), "K.I.T.T.")
+            await ui.shutdown()
+
     async def test_03_overlay_focus_stack_restoration(self):
         """Verify closing overlays restores focus in LIFO stack order."""
         with create_pipe_input() as pipe:
@@ -190,7 +204,7 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
                 ui.request_exit()
                 await asyncio.wait_for(task, 2)
 
-    async def test_permission_click_closes_modal_without_revoking_daemon_grant(self):
+    async def test_permission_stays_open_until_authority_confirms(self):
         opened = asyncio.Event()
         release = asyncio.Event()
         calls = []
@@ -221,7 +235,8 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
             ui.open_overlay("permission", ui.permission_control)
             task = asyncio.create_task(ui.resolve_approval("always_workspace"))
             await asyncio.wait_for(opened.wait(), 1)
-            self.assertNotEqual(ui.state.active_overlay, "permission")
+            self.assertEqual(ui.state.active_overlay, "permission")
+            self.assertIn("Enviando decisão", ui._permission_text())
             self.assertEqual(len(ui.state.pending_approvals), 1)
             await ui.resolve_approval("always_workspace")
             self.assertEqual([c[0] for c in calls], ["remember", "approve"])
@@ -229,6 +244,88 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(task, 1)
             self.assertFalse(ui.state.pending_approvals)
             self.assertNotEqual(ui.state.active_overlay, "permission")
+
+    async def test_terminal_keeps_alert_and_popup_until_explicit_decision(self):
+        async def until(predicate):
+            async with asyncio.timeout(2):
+                while not predicate():
+                    await asyncio.sleep(0.01)
+
+        with create_pipe_input() as pipe:
+            ui = KittUIApp(self.runtime, "tui", input=pipe, output=DummyOutput(), no_animation=True)
+            app = ui.build_application()
+            ui.resolve_approval = AsyncMock()
+
+            def top_line():
+                screen = app.renderer.last_rendered_screen
+                if screen is None:
+                    return ""
+                return "".join(screen.data_buffer[0][column].char for column in range(80)).strip()
+
+            task = asyncio.create_task(app.run_async())
+            try:
+                await until(lambda: top_line() == "K.I.T.T.")
+                request = ApprovalRequired(
+                    approval_request_id="request-first", conversation_id="conv",
+                    tool_name="external_file_write", args={"path": "/outside/note.txt"},
+                )
+                ui._on_event(request)
+                ui._on_event(request)
+                await until(lambda: "Aprovação pendente (1)" in top_line())
+                self.assertEqual(len(ui.state.pending_approvals), 1)
+                self.assertEqual(ui.state.active_overlay, "permission")
+                self.assertIn("/outside/note.txt", ui._permission_text())
+                self.assertNotIn("Allow-all", ui._permission_text())
+
+                pipe.send_text("\r\x1b")
+                await asyncio.sleep(0.65)  # terminal escape-prefix delay
+                pipe.send_text("\x03")
+                await asyncio.sleep(0.05)
+                self.assertEqual(ui.state.active_overlay, "permission")
+                self.assertIn("Aprovação pendente (1)", top_line())
+                ui.resolve_approval.assert_not_awaited()
+
+                pipe.send_text("y")
+                await until(lambda: ui.resolve_approval.await_count > 0)
+                ui.resolve_approval.assert_awaited_once_with("once")
+            finally:
+                ui.request_exit()
+                await asyncio.wait_for(task, 2)
+                await ui.shutdown()
+
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "O_NOFOLLOW") and os.geteuid() != 0,
+        "Exact host text writes intentionally require a non-root POSIX account",
+    )
+    async def test_direct_external_write_uses_exact_popup_and_reuses_approval(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as outside, create_pipe_input() as pipe:
+            path = Path(outside) / "outside.txt"
+            path.write_text("before")
+            ui = KittUIApp(self.runtime, "tui", input=pipe, output=DummyOutput(), no_animation=True)
+            ui.build_application()
+            try:
+                ui._ensure_daemon_management = AsyncMock(return_value=False)
+                await ui._execute_direct_tool("write_file", {"path": str(path), "content": "first"})
+                self.assertEqual(path.read_text(), "before")
+                self.assertEqual(ui.state.pending_approval["tool_name"], "external_file_write")
+                self.assertIn(str(path), ui._permission_text())
+                with patch.object(self.runtime.approval, "issue_grant", return_value=None):
+                    await ui.resolve_approval("once")
+                self.assertEqual(path.read_text(), "before")
+                self.assertEqual(ui.state.active_overlay, "permission")
+                self.assertIn("Decisão não confirmada", ui._permission_text())
+                await ui.resolve_approval("once")
+                self.assertEqual(path.read_text(), "first")
+                self.assertIsNone(ui.state.pending_approval)
+                self.assertNotEqual(ui.state.active_overlay, "permission")
+
+                await ui._execute_direct_tool("write_file", {"path": str(path), "content": "second"})
+                self.assertEqual(path.read_text(), "second")
+                self.assertIsNone(ui.state.pending_approval)
+            finally:
+                await ui.shutdown()
 
     async def test_permission_mouse_click_dispatches_exactly_one_decision(self):
         from prompt_toolkit.mouse_events import MouseEventType

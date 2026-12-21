@@ -11,7 +11,7 @@ from kitt.security.authority_snapshot import capture_authority_snapshot
 from kitt.security.mutation_preconditions import MutationPrecondition, capture_preconditions
 
 
-def _concrete_action(metadata, tool_name, tool_args):
+def concrete_approval_action(metadata, tool_name, tool_args):
     action = str(metadata.get("approval_action") or tool_name)
     payload = metadata.get("approval_payload")
     if not isinstance(payload, dict):
@@ -38,7 +38,7 @@ def _preconditions(root_path, tool_name, args, metadata):
 def _pending_action(processor, cmd, workspace_id, tool_name, tool_args,
                     tool_result, security_context):
     metadata = tool_result.metadata or {}
-    action, payload, resume_tool, resume_args = _concrete_action(
+    action, payload, resume_tool, resume_args = concrete_approval_action(
         metadata, tool_name, tool_args
     )
     action_hash = processor.registry.policy.generate_action_hash(action, payload)

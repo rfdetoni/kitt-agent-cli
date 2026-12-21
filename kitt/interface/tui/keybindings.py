@@ -21,7 +21,9 @@ def build_key_bindings(ui):
     reverse_proxy = Condition(lambda: ui.state.active_overlay == "reverse_proxy")
     re_panel = Condition(lambda: ui.state.active_overlay == "re_panel")
     re_setup = Condition(lambda: ui.state.active_overlay == "re_setup")
-    editor_focused = Condition(lambda: ui.application and ui.application.layout.current_control is ui.prompt_control)
+    editor_focused = ~permission & Condition(
+        lambda: ui.application and ui.application.layout.current_control is ui.prompt_control
+    )
     context_panel = Condition(lambda: ui.state.active_overlay in {"session_picker", "timeline", "diff", "agents", "autonomy_control", "reverse_proxy", "re_panel", "help"})
 
     @kb.add("tab", filter=auth_login)
@@ -70,7 +72,7 @@ def build_key_bindings(ui):
     @kb.add("up", filter=palette)
     def _(event): ui._move_palette(-1)
 
-    @ui.keymap.bind(kb, "new_session")
+    @ui.keymap.bind(kb, "new_session", filter=~permission)
     def _(event): ui._new_conversation()
 
     @ui.keymap.bind(kb, "toggle_sidebar")
@@ -515,6 +517,8 @@ def build_key_bindings(ui):
 
     @ui.keymap.bind(kb, "cancel")
     def _(event):
+        if ui.state.pending_approvals:
+            return
         if ui.state.is_thinking or (ui.bridge and ui.bridge.is_active):
             if ui.state.active_overlay:
                 ui.close_overlay()
@@ -540,7 +544,7 @@ def build_key_bindings(ui):
 
     @kb.add("c-d")
     def _(event):
-        if not ui.prompt_buffer.text and not ui.state.is_thinking and not (ui.bridge and ui.bridge.is_active): ui.request_exit()
+        if not ui.state.pending_approvals and not ui.prompt_buffer.text and not ui.state.is_thinking and not (ui.bridge and ui.bridge.is_active): ui.request_exit()
 
     @kb.add("escape", "c-d")
     def _(event):
@@ -553,7 +557,9 @@ def build_key_bindings(ui):
     @kb.add("up", filter=permission)
     @kb.add("s-tab", filter=permission)
     def _(event):
-        ui.approval_menu_index = (ui.approval_menu_index - 1) % len(PermissionCardComponent.actions_for(ui.state.pending_approval))
+        actions = PermissionCardComponent.actions_for(ui.state.pending_approval)
+        current = ui.approval_menu_index
+        ui.approval_menu_index = (current - 1) % len(actions) if current >= 0 else len(actions) - 1
         event.app.invalidate()
 
     @kb.add("down", filter=permission)
@@ -565,8 +571,8 @@ def build_key_bindings(ui):
     @kb.add("enter", filter=permission)
     def _(event):
         actions = PermissionCardComponent.actions_for(ui.state.pending_approval)
-        action = actions[ui.approval_menu_index % len(actions)][0]
-        asyncio.create_task(ui.resolve_approval(action))
+        if 0 <= ui.approval_menu_index < len(actions):
+            asyncio.create_task(ui.resolve_approval(actions[ui.approval_menu_index][0]))
 
     @kb.add("a", filter=permission, eager=True)
     @kb.add("A", filter=permission, eager=True)
@@ -657,10 +663,15 @@ def build_key_bindings(ui):
     @kb.add("enter", filter=palette)
     def _(event): asyncio.create_task(ui._run_selected_palette())
 
-    @kb.add("tab", filter=Condition(lambda: ui.state.active_overlay is not None and ui.state.active_overlay not in {"model_setup", "reverse_proxy"}))
+    overlay_focus_navigation = Condition(
+        lambda: ui.state.active_overlay is not None
+        and ui.state.active_overlay not in {"model_setup", "reverse_proxy", "permission"}
+    )
+
+    @kb.add("tab", filter=overlay_focus_navigation)
     def _(event): event.app.layout.focus_next()
 
-    @kb.add("s-tab", filter=Condition(lambda: ui.state.active_overlay is not None and ui.state.active_overlay not in {"model_setup", "reverse_proxy"}))
+    @kb.add("s-tab", filter=overlay_focus_navigation)
     def _(event): event.app.layout.focus_previous()
 
     ui.keymap.capture(kb)

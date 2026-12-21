@@ -5,6 +5,7 @@ import time
 import uuid
 from pathlib import Path
 
+from kitt.core.tool_approval import concrete_approval_action
 from kitt.core.turn_events import ApprovalRequired
 from kitt.security.capabilities import ALL_CAPABILITIES
 from kitt.security.context import ExecutionSecurityContext
@@ -118,14 +119,15 @@ async def _execute_direct_tool(ui, tool_name: str, args: dict) -> None:
         security_context,
     )
     if result.requires_approval:
-        action_hash = ui.runtime.policy.generate_action_hash(tool_name, args)
+        action, payload, resume_tool, resume_args = concrete_approval_action(result.metadata or {}, tool_name, args)
+        action_hash = ui.runtime.policy.generate_action_hash(action, payload)
         approval_id = f"req_{turn_id}_{action_hash[:8]}"
         ui.runtime.approval.register_request(
-            turn_id, conversation["id"], workspace_id, action_hash, approval_id, tool_name=tool_name,
-            summary=f"{tool_name}: {safe_text(args)}",
+            turn_id, conversation["id"], workspace_id, action_hash, approval_id, tool_name=action,
+            summary=f"{action}: {safe_text(payload.get('path', ''))}",
         )
         ui._on_event(ApprovalRequired(
-            turn_id=turn_id, conversation_id=conversation["id"], tool_name=tool_name, args=args, action_hash=action_hash,
+            turn_id=turn_id, conversation_id=conversation["id"], tool_name=action, args=payload, action_hash=action_hash,
             approval_request_id=approval_id,
             workspace_id=workspace_id,
             executable_identity=(
@@ -133,9 +135,9 @@ async def _execute_direct_tool(ui, tool_name: str, args: dict) -> None:
                 f"{security_context.principal_id}"
             ),
         ))
-        pending = ui.state.pending_approval
+        pending = next((item for item in ui.state.pending_approvals if item["approval_id"] == approval_id), None)
         if pending:
-            pending["direct_tool"] = True
+            pending["direct_tool"] = (resume_tool, resume_args)
         return
     ui._show_result(result.output if result.success else f"Error: {result.error or result.output}")
 
@@ -291,16 +293,16 @@ async def _clear_remembered_approvals(ui, scope: str = "session") -> None:
         ui.application.invalidate()
 
 
-async def resolve_approval(ui, mode: str | bool = "once") -> None:
+async def resolve_approval(ui, mode: str | bool = "once", *, expected_id: str | None = None) -> None:
     """Serialize modal decisions and keep daemon acknowledgment as authority."""
     if getattr(ui, "_approval_in_flight", False):
         return
     pending = ui.state.pending_approval
-    if not pending:
+    if not pending or (expected_id is not None and pending["approval_id"] != expected_id):
         return
     ui._approval_in_flight = True
-    if ui.state.active_overlay == "permission":
-        ui.close_overlay(cancel_pending=False)
+    if ui.application:
+        ui.application.invalidate()
     try:
         await _resolve_approval_once(ui, mode)
     except Exception as exc:
@@ -308,8 +310,12 @@ async def resolve_approval(ui, mode: str | bool = "once") -> None:
         ui.state.status_text = "ERROR"
     finally:
         ui._approval_in_flight = False
-        if ui.state.pending_approvals and ui.state.active_overlay != "permission":
-            ui.open_overlay("permission", ui.permission_control)
+        if ui.state.pending_approval is not pending:
+            ui.approval_menu_index = -1
+            if ui.state.pending_approval and hasattr(ui, "permission_window"):
+                ui.permission_window.vertical_scroll = 0
+        if not ui.state.pending_approvals and ui.state.active_overlay == "permission":
+            ui.close_overlay(cancel_pending=False)
         if ui.application:
             ui.application.invalidate()
 
@@ -328,6 +334,12 @@ def _require_daemon_approval_ack(response: dict, *, allow: bool) -> None:
         or response.get("error")
     ):
         raise RuntimeError(str(response.get("error") or status or "Daemon rejected approval"))
+
+
+def _remove_pending_approval(ui, approval_id: str) -> None:
+    ui.state.pending_approvals[:] = [
+        item for item in ui.state.pending_approvals if item.get("approval_id") != approval_id
+    ]
 
 
 async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
@@ -355,26 +367,21 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
         allow = True
         remember_scope = "session"
     elif mode == "deny_all":
-        if ui.bridge and ui.bridge.daemon_mode:
-            for req in list(ui.state.pending_approvals):
-                try:
-                    await ui.bridge.resolve_approval(req["approval_id"], False)
-                except Exception:
-                    pass
-        else:
-            for req in list(ui.state.pending_approvals):
-                try:
-                    ui.runtime.approval.deny(req["approval_id"], "Denied all in queue")
-                except Exception:
-                    pass
-        ui.state.pending_approvals.clear()
+        for req in list(ui.state.pending_approvals):
+            approval_id = req["approval_id"]
+            if ui.bridge and ui.bridge.daemon_mode:
+                acknowledgment = await ui.bridge.resolve_approval(approval_id, False)
+                _require_daemon_approval_ack(acknowledgment, allow=False)
+            elif not ui.runtime.approval.deny(approval_id, "Denied all in queue"):
+                raise RuntimeError("Local authority did not acknowledge denial")
+            _remove_pending_approval(ui, approval_id)
         if ui.bridge and ui.bridge.is_active:
             await ui.bridge.cancel("Denied all in queue")
         if ui.application:
             ui.application.invalidate()
         return
     else:
-        allow = bool(mode)
+        return
 
     ui.state.status_text = "APPROVING" if allow else "DENYING"
     if ui.bridge and ui.bridge.daemon_mode:
@@ -397,10 +404,7 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
             # Grant the pending action under its original authority snapshot;
             # only then elevate subsequent workspace actions. Reversing this
             # order invalidates the exact-action approval on resume.
-            ui.state.pending_approvals[:] = [
-                item for item in ui.state.pending_approvals
-                if item.get("approval_id") != pending["approval_id"]
-            ]
+            _remove_pending_approval(ui, pending["approval_id"])
             if allow_all:
                 try:
                     await _set_autonomy_profile(ui, "autonomous", notify=False)
@@ -449,11 +453,11 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
                 pending["turn_id"], pending["conversation_id"], pending["workspace_id"], pending["action_hash"],
                 approval_id=pending["approval_id"],
             )
-            ui.state.pending_approvals[:] = [
-                item for item in ui.state.pending_approvals
-                if item.get("approval_id") != pending["approval_id"]
-            ]
-            if pending.get("direct_tool"):
+            if grant is None:
+                raise RuntimeError("Local authority did not acknowledge approval")
+            _remove_pending_approval(ui, pending["approval_id"])
+            if direct_tool := pending.get("direct_tool"):
+                resume_tool, resume_args = direct_tool
                 security_context = _direct_user_security_context(
                     ui,
                     pending["conversation_id"],
@@ -461,8 +465,8 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
                 )
                 result = await ui._run_blocking(
                     ui.runtime.registry.execute_tool,
-                    pending["tool_name"],
-                    pending["args"],
+                    resume_tool,
+                    resume_args,
                     pending["turn_id"],
                     pending["conversation_id"],
                     pending["workspace_id"],
@@ -488,14 +492,9 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
             ui.state.add_toast(f"Approval failed: {exc}", persistent=True)
             ui.state.status_text = "ERROR"
     else:
-        try:
-            ui.runtime.approval.deny(pending["approval_id"], "Approval denied")
-        except Exception:
-            pass
-        ui.state.pending_approvals[:] = [
-                item for item in ui.state.pending_approvals
-                if item.get("approval_id") != pending["approval_id"]
-            ]
+        if not ui.runtime.approval.deny(pending["approval_id"], "Approval denied"):
+            raise RuntimeError("Local authority did not acknowledge denial")
+        _remove_pending_approval(ui, pending["approval_id"])
         if pending.get("direct_tool"):
             ui._show_result("Command denied.")
             ui.state.status_text = "SYSTEM ONLINE"

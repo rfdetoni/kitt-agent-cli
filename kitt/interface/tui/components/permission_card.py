@@ -26,7 +26,7 @@ class PermissionCardComponent:
             return cls.EXTERNAL_WRITE_ACTIONS
         return cls.ACTIONS
 
-    def render(self, state: UIState, width: int = 88, selected_action: int = 0) -> str:
+    def render(self, state: UIState, width: int = 88, selected_action: int = -1, *, submitting: bool = False) -> str:
         t = DEFAULT_THEME
         pending = state.pending_approvals
         if not pending and state.pending_approval:
@@ -51,8 +51,12 @@ class PermissionCardComponent:
         else:
             risk_label = "Chamada de ferramenta do sistema"
 
+        status = " Enviando decisão…" if submitting else " Aguardando sua decisão (sem timeout)."
+        if not submitting and getattr(state, "status_text", "") == "ERROR":
+            status = " Decisão não confirmada. Tente novamente."
         lines = [
-            t.format_primary(f"┌── APROVAÇÃO NECESSÁRIA{queue_note} ─── sem timeout; aguardando sua decisão ─┐"),
+            t.format_primary(f" APROVAÇÃO NECESSÁRIA{queue_note}"),
+            status,
             f"│ Ferramenta: {tool_name:<28} │",
             f"│ Risco     : {risk_label:<28} │",
         ]

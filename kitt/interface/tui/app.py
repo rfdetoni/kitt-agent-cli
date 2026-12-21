@@ -210,7 +210,12 @@ class KittUIApp:
         text = buffer.text
         if text.endswith("\n"):
             text = text[:-1]
-        if text.strip() and not self.state.is_thinking and not (self.bridge and self.bridge.is_active):
+        if (
+            text.strip()
+            and not self.state.pending_approvals
+            and not self.state.is_thinking
+            and not (self.bridge and self.bridge.is_active)
+        ):
             buffer.append_to_history()
             buffer.reset()
             asyncio.get_running_loop().create_task(self.submit(text.strip()))
@@ -226,6 +231,8 @@ class KittUIApp:
         return True
 
     async def submit(self, text: str) -> None:
+        if self.state.pending_approvals:
+            return
         if text in {"/quit", "/exit"}:
             self.request_exit()
             return
@@ -292,9 +299,10 @@ class KittUIApp:
 
     def _on_event(self, event) -> None:
         from kitt.core.turn_events import TurnCompleted, TurnFailed, TurnCancelled, TurnBlocked
+        previous_approval = self.state.pending_approval
         reduce_ui_event(self.state, event)
-        if isinstance(event, ApprovalRequired) and self.application:
-            self.approval_menu_index = 0
+        if isinstance(event, ApprovalRequired) and self.state.pending_approval is not previous_approval:
+            self.approval_menu_index = -1
             self.open_overlay("permission", self.permission_control)
         elif isinstance(event, (TurnCompleted, TurnFailed, TurnCancelled, TurnBlocked)) and self.application:
             if not self.state.active_overlay:
