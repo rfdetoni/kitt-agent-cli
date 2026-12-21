@@ -971,6 +971,8 @@ class ToolRegistry:
             check_requested_workspace_paths(self.root_path, tool_name, args)
         except WorkspaceScopeRequired as exc:
             return ToolResult(False, "", str(exc), metadata=exc.metadata)
+        except PermissionError as exc:
+            return ToolResult(False, "", str(exc))
 
         control_paths: tuple[str, ...] = ()
         if tool_name in {"write_file", "create_directory"}:
@@ -990,6 +992,8 @@ class ToolRegistry:
                     require_workspace_path(self.root_path, block.file_path)
             except WorkspaceScopeRequired as exc:
                 return ToolResult(False, "", str(exc), metadata=exc.metadata)
+            except PermissionError as exc:
+                return ToolResult(False, "", str(exc))
             control_paths = control_plane_paths(block.file_path for block in blocks)
 
         network_requested = False

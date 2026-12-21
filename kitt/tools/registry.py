@@ -138,6 +138,8 @@ class ToolRegistry(_core.ToolRegistry):
                     check_requested_workspace_paths(self.root_path, tool_name, normalized_args)
                 except WorkspaceScopeRequired as exc:
                     return ToolResult(False, "", str(exc), metadata=exc.metadata)
+                except PermissionError as exc:
+                    return ToolResult(False, "", str(exc))
                 # Allow All removes routine approval prompts, not process
                 # sandbox/path-scope or shell-execution restrictions.
                 reason = "Use a direct executable and argv; shell wrappers and unsafe paths are forbidden."

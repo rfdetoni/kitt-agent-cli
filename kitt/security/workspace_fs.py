@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from kitt.security.control_plane import is_private_toolchain_path
 from kitt.security.workspace_scope import WorkspaceScopeRequired
 
 FORBIDDEN_PARTS = frozenset({".git", ".env"})
@@ -54,11 +55,12 @@ class WorkspaceFileSystem:
 
     def __init__(
         self, root_dir: str | Path, max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
-        *, regular_file_owner: int | None = None,
+        *, regular_file_owner: int | None = None, host_toolchain_state: bool = False,
     ):
         self.root = Path(root_dir).expanduser().resolve()
         self.max_file_bytes = max(1024, int(max_file_bytes))
         self._regular_file_owner = regular_file_owner
+        self._host_toolchain_state = host_toolchain_state
 
     def _assert_owner(self, st: os.stat_result) -> None:
         if self._regular_file_owner is not None and (
@@ -66,8 +68,7 @@ class WorkspaceFileSystem:
         ):
             raise PermissionError("External target must be a user-owned file with exactly one link")
 
-    @staticmethod
-    def _normalize(rel: str | Path) -> tuple[str, ...]:
+    def _normalize(self, rel: str | Path) -> tuple[str, ...]:
         raw = str(rel or "").replace("\\", "/")
         path = Path(raw)
         if path.is_absolute():
@@ -75,6 +76,8 @@ class WorkspaceFileSystem:
         parts = tuple(part for part in path.parts if part not in {"", "."})
         if any(part == ".." for part in parts):
             raise PermissionError("Parent traversal is forbidden")
+        if not self._host_toolchain_state and is_private_toolchain_path(raw):
+            raise PermissionError("KITT toolchain settings are operator-only, not agent files")
         for part in parts:
             if part == ".git":
                 raise PermissionError(
@@ -849,9 +852,10 @@ class WorkspaceFileSystem:
                 raise NotADirectoryError(str(target))
             results = []
             for entry in sorted(target.iterdir(), key=lambda item: item.name.casefold()):
-                if entry.is_symlink() or not entry.is_file():
+                candidate = f"{base_rel}/{entry.name}".strip("/")
+                if is_private_toolchain_path(candidate) or entry.is_symlink() or not entry.is_file():
                     continue
-                results.append(f"{base_rel}/{entry.name}".strip("/"))
+                results.append(candidate)
                 if len(results) >= limit:
                     break
             return results
@@ -877,8 +881,9 @@ class WorkspaceFileSystem:
                     st = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError:
                     continue
-                if stat.S_ISREG(st.st_mode):
-                    results.append(f"{base_rel}/{name}".strip("/"))
+                candidate = f"{base_rel}/{name}".strip("/")
+                if stat.S_ISREG(st.st_mode) and not is_private_toolchain_path(candidate):
+                    results.append(candidate)
                     if len(results) >= limit:
                         break
             return results

@@ -1,6 +1,7 @@
 # Changelog — K.I.T.T. Agent CLI
 
 ## Unreleased
+- Isolate Maven, Gradle, npm and Cargo caches and settings in Bubblewrap; classify bootstrap blockers without replaying an already launched build.
 - Keep compact profiles on a live-context budget with precise retrieval, recent receipts and observable plan-to-execute boundaries.
 - Reuse deterministic workspace environment facts across turns; set `KITT_ENV_PREFLIGHT=0` to compare against a run without this preflight.
 - Enable opt-in local-first LAN routing, explicit small-model tier and think-off controls, and measured prefix-cache diagnostics.

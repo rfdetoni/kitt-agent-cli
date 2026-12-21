@@ -32,6 +32,14 @@ def is_maven_validation(argv: Sequence[str], script: str | None = None) -> bool:
     )
 
 
+def has_repository_override(argv: Sequence[str]) -> bool:
+    if len(argv) == 3 and argv[1] in {"-c", "-lc"}:
+        # A literal override in a compound script suppresses the env CLI
+        # default. The JVM still provides a fallback to other invocations.
+        return bool(re.search(r"(?<![\w.-])-Dmaven\.repo\.local(?:=|[\s\"']|$)", argv[2]))
+    return any(arg == _CACHE_OPTION or arg.startswith(_CACHE_OPTION + "=") for arg in argv[1:])
+
+
 def with_workspace_repository(argv: Sequence[str], root: Path) -> list[str]:
     """Supply a cache in the mounted workspace, not the user's Maven home."""
     if not invokes_maven(argv) or any(
@@ -62,9 +70,33 @@ def workspace_maven_script(script: str, root: Path) -> str:
     # host-selected, shell-quoted cache flag after the known executable.
     return clean[:match.end()] + " " + shlex.quote(rewritten[1]) + clean[match.end():]
 
-def maven_environment_blocker(output: str, *, network_isolated: bool) -> tuple[str, str] | None:
+_TERMINAL_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def sandbox_home_cache_blocker(output: str, *, home: str = "") -> tuple[str, str] | None:
+    clean = _TERMINAL_CSI.sub("", output).casefold().replace("\\", "/")
+    root = home.rstrip("/").casefold().replace("\\", "/")
+    denied = any(term in clean for term in (
+        "permission denied", "permissão negada", "accessdeniedexception", "read-only file system",
+    ))
+    if "non-readable settings" in clean or (root and root + "/" in clean and denied):
+        return (
+            "SANDBOX_HOME_CACHE_DENIED",
+            "The build tried to use settings or cache outside its sandbox defaults. "
+            "Use the workspace toolchain profile; never read or copy host credentials. "
+            "An operator can configure a sanitized HTTPS mirror or prepare the offline cache.",
+        )
+    return None
+
+
+def maven_environment_blocker(
+    output: str, *, network_isolated: bool, home: str = "",
+) -> tuple[str, str] | None:
     """Explain Maven environmental failures without treating output as a pass."""
-    lower = output.casefold()
+    blocked = sandbox_home_cache_blocker(output, home=home)
+    if blocked is not None:
+        return blocked
+    lower = _TERMINAL_CSI.sub("", output).casefold()
     path_text = lower.replace("\\", "/")
     if (
         ("required docker toolchain image " in lower and "preload it" in lower)

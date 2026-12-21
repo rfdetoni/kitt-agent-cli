@@ -20,7 +20,7 @@ from kitt.security.authority_snapshot import (
     capture_authority_snapshot,
     validate_authority_snapshot,
 )
-from kitt.tools.process_runner import ProcessResult, ProcessRunner, sanitized_subprocess_env
+from kitt.tools.process_runner import ProcessResult, ProcessRunner, sandbox_subprocess_env
 
 
 _MAX_STDIN_BYTES = 64 * 1024
@@ -109,7 +109,8 @@ class ManagedProcessManager:
     def run_shell(self, argv, *, conversation_id, turn_id, security_context,
                   cwd=None, timeout_seconds=120, sandbox_profile="workspace-write",
                   require_strong_sandbox=False, cancellation=None,
-                  autonomous_git_write=False, prefer_docker_toolchain=False):
+                  autonomous_git_write=False, prefer_docker_toolchain=False,
+                  ephemeral_maven_settings=False):
         """Run one approved script in a conversation-bound managed shell."""
         if len(argv) != 3 or argv[:2] != ["sh", "-c"]:
             raise ValueError("persistent shell requires sh -c and one script")
@@ -140,6 +141,7 @@ class ManagedProcessManager:
                                   require_strong_sandbox=require_strong_sandbox,
                                   autonomous_git_write=autonomous_git_write,
                                   prefer_docker_toolchain=prefer_docker_toolchain,
+                                  ephemeral_maven_settings=ephemeral_maven_settings,
                                   private_shell=True)
                 process_id = info["process_id"]
                 session = self._get(process_id)
@@ -160,12 +162,11 @@ class ManagedProcessManager:
             # the status value while keeping shell state in the parent process.
             status_var = "_kitt_" + token
             script = argv[2]
-            if session.plan.strong and sandbox_profile in {"workspace-write", "workspace-write+network"}:
-                cache_root = (
-                    Path("/workspace") if session.plan.backend in {"docker", "broker"}
-                    else session.plan.host_cwd
-                )
-                script = workspace_maven_script(script, cache_root)
+            if (
+                session.plan.backend in {"docker", "broker"}
+                and sandbox_profile in {"workspace-write", "workspace-write+network"}
+            ):
+                script = workspace_maven_script(script, Path("/workspace"))
             command = ("eval " + shlex.quote(script) + "; " + status_var + "=$?; "
                        + "command printf '\\036KITT_" + token + ":%s\\037' \"$" + status_var + "\" >&8; "
                        + "command printf '\\036KITT_" + token + "\\037' >&9; unset " + status_var + "\n")
@@ -240,6 +241,7 @@ class ManagedProcessManager:
                 sandbox_profile=session.plan.profile, sandbox_backend=session.plan.backend,
                 sandbox_strong=session.plan.strong,
                 sandbox_network_isolated=session.plan.network_isolated,
+                sandbox_reason=session.plan.reason,
             )
 
     def _ledger(self):
@@ -429,6 +431,7 @@ class ManagedProcessManager:
         require_strong_sandbox: bool = False,
         autonomous_git_write: bool = False,
         prefer_docker_toolchain: bool = False,
+        ephemeral_maven_settings: bool = False,
         private_shell: bool = False,
     ) -> dict[str, Any]:
         if self._closed:
@@ -444,13 +447,13 @@ class ManagedProcessManager:
             require_strong=require_strong_sandbox,
             autonomous_git_write=autonomous_git_write,
             prefer_docker_toolchain=prefer_docker_toolchain,
+            **({"ephemeral_maven_settings": True} if ephemeral_maven_settings else {}),
         )
         authority = self._authority(
             security_context,
             sandbox_profile=plan.profile,
         )
-        process_env = sanitized_subprocess_env(env)
-        process_env.update(plan.env_overrides)
+        process_env = sandbox_subprocess_env(plan, env)
         kwargs: dict[str, Any] = {
             "cwd": plan.host_cwd,
             "stdin": subprocess.PIPE,

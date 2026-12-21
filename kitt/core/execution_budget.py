@@ -306,6 +306,14 @@ class ExecutionBudgetLedger:
             bucket = self._stage(stage)
             bucket["tool_calls"] = int(bucket["tool_calls"]) + 1
 
+    def reserve_tool_call_once(self, *, stage: str) -> bool:
+        """Reserve one named host intervention inside the same turn wallet."""
+        with self._lock:
+            if self._stage(stage)["tool_calls"]:
+                return False
+            self.reserve_tool_call(stage=stage)
+            return True
+
     def reserve_subagent(
         self,
         child_agent_id: str,

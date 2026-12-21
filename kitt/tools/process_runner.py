@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import List, Optional
 
 from kitt.core.cancellation import CancellationToken
-from kitt.security.execution_sandbox import ExecutionSandbox, SandboxProfile
+from kitt.security.execution_sandbox import ExecutionSandbox, SandboxPlan, SandboxProfile
+from kitt.security.toolchain_profile import sanitize_toolchain_environment
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class ProcessResult:
     sandbox_backend: str = "none"
     sandbox_strong: bool = False
     sandbox_network_isolated: bool = False
+    sandbox_reason: str = ""
 
 
 _SECRET_ENV_RE = re.compile(
@@ -79,6 +81,14 @@ def sanitized_subprocess_env(extra: Optional[dict[str, str]] = None) -> dict[str
             ):
                 raise PermissionError(f"Refusing secret/injection environment variable: {key}")
             result[key] = value
+    return result
+
+
+def sandbox_subprocess_env(plan: SandboxPlan, extra: dict[str, str] | None = None) -> dict[str, str]:
+    result = sanitized_subprocess_env(extra)
+    if plan.toolchains:
+        sanitize_toolchain_environment(result)
+    result.update(plan.env_overrides)
     return result
 
 
@@ -275,6 +285,7 @@ class ProcessRunner:
         autonomous_git_write: bool = False,
         prefer_docker_toolchain: bool = False,
         preinstalled_toolchain_only: bool = False,
+        ephemeral_maven_settings: bool = False,
     ) -> ProcessResult:
         if (not argv or not isinstance(argv[0], str) or not argv[0]
                 or not all(isinstance(x, str) and "\x00" not in x for x in argv)):
@@ -292,13 +303,13 @@ class ProcessRunner:
             autonomous_git_write=autonomous_git_write,
             prefer_docker_toolchain=prefer_docker_toolchain,
             preinstalled_toolchain_only=preinstalled_toolchain_only,
+            **({"ephemeral_maven_settings": True} if ephemeral_maven_settings else {}),
             timeout_seconds=timeout_seconds,
         )
 
         out_cap = _HeadTailCapture(self.max_output_bytes, self.capture_window_bytes)
         err_cap = _HeadTailCapture(self.max_output_bytes, self.capture_window_bytes)
-        process_env = sanitized_subprocess_env(env)
-        process_env.update(plan.env_overrides)
+        process_env = sandbox_subprocess_env(plan, env)
         kwargs = dict(
             cwd=plan.host_cwd,
             stdin=subprocess.DEVNULL,
@@ -384,4 +395,5 @@ class ProcessRunner:
             sandbox_backend=plan.backend,
             sandbox_strong=plan.strong,
             sandbox_network_isolated=plan.network_isolated,
+            sandbox_reason=plan.reason,
         )

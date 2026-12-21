@@ -6,6 +6,19 @@ from typing import Iterable
 
 
 CONTROL_PLANE_SEGMENTS = frozenset({".kitt"})
+PRIVATE_TOOLCHAIN_CONFIG = ".kitt/toolchain.json"
+PRIVATE_TOOLCHAIN_DIRECTORY = ".kitt/toolchain"
+
+
+def is_private_toolchain_path(value: object) -> bool:
+    raw = str(value or "").casefold()
+    if ".kitt" not in raw:
+        return False
+    parts = PurePosixPath(normalize_workspace_path(raw)).parts
+    return any(
+        first == ".kitt" and second in {"toolchain", "toolchain.json"}
+        for first, second in zip(parts, parts[1:], strict=False)
+    )
 
 
 def normalize_workspace_path(value: object) -> str:

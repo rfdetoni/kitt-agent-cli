@@ -39,7 +39,7 @@ from kitt.security.capabilities import (
     CAP_PROCESS_RUN,
     CAP_REPO_WRITE,
 )
-from kitt.security.control_plane import control_plane_paths
+from kitt.security.control_plane import control_plane_paths, is_private_toolchain_path
 from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
 from kitt.security.workspace_scope import WorkspaceScopeRequired, check_requested_workspace_paths
 from kitt.tools.build_detector import BuildDetector
@@ -427,6 +427,10 @@ class SafeRuntime:
             expected_approval_id if delegated_grant is not None else None
         )
         requested_control_paths = self._requested_control_plane_paths(op, args)
+        if any(is_private_toolchain_path(path) for path in requested_control_paths):
+            return self._result(start, SafeRuntimeResult(
+                False, op, error="KITT toolchain settings are operator-only, not agent files",
+            ))
         control_plane_elevation = bool(
             requested_control_paths
             and CAP_CONTROL_PLANE_WRITE not in capabilities
@@ -1071,7 +1075,10 @@ class SafeRuntime:
         self, args: dict, turn_id: str, security_context,
     ) -> SafeRuntimeResult:
         """Execute model-selected commands ONLY through the trusted sandbox broker."""
+        from kitt.core.execution_budget import ExecutionBudgetExceeded
+        from kitt.domain.maven import is_maven_validation, maven_environment_blocker, sandbox_home_cache_blocker
         from kitt.security.execution_sandbox import SandboxUnavailable
+        from kitt.security.toolchain_profile import MavenSettingsPreparationDenied
 
         accepted = {"argv", "cwd", "timeout_seconds", "network", "shell_session"}
         if not isinstance(args, dict) or set(args) - accepted:
@@ -1086,6 +1093,7 @@ class SafeRuntime:
         shell_session = args.get("shell_session", False)
         if type(shell_session) is not bool or (shell_session and (len(argv) != 3 or argv[:2] != ["sh", "-c"])):
             return SafeRuntimeResult(False, "sandbox.run", error="shell_session requires argv ['sh', '-c', script]")
+        playbook_retry = None
         try:
             timeout = int(args.get("timeout_seconds", 120))
             if not 1 <= timeout <= 3600:
@@ -1110,33 +1118,77 @@ class SafeRuntime:
                 run_process = lambda argv, **options: manager.run_shell(
                     argv, conversation_id=security_context.conversation_id, turn_id=turn_id,
                     security_context=security_context, **options)
-            result = run_process(
-                argv, cwd=requested_cwd,
-                timeout_seconds=timeout,
-                sandbox_profile=(
-                    "workspace-write+network" if args.get("network", False)
-                    else "workspace-write"
+            options = {
+                "cwd": requested_cwd,
+                "timeout_seconds": timeout,
+                "sandbox_profile": (
+                    "workspace-write+network" if args.get("network", False) else "workspace-write"
                 ),
-                require_strong_sandbox=True,
-                autonomous_git_write=True,
-                prefer_docker_toolchain=True,
-                **({"cancellation": self.registry.cancellation_registry.token(turn_id)}
-                   if shell_session and getattr(self.registry, "cancellation_registry", None) is not None and turn_id else {}),
-            )
+                "require_strong_sandbox": True,
+                "autonomous_git_write": True,
+                "prefer_docker_toolchain": True,
+            }
+            tokens = getattr(self.registry, "cancellation_registry", None)
+            if tokens is not None and turn_id:
+                options["cancellation"] = tokens.token(turn_id)
+            try:
+                result = run_process(argv, **options)
+            except MavenSettingsPreparationDenied:
+                # Only an authoritative, pre-Popen exception permits recovery.
+                # Text from a launched build can be spoofed by project code and
+                # cannot establish that a second execution would be harmless.
+                processor = getattr(self.registry, "_processor", None)
+                wallet = getattr(processor, "execution_budgets", {}).get(turn_id)
+                try:
+                    reserved = (
+                        wallet is not None and wallet.remaining_duration_ms() >= 1000
+                        and wallet.reserve_tool_call_once(stage="playbook:maven-settings")
+                    )
+                except ExecutionBudgetExceeded:
+                    reserved = False
+                if not reserved:
+                    return SafeRuntimeResult(
+                        False, "sandbox.run",
+                        error="Workspace Maven settings could not be staged; no command ran.",
+                        metadata={
+                            "failure_kind": "SANDBOX_HOME_CACHE_DENIED",
+                            "remediation_hint": "Repair workspace control-plane permissions and retry.",
+                            "retry_same_command": False,
+                        },
+                    )
+                playbook_retry = {
+                    "kind": "maven-settings", "initial_stage": "before_spawn",
+                    "original_argv_sha256": hashlib.sha256(
+                        json.dumps(argv, separators=(",", ":")).encode(),
+                    ).hexdigest(),
+                    "effective_executable": Path(argv[0]).name,
+                    "effective_settings_source": "host-generated ephemeral settings",
+                    "attempts": 1,
+                }
+                # Bounded by both the original timeout and the reserved turn wallet.
+                remaining = wallet.remaining_duration_ms() // 1000
+                options["timeout_seconds"] = max(1, min(timeout, remaining))
+                result = run_process(argv, **options, ephemeral_maven_settings=True)
+                playbook_retry["returncode"] = result.returncode
         except (ValueError, OSError, PermissionError, SandboxUnavailable) as exc:
+            if playbook_retry is not None:
+                playbook_retry["outcome"] = "not_executed"
+                return SafeRuntimeResult(
+                    False, "sandbox.run", error=str(exc),
+                    metadata={"playbook_retry": playbook_retry, "retry_same_command": False},
+                )
             return SafeRuntimeResult(False, "sandbox.run", error=str(exc))
         # Transaction worktrees have a separate filesystem/index boundary.
         if task is None:
             notify = getattr(self.registry, "note_process_workspace_change", None)
             if notify is not None:
                 notify(argv)
-        from kitt.domain.maven import is_maven_validation, maven_environment_blocker
         from kitt.domain.shell_facade import (
             is_validation_process, shell_command_script, validation_status_is_ambiguous,
         )
 
         success = result.returncode == 0 and not result.timed_out and not result.cancelled
-        error = None if success else "Sandbox command failed; examine returncode and stderr"
+        error = None if success else "Sandbox command failed; inspect the exit status and output"
         metadata = {}
         if success and is_validation_process(argv) and validation_status_is_ambiguous(argv):
             # Report the real shell return code separately. It is not proof
@@ -1148,15 +1200,20 @@ class SafeRuntime:
                 "The shell exited with code 0, but this command can mask build/test failures. "
                 "Run the validation command alone to record its actual exit status."
             )
-        if not success and is_maven_validation(argv, shell_command_script(argv)):
-            blocker = maven_environment_blocker(
-                f"{result.stdout or ''}\n{result.stderr or ''}",
-                network_isolated=bool(getattr(result, "sandbox_network_isolated", False)),
-            )
+        if not success and result.returncode != 0:
+            raw_output = f"{result.stdout or ''}\n{result.stderr or ''}"
+            host_home = str(getattr(getattr(runner, "sandbox", None), "home", ""))
+            if is_maven_validation(argv, shell_command_script(argv)):
+                blocker = maven_environment_blocker(
+                    raw_output, network_isolated=bool(getattr(result, "sandbox_network_isolated", False)),
+                    home=host_home,
+                )
+            else:
+                blocker = sandbox_home_cache_blocker(raw_output, home=host_home)
             if blocker is not None:
                 kind, hint = blocker
-                metadata.update(failure_kind=kind, retry_same_command=False)
-                error = f"{error}. {hint}"
+                metadata.update(failure_kind=kind, remediation_hint=hint, retry_same_command=False)
+                error = hint
         command = argv[0].rsplit("/", 1)[-1].lower()
         stderr = str(result.stderr or "").casefold()
         if not success and command in {"docker", "podman"}:
@@ -1202,8 +1259,11 @@ class SafeRuntime:
         )
         streams = {}
         compacted = False
+        diagnostics = []
+        from kitt.runtime.output_retention import normalize_terminal_output
+
         for name in ("stdout", "stderr"):
-            value = getattr(result, name, "") or ""
+            value = normalize_terminal_output(getattr(result, name, "") or "")
             stream_result = SimpleNamespace(
                 stdout=value if name == "stdout" else "",
                 stderr=value if name == "stderr" else "",
@@ -1218,7 +1278,16 @@ class SafeRuntime:
             )
             if stream_metadata:
                 metadata[f"{name}_optimization"] = stream_metadata
+                for item in stream_metadata.get("compiler_diagnostics", ()):
+                    if len(diagnostics) < 8 and item not in diagnostics:
+                        diagnostics.append(item)
             compacted |= changed
+        if diagnostics:
+            metadata["compiler_diagnostics"] = diagnostics
+        if playbook_retry is not None:
+            metadata["playbook_retry"] = playbook_retry
+        if reason := getattr(result, "sandbox_reason", ""):
+            metadata["sandbox_selection"] = {"backend": result.sandbox_backend, "reason": reason}
         return SafeRuntimeResult(
             success, "sandbox.run",
             data={

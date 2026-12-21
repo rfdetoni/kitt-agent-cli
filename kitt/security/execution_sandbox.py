@@ -18,6 +18,11 @@ from typing import Literal, Sequence
 from kitt.domain.maven import with_workspace_repository, workspace_maven_script
 from kitt.domain.shell_facade import shell_command_script
 from kitt.security.broker_client import EXEC_PREINSTALLED
+from kitt.security.control_plane import PRIVATE_TOOLCHAIN_CONFIG, PRIVATE_TOOLCHAIN_DIRECTORY
+from kitt.security.toolchain_profile import (
+    MavenSettingsPreparationDenied, bubblewrap_toolchain_profile, detect_toolchains,
+)
+from kitt.security.workspace_fs import WorkspaceFileSystem
 
 
 SandboxProfile = Literal[
@@ -83,6 +88,7 @@ class SandboxPlan:
     env_overrides: dict[str, str] = field(default_factory=dict)
     scratch_dir: Path | None = None
     reason: str = ""
+    toolchains: tuple[str, ...] = ()
 
     def metadata(self) -> dict:
         return {
@@ -91,6 +97,7 @@ class SandboxPlan:
             "strong": self.strong,
             "network_isolated": self.network_isolated,
             "reason": self.reason,
+            **({"toolchains": list(self.toolchains)} if self.toolchains else {}),
         }
 
 
@@ -381,6 +388,13 @@ class ExecutionSandbox:
         """Choose an image from fixed catalog, not from model-selected strings."""
         if os.environ.get("KITT_AUTOPILOT_IMAGE"):
             return default_image
+        if tuple(argv) == ("sh",):
+            # The retained shell carries no initial script argv. Reuse
+            # unambiguous workspace manifests, not tool input, for its worker.
+            families = detect_toolchains(cwd, cwd)
+            if len(families) == 1:
+                key = {"maven": "java", "gradle": "gradle", "npm": "node", "cargo": "rust"}[families[0]]
+                return _TOOLCHAIN_IMAGES[key]
         executable = Path(argv[0]).name.lower() if argv else ""
         if executable.startswith("mvnw"):
             executable = "mvn"
@@ -511,6 +525,22 @@ class ExecutionSandbox:
             return "landlock"
         return None
 
+    def toolchain_diagnostic(self) -> dict[str, str]:
+        """Probe existing workers without provisioning an image or touching a cache."""
+        families = detect_toolchains(self.root, self.root)
+        tools = ", ".join(families) if families else "no recognized build manifests"
+        if self._probe_broker() is not None:
+            return {"backend": "broker", "detail": f"Broker available ({tools}); prepare fixed toolchain images before offline verification."}
+        docker = self._probe_docker()
+        if docker is not None:
+            return {"backend": "docker", "detail": f"Local Docker worker available ({tools}); prepare toolchain images before offline verification."}
+        if self._probe_bwrap(network_isolated=True) is not None:
+            return {"backend": "bubblewrap", "detail": f"Broker absent; Bubblewrap uses workspace-only toolchain settings and caches ({tools})."}
+        return {"backend": "unavailable", "detail": (
+            "Enable Bubblewrap user namespaces/AppArmor access or start an approved Docker broker. "
+            + self.bubblewrap_diagnostic(network_isolated=True)
+        )}
+
     def bubblewrap_executable(self, *, network_isolated: bool = False) -> str | None:
         """Return a functional bubblewrap executable path, when available."""
         probe = self._probe_bwrap(network_isolated=network_isolated)
@@ -586,7 +616,11 @@ class ExecutionSandbox:
             ".cargo/credentials",
             ".cargo/credentials.toml",
             ".m2/settings.xml",
+            ".m2/settings-security.xml",
+            ".m2/extensions.xml",
+            ".mavenrc",
             ".gradle/gradle.properties",
+            ".gradle/init.d",
             ".config/pip/pip.conf",
         )
         paths = [self.home / relative for relative in relatives]
@@ -642,8 +676,40 @@ class ExecutionSandbox:
         cwd: Path,
         *,
         autonomous_git_write: bool = False,
+        reason: str = "bubblewrap>=0.12",
+        ephemeral_maven_settings: bool = False,
     ) -> SandboxPlan:
+        control_plane = self.root / ".kitt"
+        if control_plane.is_symlink() or (control_plane.exists() and not control_plane.is_dir()):
+            raise SandboxUnavailable("KITT control-plane path must be a real directory")
+        if profile in {"workspace-write", "workspace-write+network"} and not control_plane.exists():
+            try:
+                WorkspaceFileSystem(self.root).create_directory(".kitt", exist_ok=True)
+            except OSError as exc:
+                raise SandboxUnavailable("Cannot protect the workspace control-plane directory") from exc
         scratch = self._scratch()
+        network_isolated = profile == "workspace-write"
+        toolchains = (
+            detect_toolchains(self.root, cwd, argv)
+            if profile in {"workspace-write", "workspace-write+network"} else ()
+        )
+        temp_dir = scratch
+        toolchain_mounts: list[str] = []
+        toolchain_env: dict[str, str] = {}
+        if toolchains:
+            try:
+                temp_dir = scratch / "tmp"
+                temp_dir.mkdir(mode=0o700)
+                toolchain_mounts, toolchain_env = bubblewrap_toolchain_profile(
+                    self.root, scratch, argv, toolchains, network_isolated=network_isolated,
+                    ephemeral_maven_settings=ephemeral_maven_settings,
+                )
+            except MavenSettingsPreparationDenied:
+                shutil.rmtree(scratch, ignore_errors=True)
+                raise
+            except (ValueError, OSError) as exc:
+                shutil.rmtree(scratch, ignore_errors=True)
+                raise SandboxUnavailable(f"Cannot prepare workspace toolchain profile: {exc}") from exc
         wrapped = [
             executable,
             "--die-with-parent",
@@ -670,7 +736,6 @@ class ExecutionSandbox:
         # files hidden behind the new /run tmpfs need to be reintroduced.
         # Binding /etc/resolv.conf to itself is invalid when it is a symlink
         # (Ubuntu/systemd-resolved): Bubblewrap rejects symlink destinations.
-        network_isolated = profile == "workspace-write"
         if not network_isolated:
             self._append_resolver_mounts(
                 wrapped,
@@ -682,7 +747,7 @@ class ExecutionSandbox:
                 masked_root=Path("/run"),
             )
 
-        self._append_sequence(wrapped, "--bind", str(scratch), str(scratch))
+        self._append_sequence(wrapped, "--bind", str(temp_dir), str(temp_dir))
 
         if network_isolated:
             wrapped.append("--unshare-net")
@@ -710,12 +775,25 @@ class ExecutionSandbox:
                     wrapped, "--ro-bind", str(protected), str(protected)
                 )
 
+        # Prevent arbitrary shell programs from reading the operator source
+        # or original generated settings even though .kitt is already ro.
+        private_config = self.root / PRIVATE_TOOLCHAIN_CONFIG
+        private_dir = self.root / PRIVATE_TOOLCHAIN_DIRECTORY
+        if private_config.is_symlink() or private_dir.is_symlink():
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise SandboxUnavailable("Toolchain operator paths cannot be symlinks")
+        if private_config.exists():
+            self._append_sequence(wrapped, "--ro-bind", "/dev/null", str(private_config))
+        if private_dir.is_dir():
+            self._append_sequence(wrapped, "--tmpfs", str(private_dir))
+
         # Environment scrubbing prevents variable-based credential leakage;
         # these masks additionally block direct filesystem reads of common host
         # credentials/browser profiles from arbitrary interpreters.
         for sensitive in self._sensitive_host_paths():
             self._mask_private_path(wrapped, sensitive)
 
+        wrapped.extend(toolchain_mounts)
         wrapped.extend(["--chdir", str(cwd), "--", *argv])
         return SandboxPlan(
             argv=wrapped,
@@ -725,12 +803,14 @@ class ExecutionSandbox:
             network_isolated=network_isolated,
             host_cwd=self.root,
             env_overrides={
-                "TMPDIR": str(scratch),
-                "TMP": str(scratch),
-                "TEMP": str(scratch),
+                "TMPDIR": str(temp_dir),
+                "TMP": str(temp_dir),
+                "TEMP": str(temp_dir),
+                **toolchain_env,
             },
             scratch_dir=scratch,
-            reason="bubblewrap>=0.12",
+            reason=reason,
+            toolchains=toolchains,
         )
 
     def _landlock_plan(
@@ -786,6 +866,7 @@ class ExecutionSandbox:
         autonomous_git_write: bool = False,
         prefer_docker_toolchain: bool = False,
         preinstalled_toolchain_only: bool = False,
+        ephemeral_maven_settings: bool = False,
         timeout_seconds: int = 120,
     ) -> SandboxPlan:
         target = profile or self.default_profile
@@ -851,9 +932,15 @@ class ExecutionSandbox:
 
         bwrap = self._probe_bwrap(network_isolated=target == "workspace-write")
         if bwrap is not None:
+            reason = "bubblewrap>=0.12"
+            if prefer_docker_toolchain:
+                reason += ";broker-unavailable"
+                if docker is None:
+                    reason += ";docker-worker-unavailable-or-image-not-prepared"
             return self._bwrap_plan(
-                bwrap[0], target, sandbox_argv(self.root), cwd_path,
-                autonomous_git_write=autonomous_git_write,
+                bwrap[0], target, argv, cwd_path,
+                autonomous_git_write=autonomous_git_write, reason=reason,
+                ephemeral_maven_settings=ephemeral_maven_settings,
             )
 
         docker = docker if docker is not None else self._probe_docker()

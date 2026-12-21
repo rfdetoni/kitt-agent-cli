@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any, Iterable
 
+from kitt.security.control_plane import is_private_toolchain_path
 from kitt.tools.process_runner import ProcessRunner
 
 
@@ -38,6 +39,8 @@ class SemgrepAdapter:
             target.relative_to(self.root)
         except ValueError as exc:
             raise PermissionError(f"Semgrep path escapes workspace: {raw}") from exc
+        if is_private_toolchain_path(target.relative_to(self.root)):
+            raise PermissionError("KITT toolchain settings are operator-only, not agent files")
         return target
 
     def _config(self, config_path: str | None) -> Path:

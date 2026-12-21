@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List
 
 from kitt.domain.maven import MAVEN_CACHE_DIR
+from kitt.security.toolchain_profile import TOOLCHAIN_CACHE_DIR
 from kitt.security.workspace_fs import WorkspaceFileStat, WorkspaceFileSystem
 
 MANIFEST_NAMES = {
@@ -27,7 +28,7 @@ MANIFEST_NAMES = {
 MANIFEST_SUFFIXES = {".sln": "dotnet", ".csproj": "dotnet", ".fsproj": "dotnet"}
 IGNORED_DIRS = {
     ".git", ".kitt", ".venv", "venv", "node_modules", "target", "build",
-    "dist", "__pycache__", ".pytest_cache", MAVEN_CACHE_DIR,
+    "dist", "__pycache__", ".pytest_cache", MAVEN_CACHE_DIR, TOOLCHAIN_CACHE_DIR,
 }
 IGNORED_EXTS = {
     ".pyc", ".pyo", ".pyd", ".so", ".dll", ".exe", ".bin", ".zip",

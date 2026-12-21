@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from kitt.domain.shell_facade import readonly_shell_progress_key, shell_command_script
+from kitt.security.control_plane import is_private_toolchain_path
 
 
 EXTERNAL_WRITE = "external_file_write"
@@ -71,6 +72,8 @@ def require_workspace_path(root: Path, value: object, *, cwd: Path | None = None
     candidate = Path(os.path.abspath((cwd or root) / path))
     if not candidate.is_relative_to(root):
         raise WorkspaceScopeRequired(value)
+    if is_private_toolchain_path(candidate.relative_to(root)):
+        raise PermissionError("KITT toolchain settings are operator-only, not agent files")
 
 
 def check_requested_workspace_paths(root: Path, operation: str, args: dict[str, Any]) -> None:

@@ -98,6 +98,10 @@ class ContextHandleResolver:
             relative = str(target.relative_to(self.root))
         except ValueError as exc:
             raise ValueError(f"Path escape blocked for handle: '{rel_path}'") from exc
+        from kitt.security.control_plane import is_private_toolchain_path
+
+        if is_private_toolchain_path(relative):
+            raise PermissionError("KITT toolchain settings are operator-only, not agent files")
         if security_context is not None:
             security_context.assert_path_allowed(relative)
         if not target.is_file():

@@ -11,7 +11,7 @@ from kitt.security.context import ExecutionSecurityContext
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
 from kitt.domain.maven import invokes_maven, is_maven_validation
 from kitt.domain.shell_facade import (
-    is_environment_discovery_script, is_readonly_shell_script, is_version_or_local_port_probe,
+    is_environment_discovery_script, is_version_or_local_port_probe,
     readonly_shell_progress_key, shell_command_script,
 )
 from kitt.prompts import HOST_MESSAGE_MARKER

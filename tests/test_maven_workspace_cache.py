@@ -51,10 +51,14 @@ def test_direct_maven_cache_is_inside_existing_writable_workspace(
     ro = sandbox.plan(["mvn", "-o", "test"], workspace, profile="read-only", require_strong=True)
     try:
         assert plan.network_isolated
-        root = target or workspace
-        assert plan.argv[-4:] == ["mvn", f"-Dmaven.repo.local={root / MAVEN_CACHE_DIR / 'repository'}", "-o", "test"]
+        if backend == "bubblewrap":
+            assert plan.argv[-3:] == ["mvn", "-o", "test"]
+            assert "-Dmaven.repo.local=/tmp/kitt-maven-repository" in plan.env_overrides["MAVEN_ARGS"]
+            assert (workspace / MAVEN_CACHE_DIR / "repository").is_dir()
+        else:
+            assert plan.argv[-4:] == ["mvn", f"-Dmaven.repo.local={target / MAVEN_CACHE_DIR / 'repository'}", "-o", "test"]
+            assert not (workspace / MAVEN_CACHE_DIR).exists()
         assert ro.argv[-3:] == ["mvn", "-o", "test"]
-        assert not (workspace / MAVEN_CACHE_DIR).exists()
     finally:
         sandbox.cleanup(plan)
         sandbox.cleanup(ro)
@@ -161,9 +165,10 @@ def test_host_verifier_uses_same_offline_cache_for_compile_and_tests(backend, tm
         assert all(request["op"] == "exec-preinstalled" for request in requests)
         maven_commands = [request["argv"] for request in requests]
         cache = Path("/workspace") / MAVEN_CACHE_DIR / "repository"
+    prefix = ["mvn"] if backend == "bubblewrap" else ["mvn", f"-Dmaven.repo.local={cache}"]
     assert maven_commands == [
-        ["mvn", f"-Dmaven.repo.local={cache}", "-o", "-q", "-DskipTests", "compile"],
-        ["mvn", f"-Dmaven.repo.local={cache}", "-o", "-q", "test"],
+        [*prefix, "-o", "-q", "-DskipTests", "compile"],
+        [*prefix, "-o", "-q", "test"],
     ]
 
 

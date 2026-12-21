@@ -56,7 +56,7 @@ def _record_provider_prefix(host, scope, messages):
         observations[scope] = current
     if previous is None:
         return None
-    for index, pair in enumerate(zip(previous, current)):
+    for index, pair in enumerate(zip(previous, current, strict=False)):
         if pair[0] != pair[1]:
             return index
     return len(current) if len(current) < len(previous) else None

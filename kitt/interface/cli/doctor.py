@@ -171,6 +171,14 @@ class DoctorCheck:
         except Exception:
             results.append(_check("Local Ollama Endpoint", "UNAVAILABLE", "Not running on 127.0.0.1:11434", status="INFO"))
 
+        from kitt.security.execution_sandbox import ExecutionSandbox
+        sandbox = ExecutionSandbox(self.root_path).toolchain_diagnostic()
+        results.append(_check(
+            "Project Toolchain Sandbox",
+            "DEGRADED" if sandbox["backend"] == "unavailable" else "AVAILABLE",
+            sandbox["detail"],
+        ))
+
         for module, name in (("kitt.daemon", "KITT Assistant Runtime"), ("kitt.remote", "KITT Remote Runtime"), ("kitt.evals", "KITT Evals"), ("kitt.evolution", "KITT Evolution"), ("kitt_native", "KITT Toolbox Native Wheel")):
             results.append(self._module_state(module, name))
 

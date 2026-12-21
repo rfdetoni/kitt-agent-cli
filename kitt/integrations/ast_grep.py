@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Iterable
 
+from kitt.security.control_plane import is_private_toolchain_path
 from kitt.tools.process_runner import ProcessRunner
 
 
@@ -36,6 +37,8 @@ class AstGrepAdapter:
             relative = target.relative_to(self.root)
         except ValueError as exc:
             raise PermissionError(f"ast-grep path escapes workspace: {raw}") from exc
+        if is_private_toolchain_path(relative):
+            raise PermissionError("KITT toolchain settings are operator-only, not agent files")
         return relative.as_posix() or "."
 
     def search(
