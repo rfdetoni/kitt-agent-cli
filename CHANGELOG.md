@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.5.3 — shell progress and Maven validation fixes
+
+- Stop unchanged shell discovery loops, including reads with merged stderr.
+- Reject compound shell statuses as proof of successful build/test validation.
+- Keep Maven dependencies in a writable workspace cache without changing sandbox policy.
+
 ## 2.5.2 — role-aware context and validation workers
 
 - Route scoped discovery and verification children to the configured context and validation profiles, and keep implementation on development profiles.
