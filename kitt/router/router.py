@@ -34,7 +34,7 @@ _PROFILE_FIELDS = {
     "backend", "model", "base_url", "api_key", "credential_ref", "protocol",
     "context_window", "max_output_tokens", "temperature", "supports_tools",
     "supports_json", "supports_grammar", "supports_prompt_cache", "keep_alive", "top_p", "repeat_penalty", "seed", "think", "discovered_context_window", "supports_thinking", "quantization", "request_timeout_seconds",
-    "enforce_local_limits",
+    "enforce_local_limits", "tier", "action_rounds_think_off", "trust_local_network",
 }
 
 
@@ -215,6 +215,13 @@ class TaskRouter:
                         item[_f] = None
                 if item.get("think") is not None and not isinstance(item.get("think"), bool):
                     item["think"] = None
+                tier = item.get("tier")
+                item["tier"] = tier if isinstance(tier, str) and tier in (
+                    "tiny", "small", "medium"
+                ) else None
+                think_off = item.get("action_rounds_think_off")
+                item["action_rounds_think_off"] = think_off if type(think_off) is bool else None
+                item["trust_local_network"] = item.get("trust_local_network") is True
                 # Grammar promotion is a discovered capability; only a
                 # literal true in config may carry it.
                 item["supports_grammar"] = item.get("supports_grammar") is True
@@ -249,6 +256,9 @@ class TaskRouter:
                     "repeat_penalty": item.get("repeat_penalty"),
                     "seed": item.get("seed"),
                     "think": item.get("think"),
+                    "tier": item["tier"],
+                    "action_rounds_think_off": item["action_rounds_think_off"],
+                    "trust_local_network": item["trust_local_network"],
                     "discovered_context_window": item.get("discovered_context_window"),
                     "supports_thinking": item.get("supports_thinking") is True,
                     "quantization": item.get("quantization"),
@@ -332,6 +342,9 @@ class TaskRouter:
                 "repeat_penalty": getattr(profile, "repeat_penalty", None),
                 "seed": getattr(profile, "seed", None),
                 "think": getattr(profile, "think", None),
+                "tier": profile.tier,
+                "action_rounds_think_off": profile.action_rounds_think_off,
+                "trust_local_network": profile.trust_local_network is True,
                 "discovered_context_window": getattr(profile, "discovered_context_window", None),
                 "supports_thinking": getattr(profile, "supports_thinking", False) is True,
                 "quantization": getattr(profile, "quantization", None),

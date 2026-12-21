@@ -3,6 +3,7 @@ from __future__ import annotations
 from kitt.adapters.providers.call_contract import call_contract
 
 import base64
+import hashlib
 import threading
 import json
 import re
@@ -12,6 +13,7 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional
 
 from kitt.domain.tokens import TokenCounter
+from kitt.domain.local_model import is_local_profile
 from kitt.application.project_budget import PromptBudget
 from kitt.application.token_ledger import TokenLedger
 from kitt.core.calibration_store import CalibrationStore, calibration_key
@@ -35,6 +37,29 @@ from kitt.domain.shell_facade import shell_wire_enabled
 from kitt.tools.safe_python import PYTHON_TOOL_CALL_OPEN
 from kitt.adapters.providers.http_security import TransportCancellation
 from kitt_protocol import KittRequestMetadata
+
+
+_PREFIX_OBSERVATIONS_LOCK = threading.Lock()
+
+
+def _record_provider_prefix(host, scope, messages):
+    """Compare exact ordered message digests without retaining user content."""
+    current = tuple(hashlib.sha256(
+        json.dumps(message, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                   default=str).encode("utf-8")
+    ).digest() for message in messages[:256])
+    with _PREFIX_OBSERVATIONS_LOCK:
+        observations = host.__dict__.setdefault("_provider_prefix_observations", {})
+        previous = observations.pop(scope, None)
+        if len(observations) >= 64:
+            observations.pop(next(iter(observations)))
+        observations[scope] = current
+    if previous is None:
+        return None
+    for index, pair in enumerate(zip(previous, current)):
+        if pair[0] != pair[1]:
+            return index
+    return len(current) if len(current) < len(previous) else None
 
 
 class TurnModelMixin:
@@ -284,6 +309,13 @@ class TurnModelMixin:
         cache_observation_recorded = False
         calibration_recorded = False
         is_proxy = _reverse_proxy_identity(profile) is not None
+        divergent_message = None
+        if not is_proxy and is_local_profile(profile) and (session_key or conversation_id):
+            divergent_message = _record_provider_prefix(
+                self, (session_key or conversation_id, self._calibration_key(profile)),
+                ([{"role": "system", "content": system_prompt.strip()}] if system_prompt else [])
+                + list(wire_messages),
+            )
         token_ledger = None if is_proxy else self._calibrated_token_ledger(profile, conversation_id)
         schema_text = (
             ""
@@ -318,10 +350,12 @@ class TurnModelMixin:
                             getattr(profile, "quantization", "") or ""
                         ),
                     }, turn_id=turn_id, source="model-usage")
-            provider_usage.clear()
             provider_usage.update(dict(usage))
+            measured = provider_usage.get("prompt_tokens", measured)
             cached_tokens = self._cached_prompt_tokens(provider_usage)
-            if cached_tokens is not None and not cache_observation_recorded:
+            timings = provider_usage.get("timings", {})
+            timings = timings if isinstance(timings, dict) else {}
+            if (cached_tokens is not None or timings) and not cache_observation_recorded:
                 cache_observation_recorded = True
                 prefix_tokens = 0
                 segments = (context_envelope or {}).get("segments")
@@ -348,8 +382,14 @@ class TurnModelMixin:
                             "prompt_tokens": measured,
                             "completion_tokens": provider_usage.get("completion_tokens"),
                             "new_prefill_tokens": (measured - cached_tokens
-                                if type(measured) is int and 0 <= cached_tokens <= measured else None),
-                            "timings": provider_usage.get("timings", {}),
+                                if type(measured) is int and cached_tokens is not None
+                                and 0 <= cached_tokens <= measured else None),
+                            "prompt_n": timings.get("prompt_n"),
+                            "cache_n": timings.get("cache_n"),
+                            "prompt_ms": timings.get("prompt_ms"),
+                            "ttft_ms": provider_usage.get("ttft_ms"),
+                            "first_divergent_message_index": divergent_message,
+                            "timings": timings,
                             "request_id": request_id,
                             "prefix_tokens": prefix_tokens,
                             "route": route,
@@ -803,6 +843,10 @@ class TurnModelMixin:
         routed_name, routed_profile = self.router.resolve_profile_for_task(task_route)
         configured_exe_name, configured_exe = self.router.resolve_profile_for_task("code-generation")
         explicit_client_profile = getattr(self.execution_client, "profile", None)
+        local_lan_route = any(
+            getattr(profile, "trust_local_network", False) is True
+            for profile in (routed_profile, configured_exe, explicit_client_profile)
+        )
         llm_first_profile = (
             explicit_client_profile
             if _reverse_proxy_identity(explicit_client_profile) is not None
@@ -812,7 +856,7 @@ class TurnModelMixin:
             if _reverse_proxy_identity(configured_exe) is not None
             else None
         )
-        if llm_first_profile is not None:
+        if llm_first_profile is not None and not local_lan_route:
             policy_mode = str(getattr(getattr(self, "egress_policy", None), "mode", "") or getattr(self.config, "privacy_mode", "hybrid_redacted"))
             if policy_mode in {"offline", "local_only"}:
                 raise PermissionError("Reverse proxy performs remote processing and is blocked by the privacy policy")
@@ -851,6 +895,13 @@ class TurnModelMixin:
         )
         caps = self._routing_capabilities()
         privacy_mode = getattr(self.config, "privacy_mode", "hybrid_redacted")
+        if local_lan_route:
+            # Protect the selected LAN binding from generative routing to
+            # a cloud profile before (and separately from) provider retry.
+            privacy_mode = "local_only"
+            caps = {name: cap for name, cap in caps.items() if cap.is_local}
+            if explicit_client_profile is not None and not is_local_profile(explicit_client_profile):
+                return None, None, None, "Explicit remote execution client conflicts with LAN-local routing."
         # Advisor-only models are never generative candidates.
         route_settings = getattr(self.router.config, "routing", {})
         caps.pop("decision", None)
@@ -895,9 +946,13 @@ class TurnModelMixin:
         fallback_profile = routed_profile if exe_profile_name == routed_name else configured_exe
         exe_profile = self.router.config.profiles.get(exe_profile_name, fallback_profile)
         if exe_profile:
-            desired_output = max(
-                exe_profile.max_output_tokens,
-                min(4096, max(1024, exe_profile.context_window // 2)),
+            from kitt.domain.local_model import effective_max_output_tokens
+
+            desired_output = (
+                effective_max_output_tokens(exe_profile)
+                if getattr(exe_profile, "tier", None) in ("tiny", "small", "medium")
+                else max(exe_profile.max_output_tokens,
+                         min(4096, max(1024, exe_profile.context_window // 2)))
             )
             safe_output = min(
                 desired_output,

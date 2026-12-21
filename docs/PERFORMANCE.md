@@ -1127,9 +1127,10 @@ contract did not measurably raise format errors in the mock. A live
 tiny model could still behave differently; that needs a real-model
 eval, not this mock.
 
-Economic warm: a session preload (one minimal call to the loopback
-local backend) fires in the background while the first turn assembles
-context, only when the documented token-equivalent economics pay:
+Economic warm: a session preload (one minimal loopback or explicitly
+trusted LAN request) starts in the background after the first turn's
+host-only frozen prefix is assembled, only when the documented
+token-equivalent economics pay:
 `expected_miss = miss_probability × prefix_tokens` must beat
 `warm_cost = 32 + (1 − use_probability) × prefix_tokens`
 (`warm_decision` in `domain/local_model.py`; cold session defaults
@@ -1143,12 +1144,10 @@ servers receive a 1-token ping carrying only the host frozen prefix
 (if supplied) as system content, with `cache_prompt` and the pinned
 `id_slot` when the server is proven llama.cpp. No user content is ever
 sent, the timeout is 2 s, the call runs on a daemon thread, and every
-failure is silent — the first turn simply pays the miss it would have
-paid anyway. Honest limit: the turn-path trigger passes no prefix
-text (the frozen prefix is assembled after the trigger point), so on
-llama.cpp the warm allocates/loads and pins the slot but does not
-prefill the exact frozen prefix; callers that already hold the prefix
-can pass `prefix_text`/`prefix_tokens` to `warm_session_cache`.
+failure is silent. Warm races the first inference request deliberately,
+so a residency or TTFT gain is not guaranteed. The host portion of the
+first request is shared; chat-template wrappers, tools and live
+messages can still create a prefix boundary.
 
 Approval pinning: the F2 client hold/release is now wired in the core.
 Creating a pending approval (both the tool-approval and the

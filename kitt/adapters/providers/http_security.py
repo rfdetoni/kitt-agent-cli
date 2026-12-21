@@ -11,6 +11,7 @@ import re
 import ssl
 import urllib.error
 import urllib.request
+import urllib.parse
 from typing import Any
 
 DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -547,6 +548,14 @@ def secure_urlopen(
 ):
     token = _ACTIVE_CANCELLATION.get()
     if token: token.check()
+    # A literal private/link-local model origin must never inherit an
+    # environment proxy: the proxy could otherwise receive workspace data.
+    if not local_only:
+        from kitt.domain.local_model import is_lan_ip
+
+        url = request.full_url if isinstance(request, urllib.request.Request) else request
+        if isinstance(url, str):
+            local_only = is_lan_ip(urllib.parse.urlsplit(url).hostname or "")
     if context is not None:
         if not isinstance(context, ssl.SSLContext) or context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
             raise ValueError("TLS SSLContext must enforce certificate verification and hostname checks")

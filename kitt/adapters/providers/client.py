@@ -18,6 +18,7 @@ from kitt.adapters.providers.privacy import profile_processing_is_local
 from typing import Callable, Dict, Generator, List, Optional, TypeAlias
 
 from kitt.domain.entities import ModelProfile
+from kitt.domain.local_model import is_trusted_lan_profile
 from kitt.adapters.observability.logging import TRACE_LEVEL, summarize_trace_messages, summarize_trace_text, trace_event
 from kitt_protocol import (
     AGENT_CONTRACT_HEADER,
@@ -32,6 +33,7 @@ from kitt.adapters.providers.endpoint_security import (
     resolve_endpoint_credential,
 )
 from kitt.domain.providers import (
+    ProviderAuthError,
     ProviderConnectionError,
     ProviderRateLimitError,
     ProviderError,
@@ -331,7 +333,7 @@ class LLMClient:
                     retry_timeouts=False,
                 ))
             elif profile_processing_is_local(profile):
-                # A loopback server that refuses the connection is down, not
+                # A trusted local server that refuses the connection is down, not
                 # rate-limited: the cloud default (10 retries, delays up to
                 # 60 s) burns ~4 minutes before surfacing that fact, per
                 # call. Two short retries still cover a startup race.
@@ -389,16 +391,11 @@ class LLMClient:
     })
 
     def _localish_endpoint(self, backend: str, base_url: str) -> bool:
-        """Local(-ish) server endpoint eligible for native discovery.
-
-        Explicit local backends qualify on any endpoint the user
-        configured; unknown/custom backends only on loopback, so a
-        cloud profile can never be probed or slot-scoped by accident.
-        """
-        if backend in self._NON_LLAMA_LOCAL_BACKENDS or backend in self._CLOUD_BACKENDS:
+        """Native discovery is automatic only on loopback; LAN is explicit."""
+        protocol = (self.profile.protocol or "").strip().lower()
+        if (backend in self._NON_LLAMA_LOCAL_BACKENDS or backend in self._CLOUD_BACKENDS
+                or protocol in {"rustingstrata", "kitt-inference"}):
             return False
-        if backend in {"llamacpp", "llama.cpp", "local", "localai"}:
-            return True
         try:
             host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
         except ValueError:
@@ -408,10 +405,63 @@ class LLMClient:
         import ipaddress
 
         try:
-            ip = ipaddress.ip_address(host)
-            return ip.is_loopback or (ip.is_private and not ip.is_link_local)
+            if ipaddress.ip_address(host).is_loopback:
+                return True
         except ValueError:
             return False
+        return is_trusted_lan_profile(self.profile)
+
+    @staticmethod
+    def discover_lan_profile(profile, *, api_key=None, policy=None):
+        """Read bounded /props once per endpoint TTL, after user-local trust."""
+        if not is_trusted_lan_profile(profile):
+            if getattr(profile, "trust_local_network", False) is True:
+                raise ProviderAuthError(
+                    "trust_local_network requires a literal RFC1918/link-local "
+                    "endpoint and a supported local backend/protocol"
+                )
+            return profile
+        backend = profile.backend.strip().lower()
+        if backend not in {"rustingstrata", "strata", "llamacpp", "llama.cpp", "local", "localai"}:
+            return profile
+        from dataclasses import replace
+        from kitt.adapters.providers.backends.local_server import probe_llamacpp
+
+        origin_policy = policy if policy is not None else ProviderEndpointTrustStore()
+        origin_policy.assert_trusted(backend, profile.base_url)
+        if policy is None and api_key is None:
+            api_key = resolve_endpoint_credential(
+                ProviderAuthService(), backend, profile.base_url,
+                credential_ref=profile.credential_ref, raw_secret=profile.api_key,
+                policy=origin_policy,
+            )
+        props = probe_llamacpp(profile.base_url, api_key)
+        # Strata speaks /props but its automatic cache does not implement
+        # llama.cpp cache_prompt/id_slot. Use schema first or the text route;
+        # the adapter, never llama.cpp, handles the GBNF fallback.
+        if backend in {"rustingstrata", "strata"}:
+            from kitt.adapters.providers.backends.rustingstrata import strata_hybrid_model
+
+            return replace(
+                profile,
+                supports_json=props is not None,
+                supports_grammar=props is not None,
+                supports_tools=props is not None and profile.supports_tools,
+                supports_thinking=profile.supports_thinking or strata_hybrid_model(profile.model),
+                discovered_context_window=(
+                    props.context_window if props and props.model_id == profile.model
+                    else profile.discovered_context_window
+                ),
+                quantization=(
+                    props.quantization if props and props.model_id == profile.model
+                    else profile.quantization
+                ),
+            )
+        if props is None:
+            return profile
+        return replace(profile, supports_json=True, supports_grammar=True,
+                       discovered_context_window=props.context_window or profile.discovered_context_window,
+                       quantization=props.quantization or profile.quantization)
 
     def _conversation_key(self, session_key, request_metadata=None):
         scope = session_key or (request_metadata or {}).get("conversation_id")
@@ -449,7 +499,7 @@ class LLMClient:
 
         One minimal call, only when ``warm_decision`` says the expected
         first-turn miss cost beats the warm cost, only for loopback
-        local profiles, at most once per session per residency window.
+        or explicitly trusted LAN profiles, once per session per residency window.
         Never sends user content: Ollama gets the documented empty-prompt
         model load with extended ``keep_alive``; OpenAI-compatible local
         servers get a 1-token ping whose only substantive content is
@@ -507,6 +557,10 @@ class LLMClient:
             if not decision.should_warm:
                 return result
             with _WARM_LOCK:
+                latest = _WARMED_SESSIONS.get(session_id)
+                if latest is not None and now - latest < _WARM_RESIDENCY_SECONDS:
+                    result["reason"] = "already warmed this session"
+                    return result
                 for registry, key in ((_WARMED_SESSIONS, session_id),
                                       (_WARMED_MODELS, model_key)):
                     if key not in registry and len(registry) >= _MAX_WARMED:
@@ -567,7 +621,7 @@ class LLMClient:
                 ]
             except Exception:
                 return
-            if _ids and self.profile.model in _ids and self.profile.model != _ids[0]:
+            if not _ids or self.profile.model != _ids[0]:
                 return
         if backend == "ollama" or (
                 self.profile.protocol or "").strip().lower() == "ollama-chat":
@@ -590,6 +644,7 @@ class LLMClient:
             }
             if backend in {"rustingstrata", "strata"}:
                 payload["reasoning_effort"] = "none"
+                payload["chat_template_kwargs"] = {"enable_thinking": False, "preserve_thinking": True}
             if self._localish_endpoint(backend, base_url):
                 from kitt.adapters.providers.backends.local_server import (
                     acquire_slot, probe_llamacpp,
@@ -652,7 +707,7 @@ class LLMClient:
         any) provides it is an adapter detail. Fail-safe to None.
         """
         backend = str(getattr(profile, "backend", "") or "").strip().lower()
-        if backend == "kitt-inference":
+        if backend == "kitt-inference" or not profile_processing_is_local(profile):
             return None
         if backend not in {"llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai"} and not getattr(
                 profile, "supports_grammar", False):
@@ -676,7 +731,9 @@ class LLMClient:
                         raw_secret=api_key,
                     )
                 except Exception:
-                    api_key = None
+                    return None
+            if is_trusted_lan_profile(profile):
+                ProviderEndpointTrustStore().assert_trusted(backend, base_url)
             return exact_token_counter(
                 base_url or None,
                 api_key=api_key,
@@ -931,6 +988,11 @@ class LLMClient:
             if provider_desc and provider_desc.base_url:
                 base_url = provider_desc.base_url.strip()
 
+        if getattr(self.profile, "trust_local_network", False) is True and not is_trusted_lan_profile(self.profile):
+            raise ProviderAuthError(
+                "trust_local_network requires a literal RFC1918/link-local "
+                "endpoint and a supported local backend/protocol"
+            )
         api_key = resolve_endpoint_credential(
             self.auth_service,
             backend,
@@ -939,6 +1001,10 @@ class LLMClient:
             raw_secret=self.profile.api_key,
             policy=self.endpoint_policy,
         )
+        effective_profile = self.profile
+        if getattr(self.profile, "trust_local_network", False) is True:
+            effective_profile = self.discover_lan_profile(
+                self.profile, api_key=api_key, policy=self.endpoint_policy)
         base_url_lower = base_url.lower()
         url_path = urllib.parse.urlsplit(base_url_lower).path.rstrip("/")
         is_explicit_openai_path = (
@@ -1048,9 +1114,9 @@ class LLMClient:
         # Generic local backend that is actually llama.cpp: a validated
         # native probe promotes grammar/JSON capability for this request
         # (fail-safe: no answer, no promotion, previous route stands).
-        effective_profile = self.profile
         if (
             not is_kitt_proxy
+            and not is_trusted_lan_profile(effective_profile)
             and not getattr(self.profile, "supports_grammar", False)
             and (tool_definitions or _caller_response_schema)
             and self._localish_endpoint(backend, base_url)

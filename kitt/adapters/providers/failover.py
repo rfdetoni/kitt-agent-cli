@@ -139,8 +139,9 @@ class FailoverLLMClient:
     def _candidates(self):
         primary_backend = str(getattr(self.profile, "backend", "") or "").strip().lower()
         primary_protocol = str(getattr(self.profile, "protocol", "") or "").strip().lower()
-        if primary_backend == "kitt-inference" or primary_protocol == "kitt-inference":
-            # Never fail over implicitly from KITT Inference to SaaS or another origin.
+        if (primary_backend == "kitt-inference" or primary_protocol == "kitt-inference"
+                or getattr(self.profile, "trust_local_network", False) is True):
+            # Explicit local processing must not silently send the same prompt to another origin.
             return [self.profile]
         # Configured profiles are not endpoint authorization. An untrusted
         # fallback must not mask the selected provider's connection error.

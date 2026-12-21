@@ -22,8 +22,58 @@ DEFAULT_MAX_OUTPUT_TOKENS = 1200  # historical ModelProfile default
 DEFAULT_LOCAL_KEEP_ALIVE = "10m"
 
 
+_LAN_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10",
+))
+# Link-local ranges reserved for common cloud metadata and task credentials.
+_METADATA_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "169.254.169.0/24", "169.254.170.0/24",
+))
+_LAN_PROTOCOLS = {
+    "ollama": {"", "ollama-chat", "ollama-generate"},
+    "llamacpp": {"", "llamacpp", "openai-chat-completions", "openai-compatible"},
+    "llama.cpp": {"", "llamacpp", "openai-chat-completions", "openai-compatible"},
+    "rustingstrata": {"", "rustingstrata"},
+    "strata": {"", "rustingstrata"},
+    **{key: {"", "openai-chat-completions", "openai-compatible"}
+       for key in ("local", "localai", "lmstudio", "vllm")},
+}
+
+
+def is_lan_ip(host: str) -> bool:
+    """Only literal private/link-local addresses, not DNS, special or metadata."""
+    if "%" in host:
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (any(address in network for network in _LAN_NETWORKS)
+            and not any(address in network for network in _METADATA_NETWORKS))
+
+
+def is_trusted_lan_profile(profile: Any) -> bool:
+    """Eligible opt-in, not endpoint authorization (the transport also checks trust)."""
+    if getattr(profile, "trust_local_network", False) is not True:
+        return False
+    backend = str(getattr(profile, "backend", "") or "").strip().lower()
+    protocol = str(getattr(profile, "protocol", "") or "").strip().lower()
+    if protocol not in _LAN_PROTOCOLS.get(backend, ()):
+        return False
+    endpoint = str(getattr(profile, "base_url", "") or "").strip()
+    match = re.fullmatch(
+        r"https?://([^/:?#@\[\]\s]+|\[[^\]\s]+\])(?::([0-9]{1,5}))?(?:/[^?#\s]*)?",
+        endpoint, re.IGNORECASE,
+    )
+    return bool(match and "\\" not in endpoint
+                and (match[2] is None or 0 < int(match[2]) < 65536)
+                and is_lan_ip(match[1].strip("[]")))
+
+
 def is_local_profile(profile: Any) -> bool:
-    """True when processing stays on this machine (loopback endpoint)."""
+    """True for loopback or an explicitly opted-in private LAN profile."""
+    if is_trusted_lan_profile(profile):
+        return True
     backend = str(getattr(profile, "backend", "") or "").strip().lower()
     protocol = str(getattr(profile, "protocol", "") or "").strip().lower()
     if "proxy" in protocol or "proxy" in backend:
@@ -80,6 +130,16 @@ def tier_for_window(context_window: int) -> WindowTier:
     return WindowTier("xlarge", 16000, 300, 2000, 200, 8192, 8000, 3072)
 
 
+_TIER_WINDOWS = {"tiny": 4096, "small": 8192, "medium": 16384}
+
+
+def tier_for_profile(profile: Any) -> WindowTier:
+    override = getattr(profile, "tier", None)
+    if isinstance(override, str) and override in _TIER_WINDOWS:
+        return tier_for_window(_TIER_WINDOWS[override])
+    return tier_for_window(effective_context_window(profile) or 32768)
+
+
 def uses_local_model_budget(profile: Any) -> bool:
     """True for local loopback models and KITT Inference LAN/local servers.
 
@@ -94,7 +154,7 @@ def uses_local_model_budget(profile: Any) -> bool:
 
 def is_small_local(profile: Any) -> bool:
     """Local or KITT Inference model where auxiliary LLM calls and abstract prompts hurt."""
-    return uses_local_model_budget(profile) and int(getattr(profile, "context_window", 0) or 0) <= 16384
+    return uses_local_model_budget(profile) and tier_for_profile(profile).name in {"tiny", "small", "medium"}
 
 
 def effective_context_window(profile: Any) -> int:
@@ -120,7 +180,7 @@ def effective_max_output_tokens(profile: Any, intent: str = "") -> int:
         if window > 0:
             return min(configured, max(256, window // 4))
         return configured
-    tier = tier_for_window(window or 32768)
+    tier = tier_for_profile(profile)
     base = tier.default_max_output_tokens
     if str(intent or "").upper() in {"ASK", "DOCUMENT"}:
         return max(512, base // 2)
@@ -252,7 +312,7 @@ def capabilities_for_profile(profile: Any, *, profile_name: str = ""):
     backend = str(getattr(profile, "backend", "") or "").lower()
     return ModelCapabilities(
         profile_name=profile_name or str(getattr(profile, "model", "") or backend or "model"),
-        tier="small" if window <= 16384 else "large",
+        tier="small" if tier_for_profile(profile).name in {"tiny", "small", "medium"} else "large",
         input_context_limit=window,
         max_output_tokens=effective_max_output_tokens(profile),
         supports_json=bool(getattr(profile, "supports_json", False)) or backend in {"ollama", "rustingstrata", "strata"},
@@ -320,13 +380,15 @@ def default_think(profile: Any, *, action_round: bool) -> Optional[bool]:
     if not uses_local_model_budget(profile):
         return None
     if action_round:
-        if (
-            getattr(profile, "supports_thinking", False)
-            and tier_for_window(effective_context_window(profile) or 32768).name
-            in {"tiny", "small"}
+        override = getattr(profile, "action_rounds_think_off", None)
+        if override is True or (
+            override is None and getattr(profile, "supports_thinking", False)
+            and tier_for_profile(profile).name in {"tiny", "small"}
         ):
             return False
         return None
+    if getattr(profile, "action_rounds_think_off", None) is not None:
+        return None  # an action-only setting leaves non-action rounds to the server
     if is_small_local(profile):
         return False
     return None

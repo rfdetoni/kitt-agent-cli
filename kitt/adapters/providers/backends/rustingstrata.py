@@ -64,6 +64,10 @@ DEFAULT_RUSTINGSTRATA_URL = "http://127.0.0.1:8080/v1"
 _THINKING_FAMILIES = ("qwen3", "qwen4", "deepseek", "glm", "gemma-4", "gemma4")
 
 
+def strata_hybrid_model(model: str) -> bool:
+    return any(family in model.lower() for family in _THINKING_FAMILIES)
+
+
 def _enrich_strata_descriptor(
     descriptor: ModelDescriptor, *, loaded: bool, props,
 ) -> ModelDescriptor:
@@ -78,7 +82,7 @@ def _enrich_strata_descriptor(
     thinking = bool(
         descriptor.supports_thinking
         or descriptor.supports_reasoning
-        or any(family in descriptor.id.lower() for family in _THINKING_FAMILIES)
+        or strata_hybrid_model(descriptor.id)
     )
     return replace(
         descriptor,
@@ -111,6 +115,7 @@ class RustingStrataAdapter(OpenAIChatAdapter):
 
     # Documented request fields; greedy when temperature is omitted, so
     # the profile temperature (0.0 default) is sent explicitly as today.
+    shell_schema_fallback_to_grammar = True
     sampling_keys = (
         "top_p", "top_k", "min_p", "repeat_penalty", "seed", "stop",
     )

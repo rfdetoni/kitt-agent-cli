@@ -1258,6 +1258,10 @@ class TurnProcessor(
                 yield TurnBlocked(reason=block_reason or "Blocked")
                 return
 
+            if not cmd.dry_run and getattr(exe_profile, "trust_local_network", False) is True:
+                from kitt.adapters.providers.client import LLMClient
+
+                exe_profile = LLMClient.discover_lan_profile(exe_profile)
             self._emit("ModelSelected", {"profile_name": exe_profile_name, "model": exe_profile.model})
             yield ModelSelected(profile_name=exe_profile_name, model=exe_profile.model)
 
@@ -1395,22 +1399,11 @@ class TurnProcessor(
                     if client_factory is not None
                     else self.model_client_factory(exe_profile)
                 )
-            # F6 economic warm: preload the local backend in the
-            # background while prompt budgeting/context assembly runs,
-            # once per session and only when the economics decision
-            # pays. Fire-and-forget and fail-safe: never blocks or
-            # breaks the turn, never carries user content.
             # Approval holds (tool_approval) reach the provider through
             # this client; clients are rebuilt per turn but the slot
             # registry behind hold/release is process-global.
             self._last_execution_client = exe_client
             _warm = getattr(exe_client, "warm_session_cache", None)
-            if not cmd.rescue_retry_profile and callable(_warm):
-                try:
-                    _warm(session_key=self._provider_session_key(
-                        exe_profile, cmd.conversation_id))
-                except Exception:
-                    pass
             edit_context = infer_edit_strategy_context(
                 workspace_id=workspace_id,
                 provider=str(getattr(exe_profile, "backend", "") or ""),
@@ -1504,6 +1497,19 @@ class TurnProcessor(
                 self.cancelled_turns.discard(cmd.turn_id)
                 yield TurnCancelled(reason="Turn cancelled before tool loop")
                 return
+            if not cmd.rescue_retry_profile and not llm_first_proxy and sys_prompt and callable(_warm):
+                try:
+                    # This is the same host FROZEN_PREFIX used in the real
+                    # request; workspace/user messages are never warmed.
+                    from kitt.prompts import normalize_execution_system_prompt
+
+                    prefix = normalize_execution_system_prompt(sys_prompt) or ""
+                    _warm(session_key=self._provider_session_key(
+                        exe_profile, cmd.conversation_id),
+                        prefix_text=prefix,
+                        prefix_tokens=TokenCounter.count_tokens(prefix))
+                except Exception:
+                    pass
             full_response = ""
             execution_messages = []
             agent_route = (

@@ -299,6 +299,7 @@ class TestRustingStrataUsage(unittest.TestCase):
         with patch("kitt.adapters.providers.backends.openai_chat.secure_urlopen", return_value=io.BytesIO(raw)):
             self.assertEqual("".join(OpenAIChatAdapter().stream(request)), "OK")
         self.assertEqual(len(observed), 2)
+        self.assertGreaterEqual(observed[1].pop("ttft_ms"), 0.0)
         self.assertEqual(observed[0], observed[1])
         self.assertEqual(observed[0]["prompt_tokens_details"], {"cached_tokens": 1029})
         self.assertEqual(observed[0]["timings"]["prompt_n"], 4)

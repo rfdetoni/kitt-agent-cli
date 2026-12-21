@@ -39,6 +39,42 @@ Install Rust/Cargo 1.90+ before running either installer. The required native To
 
 ## 3. Verify the installation
 
+### Optional: RustingStrata on your LAN
+
+Export `RUSTINGSTRATA_HOST=http://192.168.100.51:8080/v1` (substitute
+your own inference address), then select **RustingStrata** and the
+actual model ID in **F12 → Models**. This establishes trust for the
+exact origin in your user-owned state. A workspace file cannot grant
+provider egress. On this binding, edit the relevant profile in
+`.kitt-router.json` to add:
+
+```json
+{
+  "trust_local_network": true,
+  "think": false,
+  "tier": "small"
+}
+```
+
+Use `"action_rounds_think_off": true` instead of `"think": false` to
+keep reasoning available on non-action calls. Pick `tiny`, `small`, or
+`medium` for model capacity, independently of the server's configured
+context window; leave the tier unset to retain window-derived defaults.
+Apply the same local origin rules to any separate context/decision profiles
+you intend to use with private workspace data.
+
+LAN opt-in applies only to literal RFC1918 or allowed link-local addresses
+on a supported local protocol. It does not authorize DNS or metadata
+endpoints, environment HTTP proxying, redirects, or cloud failover.
+Use HTTPS when the LAN is not trusted. Strata discovery uses `/props`
+and `/v1/models`; no recognized capability means text framing. A capable
+server uses JSON Schema with a single GBNF fallback, and Strata manages
+its own cache (no llama.cpp slot fields). `kitt sessions --json` exposes
+the latest measured cache counters when the provider returns them;
+missing measurements are not assumed to be zero.
+
+
+
 ```bash
 kitt --version
 kitt doctor

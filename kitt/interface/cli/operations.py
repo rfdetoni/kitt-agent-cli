@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -82,6 +83,31 @@ def _human_age(seconds: Optional[float]) -> str:
     if value < 86400:
         return f"{value // 3600}h"
     return f"{value // 86400}d"
+
+
+_CACHE_FIELDS = (
+    "prompt_tokens", "cached_tokens", "new_prefill_tokens", "prompt_n", "cache_n",
+    "prompt_ms", "ttft_ms", "first_divergent_message_index",
+)
+
+
+def _latest_provider_cache(conn, conversation_id):
+    row = conn.execute(
+        "SELECT payload_json FROM session_events WHERE conversation_id=? "
+        "AND event_type='ContextCacheObserved' ORDER BY sequence DESC LIMIT 1",
+        (conversation_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row[0])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return {key: value if type(value) in (int, float)
+            and 0 <= value <= 1_000_000_000_000 and math.isfinite(value) else None
+            for key in _CACHE_FIELDS if (value := payload.get(key)) is not None or key in payload}
 
 
 def build_session_report(
@@ -194,6 +220,7 @@ def build_session_report(
                         "input_tokens": int(usage[0] if usage else 0),
                         "output_tokens": int(usage[1] if usage else 0),
                         "agentic": _agentic_metrics(conn, sid),
+                        "latest_provider_cache": _latest_provider_cache(conn, sid),
                     }
                 )
         return rows
@@ -229,6 +256,13 @@ def render_session_report(
         binding = row.get("runtime_binding")
         if binding:
             lines.append(f"  runtime: {binding['backend']} / {binding['state']} / {binding['runtime_id']}")
+        cache = row.get("latest_provider_cache")
+        if cache:
+            shown = [f"{key}={value}" for key, value in cache.items() if value is not None]
+            if "cached_tokens" in cache and cache.get("new_prefill_tokens") is None:
+                shown.append("new_prefill_tokens=unknown")
+            if shown:
+                lines.append("  cache: " + " ".join(shown))
         detail = row.get("last_error")
         if detail:
             lines.append(f"  error: {detail}")

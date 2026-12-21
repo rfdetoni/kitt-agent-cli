@@ -112,7 +112,7 @@ def eligible_escalation(processor, cmd, profile, request=None, *, features=None,
         return None
 
     privacy = getattr(getattr(processor, "egress_policy", None), "mode", None) or getattr(config, "privacy_mode", "hybrid_redacted")
-    if privacy in {"offline", "local_only"} and not is_local_profile(candidate):
+    if (privacy in {"offline", "local_only"} or getattr(profile, "trust_local_network", False) is True) and not is_local_profile(candidate):
         return None
     if request is not None:
         # Do not hand off source/receipts to another network principal.

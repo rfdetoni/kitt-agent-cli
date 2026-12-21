@@ -331,6 +331,8 @@ def select_action_route(profile: Any, tool_definitions: Any) -> ActionRoute:
     if not isinstance(wire_format, str) or wire_format not in {"json", "shell"}:
         raise ProviderProtocolError("Unsupported action wire_format")
     if wire_format == "shell" and _single_runtime_tool(tool_definitions) and shell_wire_supported(profile):
+        if backend in _SCHEMA_FIRST_BACKENDS and getattr(profile, "supports_json", False):
+            return ActionRoute("shell", schema=shell_envelope_schema())
         if (
             getattr(profile, "supports_grammar", False)
             and backend != "ollama"

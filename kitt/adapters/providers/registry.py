@@ -106,7 +106,7 @@ class ProviderRegistry:
         pid = (provider_id or "").strip().lower()
         if pid in self._custom_providers:
             return self._custom_providers[pid]
-        return self.catalog.provider(pid)
+        return self.catalog.provider("rustingstrata" if pid == "strata" else pid)
 
     def list_providers(self) -> List[ProviderDescriptor]:
         all_p = list(self._custom_providers.values())

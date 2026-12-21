@@ -233,7 +233,16 @@ class ModelSelectionService:
                     )
                 except Exception:
                     discovered = None
+            same_binding = (
+                current_profile.backend == pid and current_profile.model == mid
+                and str(current_profile.base_url or "").rstrip("/") == str(resolved_base_url or "").rstrip("/")
+                and current_profile.protocol == resolved_protocol
+            )
             updated_profile = ModelProfile(
+                tier=current_profile.tier if same_binding else None,
+                think=current_profile.think if same_binding else None,
+                action_rounds_think_off=current_profile.action_rounds_think_off if same_binding else None,
+                trust_local_network=current_profile.trust_local_network if same_binding else False,
                 backend=pid,
                 model=mid,
                 base_url=resolved_base_url,

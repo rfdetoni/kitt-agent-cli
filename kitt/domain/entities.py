@@ -250,6 +250,9 @@ class ModelProfile:
     supports_thinking: bool = False
     quantization: Optional[str] = None
     wire_format: str = "shell"
+    tier: Optional[str] = None  # tiny/small/medium capability, independent of allocation
+    action_rounds_think_off: Optional[bool] = None
+    trust_local_network: bool = False
 
 
 @dataclass

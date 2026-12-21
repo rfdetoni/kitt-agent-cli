@@ -277,7 +277,7 @@ def _response_usage(body: dict) -> dict:
     """Only bounded numeric telemetry crosses the provider usage boundary."""
     usage = body.get("usage")
     if not isinstance(usage, dict):
-        return {}
+        usage = {}
     result = {key: value for key in ("prompt_tokens", "completion_tokens", "total_tokens")
               if type(value := usage.get(key)) is int and 0 <= value <= 1_000_000_000}
     details = usage.get("prompt_tokens_details")
@@ -285,14 +285,20 @@ def _response_usage(body: dict) -> dict:
         result["prompt_tokens_details"] = {"cached_tokens": cached}
     timings = body.get("timings")
     if isinstance(timings, dict):
-        result["timings"] = {key: value for key in ("cache_n", "prompt_n", "prompt_ms", "predicted_n", "predicted_ms")
-                             if type(value := timings.get(key)) in (int, float)
-                             and 0 <= value <= 1_000_000_000_000 and math.isfinite(value)}
+        clean = {key: value for key in ("cache_n", "prompt_n", "prompt_ms", "predicted_n", "predicted_ms")
+                 if type(value := timings.get(key)) in (int, float)
+                 and 0 <= value <= 1_000_000_000_000 and math.isfinite(value)}
+        result["timings"] = clean
+        if ("prompt_tokens_details" not in result
+                and type(cache_n := clean.get("cache_n")) is int):
+            result["prompt_tokens_details"] = {"cached_tokens": cache_n}
+        # Server prompt_n may be the number newly evaluated rather than
+        # total input; don't substitute it for usage.prompt_tokens.
     return result
 
 
-def _is_local_or_private_url(base_url: Optional[str]) -> bool:
-    """True only for localhost or non-link-local RFC1918/ULA private endpoints."""
+def _is_local_or_private_url(base_url: Optional[str], *, allow_lan: bool = False) -> bool:
+    """Allow automatic loopback probe or a LAN route scoped by the client."""
     if not base_url:
         return False
     host = urllib.parse.urlparse(base_url).hostname
@@ -304,7 +310,11 @@ def _is_local_or_private_url(base_url: Optional[str]) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return ip.is_loopback or (ip.is_private and not ip.is_link_local)
+    if ip.is_loopback:
+        return True
+    from kitt.domain.local_model import is_lan_ip
+
+    return allow_lan and is_lan_ip(host)
 
 
 class OpenAIChatAdapter:
@@ -314,10 +324,12 @@ class OpenAIChatAdapter:
     # OpenAI surface stays minimal; local-server subclasses widen it to
     # the fields their server documents (never send unaccepted fields).
     sampling_keys: Tuple[str, ...] = ("top_p", "seed")
+    shell_schema_fallback_to_grammar = False
 
     def _prepare_payload(self, request: LLMRequest, payload: dict) -> None:
         """Server-family payload adjustments (think fields, schema subset)."""
-        if (request.think is None and request.reasoning_effort is None) or not _is_local_or_private_url(request.base_url):
+        if (request.think is None and request.reasoning_effort is None) or not _is_local_or_private_url(
+                request.base_url, allow_lan=bool(request.conversation_key)):
             return
         from kitt.adapters.providers.backends.local_server import probe_llamacpp
 
@@ -383,9 +395,8 @@ class OpenAIChatAdapter:
                 raise ProviderContextOverflowError("Provider context overflow (OpenAI error: " + clean + ")")
             raise ProviderProtocolError("OpenAI error: " + clean)
 
-        usage = body.get("usage")
-        if isinstance(usage, dict) and request.usage_callback is not None:
-            request.usage_callback(_response_usage(body))
+        if request.usage_callback is not None and (usage := _response_usage(body)):
+            request.usage_callback(usage)
 
         choices = body.get("choices", [])
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -571,6 +582,9 @@ class OpenAIChatAdapter:
             return secure_urlopen(req, timeout=request.timeout_seconds)
 
         stream_complete = False
+        usage_state: dict = {}
+        request_started = time.perf_counter() if request.usage_callback is not None else 0
+        first_delta_ms = None
         output_limited = False
         in_thinking = False
         emit_thinking = request.response_format != "json"
@@ -586,7 +600,12 @@ class OpenAIChatAdapter:
                 has_optional = "stream_options" in payload or "parallel_tool_calls" in payload
                 if e.code == 400 and isinstance(payload.get("response_format"), dict) and payload["response_format"].get("type") == "json_schema":
                     compat_payload = dict(payload)
-                    if request.wire_format == "shell":
+                    if request.wire_format == "shell" and self.shell_schema_fallback_to_grammar:
+                        from kitt.domain.shell_facade import shell_grammar
+
+                        compat_payload.pop("response_format", None)
+                        compat_payload["grammar"] = shell_grammar()
+                    elif request.wire_format == "shell":
                         compat_payload["response_format"] = {"type": "json_object"}
                     elif request.structured_action:
                         # Degrading a constrained action to free-form
@@ -683,9 +702,10 @@ class OpenAIChatAdapter:
                         if is_context_overflow_message(f"{code} {message}"):
                             raise ProviderContextOverflowError("Provider context overflow (OpenAI streaming error: " + clean + ")")
                         raise ProviderProtocolError("OpenAI streaming error: " + clean)
-                    usage = chunk.get("usage")
-                    if isinstance(usage, dict) and request.usage_callback is not None:
-                        request.usage_callback(_response_usage(chunk))
+                    if (request.usage_callback is not None
+                            and ("usage" in chunk or "timings" in chunk)
+                            and (usage := _response_usage(chunk))):
+                        usage_state.update(usage)
                     choices = chunk.get("choices", [])
                     if (
                         not isinstance(choices, list)
@@ -700,6 +720,11 @@ class OpenAIChatAdapter:
                         output_limited = str(finish_reason).lower() in {"length", "max_tokens"}
                     delta = choice.get("delta", {})
                     if isinstance(delta, dict):
+                        if (request_started and first_delta_ms is None
+                                and any(delta.get(key) for key in (
+                                    "content", "reasoning_content", "reasoning", "tool_calls"
+                                ))):
+                            first_delta_ms = (time.perf_counter() - request_started) * 1000
                         reasoning = delta.get("reasoning_content")
                         if not isinstance(reasoning, str) or not reasoning:
                             reasoning = delta.get("reasoning")
@@ -766,6 +791,9 @@ class OpenAIChatAdapter:
             if in_thinking:
                 yield "</think>"
                 in_thinking = False
+            if usage_state and request.usage_callback is not None:
+                usage_state["ttft_ms"] = first_delta_ms
+                request.usage_callback(usage_state)
             if output_limited:
                 raise ProviderOutputLimitError(
                     "OpenAI output stopped because the configured token limit was reached"
