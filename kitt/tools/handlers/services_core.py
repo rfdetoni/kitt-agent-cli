@@ -100,12 +100,40 @@ class GoalAddGateHandler:
         return ToolResult(True, f"Gate '{gate.name}' added with ID {gate.id}.")
 
 
+_DISCOVERY_TOOLS = frozenset({
+    "read_file", "search", "repository_map", "list_files", "git_status", "git_diff",
+    "artifact_read", "memory_recall",
+})
+
+
 class ChildSpawnHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
         from kitt.tools.models import ToolResult
         mgr = ctx.registry.child_tools or ctx.registry.child_manager
         if not mgr:
             return ToolResult(False, "", "Child manager unavailable.")
+        tools = args.get("enabled_tools") or args.get("allowed_tools") or ["read_file", "search"]
+        role = args.get("agent_role")
+        route = args.get("agent_model_route") if args.get("agent_profile") else None
+        if route is None:
+            # The plan assigns explicit roles. Generic spawns qualify as
+            # discovery only when their tool set is unambiguously read-only.
+            role = str(role or (
+                "DISCOVER" if all(isinstance(t, str) and t in _DISCOVERY_TOOLS for t in tools)
+                else "IMPLEMENT"
+            )).upper()
+            router = getattr(getattr(ctx.registry, "_processor", None), "router", None)
+            if router is not None:
+                from kitt.agents.model_router import AgentLLMPolicy, AgentModelRouter
+
+                privacy = getattr(getattr(ctx.registry, "runtime_config", None),
+                                  "privacy_mode", "hybrid_redacted")
+                try:
+                    route = AgentModelRouter(router).resolve(
+                        role, AgentLLMPolicy(), privacy_mode=privacy,
+                    )
+                except (ValueError, PermissionError) as exc:
+                    return ToolResult(False, "", f"Cannot route {role} child: {exc}")
         child = mgr.spawn(
             parent_conversation_id=ctx.conversation_id,
             parent_turn_id=ctx.turn_id,
@@ -113,23 +141,15 @@ class ChildSpawnHandler:
             task=str(args.get("task", "")),
             workspace_id=ctx.workspace_id,
             allowed_paths=args.get("allowed_paths", []),
-            enabled_tools=args.get("enabled_tools") or args.get("allowed_tools") or ["read_file", "search"],
+            enabled_tools=tools,
             token_budget=int(args.get("token_budget", 4000)),
             timeout_seconds=float(args.get("timeout_seconds", 60.0)),
             security_context=ctx.security_context,
             task_id=str(args["plan_task_id"]) if args.get("plan_task_id") else None,
             parent_request_id=getattr(ctx.registry, "logical_request_ids", {}).get(ctx.turn_id),
-            agent_role=str(args["agent_role"]) if args.get("agent_role") else None,
-            model_profile=(
-                str(args["agent_model_route"]["primary"])
-                if args.get("agent_profile") and isinstance(args.get("agent_model_route"), dict)
-                else "context"
-            ),
-            model_route=(
-                args["agent_model_route"]
-                if args.get("agent_profile") and isinstance(args.get("agent_model_route"), dict)
-                else None
-            ),
+            agent_role=str(role) if role else None,
+            model_profile=route["primary"] if route else "context",
+            model_route=route,
         )
         plans = getattr(ctx.registry, "task_plans", None)
         if plans is not None and args.get("plan_task_id"):

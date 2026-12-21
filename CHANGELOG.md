@@ -1,5 +1,10 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.5.2 — role-aware context and validation workers
+
+- Route scoped discovery and verification children to the configured context and validation profiles, and keep implementation on development profiles.
+- Snapshot worker model selection at admission; keep child path scope and skip redundant helper-model preparation calls.
+
 ## 2.5.1 — preserve complete error messages
 
 - Show complete, sanitized error details and original line breaks in the scrollable terminal transcript and plain CLI. Keep recovery actions accessible without clipping a second copy of the error.

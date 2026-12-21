@@ -20,6 +20,7 @@ from kitt.context_filter.semantic_filter import (
 )
 from kitt.core.execution_request import ExecutionRequest
 from kitt.core.roles import resolve_agent_role, restrict_tools
+from kitt.security.capabilities import CAP_CHILD_SPAWN
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_helpers import (
     _attachment_path_key,
@@ -54,6 +55,13 @@ from kitt.domain.local_model import (
 )
 from kitt.domain.shell_facade import shell_wire_enabled
 
+
+
+def is_scoped_model_helper(processor, cmd: TurnCommand) -> bool:
+    role = getattr(cmd, "agent_role", None)
+    return getattr(processor, "_specialist_execution", None) is not None and getattr(
+        role, "value", role
+    ) in {"DISCOVER", "VERIFY"}
 
 
 class TurnContextMixin:
@@ -432,8 +440,9 @@ class TurnContextMixin:
             self.context_client is None
             and principal_type in {"CONTRACT_PLANNER", "CONTRACT_VALIDATOR", "GOAL"}
         )
-        deterministic_only = decision_off or deterministic_contract_step or not auxiliaries_allowed(
-            execution_profile, self.config, context_profile=ctx_profile
+        deterministic_only = (
+            is_scoped_model_helper(self, cmd) or decision_off or deterministic_contract_step
+            or not auxiliaries_allowed(execution_profile, self.config, context_profile=ctx_profile)
         )
         enrich_enabled = (not compact and not deterministic_only) and should_enrich_prompt(
             cmd.prompt,
@@ -696,7 +705,8 @@ class TurnContextMixin:
                 f"Source excerpts:\n{sources}" if sources else "",
             ) if part)
             _, ctx_profile = self.router.resolve_profile_for_task("context-gather")
-            if auxiliaries_allowed(exe_profile, self.config, context_profile=ctx_profile):
+            if (not is_scoped_model_helper(self, cmd)
+                    and auxiliaries_allowed(exe_profile, self.config, context_profile=ctx_profile)):
                 summary_session_key = self._provider_session_key(
                     getattr(sf_client, "profile", None) or ctx_profile,
                     cmd.conversation_id,
@@ -815,6 +825,15 @@ class TurnContextMixin:
         )
 
         base_sys = EXECUTION_CONTRACT
+        if (
+            CAP_CHILD_SPAWN in (getattr(cmd.security_context, "capabilities", ()) or ())
+            and len(set(cmd.explicit_files or ()) | set(task.paths)) > 1
+        ):
+            base_sys += (
+                " Delegate only independent, bounded discovery or verification "
+                "that saves work. Give helpers concrete paths; keep changes and "
+                "final host validation with the developer."
+            )
 
         # Browser-backed execution is LLM-first: the original human request is
         # authoritative and is never replaced by a KITT-generated semantic summary.

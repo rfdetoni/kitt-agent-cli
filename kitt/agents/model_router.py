@@ -20,13 +20,25 @@ _FILE = ".kitt-agent-models.json"
 _MAX_BYTES = 65536
 _MODES = frozenset({"auto", "preferred", "fixed"})
 _EGRESS = frozenset({"inherit", "deny"})
-_ROLE_HINTS = {
-    "IMPLEMENT": ("coding", "code", "execute", "reasoning"),
-    "ARCHITECT": ("creative", "reasoning", "execute", "context"),
-    "DISCOVER": ("investigation", "research", "context", "execute"),
-    "REVIEW": ("review", "critic", "validation", "reasoning", "execute"),
-    "VERIFY": ("validation", "verify", "context", "execute"),
+_DEVELOPMENT_TASKS = ("code-generation", "code-edit")
+_HELPER_TASKS = ("context-gather", "summarize", "validate-diff")
+_ROLE_TASKS = {
+    "IMPLEMENT": _DEVELOPMENT_TASKS,
+    "DISCOVER": ("context-gather", *_DEVELOPMENT_TASKS),
+    "VERIFY": ("validate-diff", "context-gather", *_DEVELOPMENT_TASKS),
 }
+_ROLE_HINTS = {
+    "ARCHITECT": ("creative", "reasoning"),
+    "REVIEW": ("review", "critic", "reasoning"),
+}
+
+
+def auxiliary_profile_names(router: TaskRouter) -> frozenset[str]:
+    """Profiles assigned only to helper stages, not to development/chat."""
+    helper = {router.resolve_profile_for_task(task)[0] for task in _HELPER_TASKS}
+    development = {router.resolve_profile_for_task(task)[0] for task in (*_DEVELOPMENT_TASKS, "chat")}
+    return frozenset(helper - development)
+
 _ALLOWED_FIELDS = frozenset({
     "mode", "primary", "fallbacks", "temperature", "max_output_tokens", "top_p", "repeat_penalty", "seed", "think", "discovered_context_window",
     "require_tools", "remote_egress", "reasoning",
@@ -153,7 +165,7 @@ class AgentModelRouter:
         configured = {name: profile for name, profile in self.router.config.profiles.items()
                       if name not in {"decision", routes.get("decision"), routes.get("decision-escalation")}}
         role = str(role).upper()
-        if role not in _ROLE_HINTS:
+        if role not in _ROLE_TASKS and role not in _ROLE_HINTS:
             raise ValueError("Unknown agent role")
         if policy.primary and policy.primary not in configured:
             raise ValueError(f"Unknown agent model profile: {policy.primary}")
@@ -162,7 +174,6 @@ class AgentModelRouter:
                 raise ValueError(f"Unknown fallback model profile: {key}")
         # References are only to already configured TaskRouter profiles. No
         # plugin is allowed to install a new endpoint or inline a credential.
-        hints = _ROLE_HINTS[role]
         eligible = [k for k, p in configured.items() if _safe(p, policy, privacy_mode)]
         if not eligible:
             raise PermissionError("No agent model satisfies privacy/capability policy")
@@ -178,14 +189,19 @@ class AgentModelRouter:
         else:
             order = [policy.primary] if policy.primary else []
             order.extend(policy.fallbacks)
-            ranked = sorted(
-                eligible,
-                key=lambda k: (
-                    next((i for i, hint in enumerate(hints) if hint in k.lower()), len(hints)),
-                    -int(configured[k].context_window), k,
-                ),
+            if role in _ROLE_HINTS:
+                # Existing named architecture/review specialists can still use
+                # their dedicated profiles, but not an auxiliary-only profile.
+                hints = _ROLE_HINTS[role]
+                auxiliary = auxiliary_profile_names(self.router)
+                named = ((index, -int(configured[name].context_window), name)
+                         for name in eligible if name not in auxiliary
+                         for index, hint in enumerate(hints) if hint in name.lower())
+                order.extend(name for _, _, name in sorted(named))
+            order.extend(
+                self.router.resolve_profile_for_task(task)[0]
+                for task in _ROLE_TASKS.get(role, _DEVELOPMENT_TASKS)
             )
-            order.extend(ranked)
         unique = [k for k in dict.fromkeys(order) if k in eligible]
         if not unique:
             raise PermissionError("No configured model satisfies the agent's policy")
@@ -261,9 +277,10 @@ def apply_child_model_route(runtime, request: dict) -> None:
         runtime.processor.reasoning_effort = levels[route["reasoning"]]
     from kitt.adapters.providers.failover import ProviderCircuitPool
     pool = ProviderCircuitPool(runtime.config.provider_park_seconds)
-    runtime.processor.provider_client_factory = lambda profile: pool.wrap(profile, fallbacks)
+    alternatives = fallbacks if getattr(runtime.config, "provider_failover_enabled", True) else ()
+    runtime.processor.provider_client_factory = lambda profile: pool.wrap(profile, alternatives)
     # Direct specialist models also own their semantic/context classification.
     # The reverse-proxy route uses the deterministic llm-first filter instead.
     from kitt.core.turn_helpers import _reverse_proxy_identity
     if _reverse_proxy_identity(selected) is None:
-        runtime.processor.context_client = pool.wrap(selected, fallbacks)
+        runtime.processor.context_client = pool.wrap(selected, alternatives)

@@ -10,7 +10,8 @@ import pytest
 from kitt.agents.model_router import (
     AgentLLMPolicy, AgentModelRouter, AgentModelStore, apply_child_model_route,
 )
-from kitt.domain.entities import ModelProfile
+from kitt.domain.entities import ModelProfile, RouterConfig
+from kitt.router.router import TaskRouter
 
 
 def _models():
@@ -28,8 +29,16 @@ def _models():
     }
 
 
+def _task_router(profiles=None, routing=None):
+    router = TaskRouter.__new__(TaskRouter)
+    router.config = RouterConfig(profiles=profiles or _models(), routing=routing or {
+        "context-gather": "context", "validate-diff": "context",
+    })
+    return router
+
+
 def _route():
-    return AgentModelRouter(SimpleNamespace(config=SimpleNamespace(profiles=_models())))
+    return AgentModelRouter(_task_router())
 
 
 def test_different_agents_can_select_distinct_providers():
@@ -106,7 +115,7 @@ def test_snapshot_never_contains_plaintext_credentials():
     profiles["review-direct"] = replace(profiles["review-direct"],
                                         api_key="FORBIDDEN_SECRET",
                                         credential_ref="env:OPENAI_API_KEY")
-    router = AgentModelRouter(SimpleNamespace(config=SimpleNamespace(profiles=profiles)))
+    router = AgentModelRouter(_task_router(profiles))
     result = router.resolve("REVIEW", AgentLLMPolicy.parse({
         "mode": "fixed", "primary": "review-direct",
     }), privacy_mode="hybrid_redacted")
@@ -163,3 +172,131 @@ def test_child_worker_revalidates_persisted_egress_and_credential_refs():
                                       "credential_ref": "plain-text-secret"}}
     with pytest.raises(ValueError, match="invalid credential reference"):
         apply_child_model_route(runtime, {"lineage": {"model_route": unsafe}})
+
+
+def _workspace_routes():
+    profiles = {
+        "primary-z": ModelProfile("ollama", "development", context_window=16384),
+        "assist-a": ModelProfile("ollama", "compact-context", context_window=4096),
+        "checks": ModelProfile("ollama", "compact-validation", context_window=4096),
+        "decision": ModelProfile("ollama", "classification-only", context_window=4096),
+    }
+    return _task_router(profiles, {
+        "code-generation": "primary-z", "code-edit": "primary-z", "chat": "primary-z",
+        "context-gather": "assist-a", "summarize": "assist-a", "validate-diff": "checks",
+    })
+
+
+@pytest.mark.parametrize(("role", "primary", "fallbacks"), [
+    ("DISCOVER", "assist-a", ["primary-z"]),
+    ("VERIFY", "checks", ["assist-a", "primary-z"]),
+    ("IMPLEMENT", "primary-z", []),
+    ("REVIEW", "primary-z", []),
+    ("ARCHITECT", "primary-z", []),
+])
+def test_automatic_admission_uses_task_routes_not_profile_names(role, primary, fallbacks):
+    route = AgentModelRouter(_workspace_routes()).resolve(
+        role, AgentLLMPolicy(), privacy_mode="hybrid_redacted",
+    )
+    assert route["primary"] == primary
+    assert [entry["name"] for entry in route["fallbacks"]] == fallbacks
+
+
+def test_development_failover_does_not_use_auxiliary_only_profiles():
+    from kitt.composition.runtime import _fallback_profiles
+
+    router = _workspace_routes()
+    router.config.profiles["execute-backup"] = ModelProfile("ollama", "backup-coder")
+    assert [p.model for p in _fallback_profiles(
+        router, router.config.profiles["primary-z"]
+    )] == ["backup-coder"]
+
+
+def test_offline_admission_never_delegates_to_a_remote_helper():
+    router = _workspace_routes()
+    router.config.profiles["checks"] = ModelProfile(
+        "kitt-inference", "lan-only", base_url="http://192.168.1.5:8080/v1",
+    )
+    route = AgentModelRouter(router).resolve("VERIFY", AgentLLMPolicy(), privacy_mode="offline")
+    assert route["primary"] == "assist-a"
+    assert [item["name"] for item in route["fallbacks"]] == ["primary-z"]
+
+
+@pytest.mark.parametrize(("role", "tools", "selected_role", "primary"), [
+    (None, ["read_file", "search"], "DISCOVER", "assist-a"),
+    (None, ["kitt_runtime"], "IMPLEMENT", "primary-z"),
+    ("IMPLEMENT", ["write_file"], "IMPLEMENT", "primary-z"),
+    ("VERIFY", ["read_file", "search"], "VERIFY", "checks"),
+])
+def test_spawn_handler_snapshots_worker_model_without_expanding_scope(
+    role, tools, selected_role, primary,
+):
+    from unittest.mock import Mock
+
+    from kitt.tools.handlers import ToolContext
+    from kitt.tools.handlers.services_core import ChildSpawnHandler
+
+    spawn = Mock(return_value=SimpleNamespace(id="worker-1"))
+    registry = SimpleNamespace(
+        child_tools=SimpleNamespace(spawn=spawn),
+        _processor=SimpleNamespace(router=_workspace_routes()),
+        runtime_config=SimpleNamespace(privacy_mode="hybrid_redacted"),
+        task_plans=None,
+    )
+    ctx = ToolContext(registry, "turn", "conversation", "workspace", "USER")
+    result = ChildSpawnHandler().execute({
+        "task": "Inspect input parsing", "agent_role": role, "enabled_tools": tools,
+        "allowed_paths": ["src/parser.py"], "token_budget": 1024, "timeout_seconds": 15,
+    }, ctx)
+    assert result.success
+    admitted = spawn.call_args.kwargs
+    assert admitted["agent_role"] == selected_role
+    assert admitted["model_profile"] == primary
+    assert admitted["model_route"]["primary"] == primary
+    assert admitted["allowed_paths"] == ["src/parser.py"]
+    assert admitted["enabled_tools"] == tools
+    assert admitted["token_budget"] == 1024
+    assert admitted["timeout_seconds"] == 15
+
+
+@pytest.mark.parametrize("role", ["DISCOVER", "VERIFY"])
+def test_scoped_child_skips_auxiliary_classifier_even_when_forced_on(role, tmp_path):
+    from unittest.mock import Mock
+
+    from kitt.composition.runtime import KittRuntime
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.core.turn_command import TurnCommand
+
+    with KittRuntime.build(str(tmp_path), RuntimeConfig(local_aux_llm="on")) as runtime:
+        processor = runtime.processor
+        processor.router = _workspace_routes()
+        decision = AgentModelRouter(processor.router).resolve(
+            role, AgentLLMPolicy(), privacy_mode="hybrid_redacted",
+        )
+        apply_child_model_route(runtime, {"lineage": {"role": role, "model_route": decision}})
+        classifier = Mock()
+        processor.context_client = classifier
+        cmd = TurnCommand(
+            "conversation", "Inspect the parser behavior for incomplete JSON chunks.",
+            agent_role=role,
+        )
+        task, _, result, _, _, _ = processor._run_semantic_filter(cmd)
+        assert task.original_prompt == cmd.prompt
+        assert result.source == "DETERMINISTIC_BYPASS"
+        classifier.chat.assert_not_called()
+        _, profile, _, _ = processor._resolve_execution_profile(cmd, task)
+        assert profile.model == decision["profile"]["model"]
+
+
+def test_worker_honors_disabled_provider_failover():
+    selected = AgentModelRouter(_workspace_routes()).resolve(
+        "DISCOVER", AgentLLMPolicy(), privacy_mode="hybrid_redacted",
+    )
+    assert selected["fallbacks"]
+    runtime = SimpleNamespace(processor=SimpleNamespace(), config=SimpleNamespace(
+        privacy_mode="hybrid_redacted", provider_park_seconds=5, provider_failover_enabled=False,
+    ))
+    apply_child_model_route(runtime, {"lineage": {"model_route": selected}})
+    _, profile = runtime.processor._specialist_execution
+    assert runtime.processor.provider_client_factory(profile).alternatives == []
+    assert runtime.processor.context_client.alternatives == []

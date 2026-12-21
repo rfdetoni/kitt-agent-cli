@@ -59,7 +59,7 @@ class AgentProfile:
         )
         return {
             "name": self.id, "task": prompt, "agent_role": self.role,
-            "allowed_paths": list(paths) if not self.read_only else [],
+            "allowed_paths": list(paths),
             "enabled_tools": list(self.tools),
             "token_budget": self.token_budget,
             "timeout_seconds": self.timeout_seconds,

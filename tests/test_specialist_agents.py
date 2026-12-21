@@ -39,6 +39,9 @@ def test_default_personas_are_least_privileged(harness):
     assert args["agent_role"] == "IMPLEMENT"
     assert args["allowed_paths"] == ["src/main.py"]
     assert args["enabled_tools"] == list(profiles["code"].tools)
+    investigation = profiles["investigator"].spawn_args("Locate the failing parser", paths=("src/main.py",))
+    assert investigation["allowed_paths"] == ["src/main.py"]
+    assert "write_file" not in investigation["enabled_tools"]
 
 
 def test_custom_agent_requires_explicit_trust_and_retrust_after_edit(harness):

@@ -59,7 +59,7 @@ from kitt.core.turn_helpers import (
 )
 from kitt.core.turn_tool_loop import TurnToolLoopMixin
 from kitt.core.turn_finalization import TurnFinalizationMixin
-from kitt.core.turn_context import TurnContextMixin
+from kitt.core.turn_context import TurnContextMixin, is_scoped_model_helper
 from kitt.core.turn_architect import TurnArchitectMixin
 from kitt.core.turn_execution_slice import build_execution_slice
 from kitt.core.turn_model import TurnModelMixin
@@ -1311,12 +1311,15 @@ class TurnProcessor(
             contract_planning = str(getattr(cmd.security_context, "principal_type", "")).upper() == "CONTRACT_PLANNER"
             execution_slice = None
             architect_handoff = None
-            if llm_first_proxy or contract_planning:
+            scoped_helper = is_scoped_model_helper(self, cmd)
+            if llm_first_proxy or contract_planning or scoped_helper:
                 trace_event(
                     logger,
                     "architect.skipped",
                     turn_id=cmd.turn_id,
-                    reason="contract_decomposition" if contract_planning else "llm_first_reverse_proxy_loop",
+                    reason=("scoped_helper" if scoped_helper else
+                            "contract_decomposition" if contract_planning else
+                            "llm_first_reverse_proxy_loop"),
                 )
             else:
                 execution_slice = build_execution_slice(cmd, task, plan)

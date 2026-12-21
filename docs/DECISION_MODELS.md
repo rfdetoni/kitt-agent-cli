@@ -34,6 +34,36 @@ specialist, attachment or incompatible wire format is automatically escalated.
 Exact replay of an already successful mutation is blocked before tool dispatch.
 No tool is added to the user-facing interface.
 
+## Development, context and delegated validation
+
+Model choice for internal children is resolved on the host when the child is
+admitted and retained across retries. The task plan can delegate independent,
+bounded work; simple turns do not start extra children or classifier calls just
+to choose a model.
+
+| Assigned work | Automatic route |
+| --- | --- |
+| Locate files or symbols, summarize evidence (`DISCOVER`) | `context-gather`, then the configured developer if eligible |
+| Inspect focused test or regression evidence (`VERIFY`) | `validate-diff`, then context, then the developer if eligible |
+| Write or edit code (`IMPLEMENT`) | Configured development routes only |
+| Design or full review (`ARCHITECT` / `REVIEW`) | Dedicated architecture/review profile, otherwise development |
+
+Use the existing Context and Principal model selectors. The default
+`validate-diff` route already points to `context`; a distinct configured profile
+can be bound via `.kitt-router.json` routing. Actual route bindings, not profile
+name or context-window size, determine the automatic worker selection for
+discovery, verification and implementation. Explicit per-agent model settings
+still take precedence. The advisor-only Decision model stays separate.
+
+A generic child with a known read-only tool list defaults to discovery. Unclear
+or writable tool lists do not. Scoped discovery/verification children skip
+auxiliary LLM classification, summarization and architectural analysis. Their
+report is evidence, not approval or a passing test: the parent/host still
+requires actual registered checks and file digests. Path scopes, parent budget,
+concurrency and privacy/endpoint authorization remain in place. Existing
+transport restrictions apply, including no implicit failover out of KITT
+Inference. If no configured model is eligible, admission fails explicitly.
+
 ## Reproducible decision-stage measurement
 
 Run `python -m benchmarks.decision_models` for a synthetic fixture, or start an

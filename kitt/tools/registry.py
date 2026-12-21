@@ -116,7 +116,10 @@ class ToolRegistry(_core.ToolRegistry):
                 from kitt.core.runtime_config import RuntimeConfig
                 store = AgentModelStore(self.root_path)
                 policy = store.load().get(specialist.id, specialist.llm)
-                selection = AgentModelRouter(TaskRouter(root_dir=str(self.root_path))).resolve(
+                router = getattr(getattr(self, "_processor", None), "router", None)
+                if router is None:
+                    router = TaskRouter(root_dir=str(self.root_path))
+                selection = AgentModelRouter(router).resolve(
                     specialist.role, policy, privacy_mode=getattr(
                         getattr(self, "runtime_config", None),
                         "privacy_mode", RuntimeConfig.from_env().privacy_mode,

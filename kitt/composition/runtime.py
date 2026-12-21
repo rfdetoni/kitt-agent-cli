@@ -161,6 +161,27 @@ def _profile_identity(profile) -> tuple[str, str, str, str]:
     )
 
 
+def _fallback_profiles(router, primary):
+    from kitt.agents.model_router import auxiliary_profile_names
+
+    config = router.config
+    primary_id = _profile_identity(primary)
+    excluded = {"decision", config.routing.get("decision"), config.routing.get("decision-escalation")}
+    auxiliary = auxiliary_profile_names(router)
+    # The normal execution pool must not substitute a context/validation-only
+    # model for a coder. A deliberately selected helper can still use its pool.
+    primary_is_helper = any(
+        name in config.profiles and _profile_identity(config.profiles[name]) == primary_id
+        for name in auxiliary
+    )
+    if not primary_is_helper:
+        excluded.update(auxiliary)
+    return [
+        profile for name, profile in config.profiles.items()
+        if name not in excluded and _profile_identity(profile) != primary_id
+    ]
+
+
 def _is_reverse_proxy_profile(profile) -> bool:
     backend, protocol, _, _ = _profile_identity(profile)
     return backend in _REVERSE_PROXY_BACKENDS or protocol == "kitt-reverse-proxy"
@@ -665,13 +686,7 @@ class KittRuntime:
             provider_pool = ProviderCircuitPool(config.provider_park_seconds)
             processor.provider_client_factory = lambda primary: provider_pool.wrap(
                 primary,
-                [
-                    profile
-                    for name, profile in processor.router.config.profiles.items()
-                    if name not in {"decision", processor.router.config.routing.get("decision"),
-                                    processor.router.config.routing.get("decision-escalation")}
-                    and _profile_identity(profile) != _profile_identity(primary)
-                ],
+                _fallback_profiles(processor.router, primary),
             )
 
         def build_goal_scheduler():
