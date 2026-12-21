@@ -270,18 +270,15 @@ class VerificationOrchestrator:
                     )
             failure_kind = None
             try:
-                # Maven may execute project plugins and populate its cache.
-                # Use the same confined workspace writer/cache as process.run,
-                # never the runner's implicit full-access default.
+                # Project checks can run plugins, build scripts and tests.
+                # No verification command may fall through to the host.
                 result = self.process_runner.run(
                     step.argv,
                     timeout_seconds=step.timeout_seconds,
-                    **({
-                        "sandbox_profile": "workspace-write",
-                        "require_strong_sandbox": True,
-                        "prefer_docker_toolchain": True,
-                        "preinstalled_toolchain_only": True,
-                    } if is_maven else {}),
+                    sandbox_profile="workspace-write",
+                    require_strong_sandbox=True,
+                    preinstalled_toolchain_only=True,
+                    prefer_docker_toolchain=is_maven,
                     **({"cancellation": cancellation} if cancellation is not None else {}),
                 )
                 returncode = int(getattr(result, "returncode", 1))

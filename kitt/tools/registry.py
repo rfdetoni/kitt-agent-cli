@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from kitt.security.workspace_scope import WorkspaceScopeRequired, check_requested_workspace_paths
 from kitt.tools import registry_core as _core
 
 # Read the exact extended registry executed by SafeRuntime, not only its base.
@@ -133,6 +134,10 @@ class ToolRegistry(_core.ToolRegistry):
         if tool_name == "run_command":
             argv = normalized_args.get("argv")
             if self.policy.evaluate_argv(argv) == "DENY":
+                try:
+                    check_requested_workspace_paths(self.root_path, tool_name, normalized_args)
+                except WorkspaceScopeRequired as exc:
+                    return ToolResult(False, "", str(exc), metadata=exc.metadata)
                 # Allow All removes routine approval prompts, not process
                 # sandbox/path-scope or shell-execution restrictions.
                 reason = "Use a direct executable and argv; shell wrappers and unsafe paths are forbidden."

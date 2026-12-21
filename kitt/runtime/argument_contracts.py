@@ -59,7 +59,7 @@ def _integer(minimum: int, maximum: int | None = None, default: int | None = Non
 
 
 READ_ARGUMENTS = _object({
-    "path": {"type": "string", "minLength": 1, "description": "Workspace-relative file path."},
+    "path": {"type": "string", "minLength": 1, "description": "Workspace-relative path, or an exact absolute path to one eligible external text file (standalone only)."},
     "around_symbol": {"type": "string", "minLength": 1},
     "context_lines": _integer(0, READ_CONTEXT_MAX_LINES, READ_CONTEXT_DEFAULT_LINES),
     "start_line": _integer(1, default=1),
@@ -177,7 +177,10 @@ LEAN_ARGUMENT_CONTRACTS: dict[str, dict[str, Any]] = {
     "repo.search": SEARCH_ARGUMENTS,
     "patch.apply": _object({"patch": {"type": "string"}}, ("patch",)),
     "repo.write_file": _object({
-        "path": {"type": "string"}, "content": {
+        "path": {"type": "string", "description": (
+            "Workspace-relative path, or the exact absolute path of an existing external text file. "
+            "External writes require an initial host approval for that file."
+        )}, "content": {
             "type": "string",
             "description": f"UTF-8 file content; workspace limit {DEFAULT_MAX_FILE_BYTES} bytes.",
         },

@@ -19,6 +19,7 @@ from kitt.goals.auto_contract import resolve_goal_approval
 from kitt.security.capabilities import CAP_PROCESS_RUN, CAP_REPO_WRITE
 from kitt.security.context import ExecutionSecurityContext
 from kitt.interface.tui.fallback import PlainLineUI
+from kitt.tools.process_runner import ProcessResult
 
 
 @pytest.fixture
@@ -148,6 +149,17 @@ def command_args():
     }
 
 
+def _install_workspace_worker(runtime, root, monkeypatch):
+    def run(argv, *, sandbox_profile, require_strong_sandbox, **_kwargs):
+        assert argv == command_args()["argv"]
+        assert sandbox_profile == "workspace-write" and require_strong_sandbox
+        with (root / "executed.txt").open("a", encoding="utf-8") as target:
+            target.write("once\n")
+        return ProcessResult(argv, 0, "", "", 1, sandbox_profile=sandbox_profile, sandbox_strong=True)
+
+    monkeypatch.setattr(runtime.registry.process_runner, "run", run)
+
+
 def test_allow_all_model_process_does_not_request_approval(model_goal, tmp_path):
     runtime, _, security = model_goal
     runtime.policy.autonomy = AutonomyPolicy.preset("allow-all")
@@ -192,8 +204,9 @@ def test_composite_patch_preserves_approval_preconditions(
 
 
 @pytest.mark.parametrize("remember_scope", [None, "session", "workspace"])
-def test_model_pending_action_resumes_same_fenced_goal(model_goal, tmp_path, remember_scope):
+def test_model_pending_action_resumes_same_fenced_goal(model_goal, tmp_path, remember_scope, monkeypatch):
     runtime, goal, security = model_goal
+    _install_workspace_worker(runtime, tmp_path, monkeypatch)
     runtime.policy.autonomy = AutonomyPolicy.preset("supervised")
     args = command_args()
     events = model_process_call(runtime, security, args)
@@ -239,8 +252,9 @@ def test_model_pending_action_resumes_same_fenced_goal(model_goal, tmp_path, rem
 
 
 @pytest.mark.asyncio
-async def test_plain_ui_resumes_contract_through_its_owner(model_goal, tmp_path):
+async def test_plain_ui_resumes_contract_through_its_owner(model_goal, tmp_path, monkeypatch):
     runtime, goal, security = model_goal
+    _install_workspace_worker(runtime, tmp_path, monkeypatch)
     runtime.config = replace(runtime.config, daemon_enabled=False)
     events = model_process_call(runtime, security, command_args())
     approval = next(event for event in events if isinstance(event, ApprovalRequired))

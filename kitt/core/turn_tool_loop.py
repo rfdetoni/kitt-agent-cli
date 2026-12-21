@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+
 from typing import Iterator, Optional
 
 from kitt.application.evict_payloads import select_economy_tool_receipts
@@ -16,7 +17,7 @@ from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.execution_request import ExecutionRequest
 from kitt.core.progress_tracker import CROSS_TURN_STALL_REASON
 from kitt.adapters.observability.logging import summarize_trace_messages, summarize_trace_text, trace_event
-from kitt.core.turn_command import TurnCommand
+from kitt.core.turn_command import TurnCommand, execution_profile_id
 from kitt.runtime.output_retention import retain_tool_output
 from kitt.core.turn_events import (
     TextDelta,
@@ -54,6 +55,7 @@ from kitt.adapters.providers.http_security import TransportCancelled
 from kitt.domain.providers import ProviderContextOverflowError, ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
 from kitt.security.context import ExecutionSecurityContext
 from kitt.security.capabilities import CAP_REPO_WRITE
+from kitt.security.workspace_scope import WORKSPACE_SCOPE_REQUIRED
 from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_calls
 from kitt.tools.models import ToolResult
 from kitt.tools.safe_python import parse_python_compute_call
@@ -1101,7 +1103,10 @@ class TurnToolLoopMixin:
                     "execution_event_id": receipt.id,
                 }
             plans = getattr(self, "task_plans", None)
-            if plans is not None and effective_agent_route in {"agent-loop", "code-generation", "code-edit", "validate-diff"}:
+            if (
+                plans is not None and not (tool_result.metadata or {}).get("external_file")
+                and effective_agent_route in {"agent-loop", "code-generation", "code-edit", "validate-diff"}
+            ):
                 from kitt.core.agent_runtime import _is_mutating
                 operation = str(tool_args.get("operation", tool_name))
                 plans.observe_tool(cmd.conversation_id, cmd.turn_id, execution_id,
@@ -1306,7 +1311,14 @@ class TurnToolLoopMixin:
             )
             if environment_blocked:
                 blocked_environment_calls[denied_identity] = str(tool_result.error)
-            touched_paths = self._paths_from_tool(tool_name, tool_args, tool_result)
+            needs_workspace = (
+                not tool_result.success
+                and (tool_result.metadata or {}).get("failure_kind") == WORKSPACE_SCOPE_REQUIRED
+            )
+            touched_paths = (
+                [] if needs_workspace or (tool_result.metadata or {}).get("external_file")
+                else self._paths_from_tool(tool_name, tool_args, tool_result)
+            )
             if touched_paths:
                 if not self.turn_guard.begin(cmd.turn_id):
                     return
@@ -1343,7 +1355,14 @@ class TurnToolLoopMixin:
                 tokens=tool_tokens,
                 metadata=dict(getattr(tool_result, "metadata", {}) or {}),
             ), None, None
+            if needs_workspace:
+                yield TurnBlocked(reason=str(tool_result.error)), None, None
+                return
             if stall_reason:
+                if stall_reason == CROSS_TURN_STALL_REASON:
+                    observed = getattr(exe_client, "last_response_profile", getattr(exe_client, "profile", exe_profile))
+                    if observed is not None:
+                        cmd.rescue_observed_profile_id = execution_profile_id(observed)
                 yield TurnBlocked(reason=stall_reason), None, None
                 return
             if (

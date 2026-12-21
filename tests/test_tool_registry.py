@@ -6,6 +6,7 @@ from pathlib import Path
 from kitt.context_engine.engine import ContextEngine
 from kitt.core.autonomy_policy import AutonomyPolicy
 from kitt.index.repository import RepositoryIndex
+from kitt.tools.process_runner import ProcessResult
 from kitt.tools.registry import ToolRegistry
 
 class TestToolRegistry(unittest.TestCase):
@@ -71,16 +72,27 @@ class TestToolRegistry(unittest.TestCase):
         )
         self.registry.policy.autonomy = AutonomyPolicy.preset("autonomous")
 
-        res = self.registry.execute_tool(
-            "run_command",
-            {
-                "argv": [sys.executable, "print_cwd.py"],
-                "cwd": "frontend",
-                "timeout_seconds": 30,
-            },
-            enabled_tools=["run_command"],
-            origin="USER",  # explicit invocation; cwd test is not a sandbox test
-        )
+        def run(argv, *, cwd, sandbox_profile, require_strong_sandbox, **_kwargs):
+            self.assertEqual(argv, [sys.executable, "print_cwd.py"])
+            self.assertEqual(self.registry.process_runner._resolve_cwd(cwd), workdir)
+            self.assertEqual(sandbox_profile, "workspace-write")
+            self.assertTrue(require_strong_sandbox)
+            return ProcessResult(
+                argv, 0, "frontend\n", "", 1, sandbox_profile=sandbox_profile,
+                sandbox_backend="test-worker", sandbox_strong=True, sandbox_network_isolated=True,
+            )
+
+        with mock.patch.object(self.registry.process_runner, "run", side_effect=run):
+            res = self.registry.execute_tool(
+                "run_command",
+                {
+                    "argv": [sys.executable, "print_cwd.py"],
+                    "cwd": "frontend",
+                    "timeout_seconds": 30,
+                },
+                enabled_tools=["run_command"],
+                origin="USER",
+            )
 
         self.assertTrue(res.success, res.error)
         self.assertEqual(res.output.strip(), "frontend")
@@ -162,16 +174,26 @@ class TestToolRegistry(unittest.TestCase):
         )
         self.assertIsNotNone(grant)
 
-        approved = self.registry.execute_tool(
-            "run_command",
-            args,
-            turn_id=turn_id,
-            conversation_id=conversation_id,
-            workspace_id=workspace_id,
-            enabled_tools=["run_command"],
-            grant=grant,
-            expected_approval_id=approval_id,
-        )
+        def run(argv, *, sandbox_profile, require_strong_sandbox, **_kwargs):
+            self.assertTrue(require_strong_sandbox)
+            self.assertEqual(sandbox_profile, "workspace-write+network")
+            return ProcessResult(
+                argv, 0, "Python\n", "", 1, sandbox_profile=sandbox_profile,
+                sandbox_backend="test-worker", sandbox_strong=True,
+            )
+
+        with mock.patch.object(self.registry.process_runner, "run", side_effect=run):
+            approved = self.registry.execute_tool(
+                "run_command",
+                args,
+                turn_id=turn_id,
+                conversation_id=conversation_id,
+                workspace_id=workspace_id,
+                enabled_tools=["run_command"],
+                grant=grant,
+                expected_approval_id=approval_id,
+            )
+
         self.assertTrue(approved.success, approved.error)
         self.assertIn("Python", approved.output)
         self.assertEqual(

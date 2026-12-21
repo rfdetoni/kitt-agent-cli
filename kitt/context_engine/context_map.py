@@ -58,7 +58,9 @@ class ContextMapBuilder:
             return []
         try:
             result = registry.process_runner.run(
-                ["git", "status", "--short"], timeout_seconds=5
+                ["git", "-c", "core.fsmonitor=false", "status", "--short"],
+                timeout_seconds=5, sandbox_profile="workspace-write",
+                require_strong_sandbox=True,
             )
         except Exception:
             return []

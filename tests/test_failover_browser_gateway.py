@@ -54,6 +54,7 @@ def test_empty_model_action_falls_back_only_to_configured_trusted_profile():
     pool = ProviderCircuitPool()
     with pool.wrap(primary, [fallback], client_factory=Client) as wrapper:
         assert list(wrapper.chat_stream([{"role": "user", "content": "inspect"}])) == ["valid host action"]
+        assert wrapper.last_response_profile is fallback
     assert calls == ["gemini-web", "chatgpt-web"]
 
 

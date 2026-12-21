@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from kitt.security.workspace_scope import (
+    WorkspaceScopeRequired, check_requested_workspace_paths, require_workspace_path,
+)
 from kitt.tools.models import ToolResult
 
 import json
@@ -945,6 +948,30 @@ class ToolRegistry:
                 f"Tool '{tool_name}' is not enabled in ContextPlan.",
             )
 
+        from kitt.security.external_files import (
+            EXTERNAL_FILE_WRITE_TOOL, execute_external_file, requested_external_file,
+        )
+
+        if tool_name in {"read_file", "write_file", EXTERNAL_FILE_WRITE_TOOL}:
+            try:
+                target = requested_external_file(self.root_path, args.get("path"))
+                if target is not None:
+                    self._validate_goal_fence(security_context, allow_waiting_approval=grant is not None)
+                    return execute_external_file(
+                        self, tool_name, target, args, context=security_context, grant=grant,
+                        expected_approval_id=expected_approval_id, turn_id=turn_id,
+                        conversation_id=conversation_id, workspace_id=workspace_id,
+                    )
+                if tool_name == EXTERNAL_FILE_WRITE_TOOL:
+                    return ToolResult(False, "", "External approval requires its exact absolute file path.")
+            except (ValueError, PermissionError, OSError) as exc:
+                return ToolResult(False, "", f"External file access refused: {exc}")
+
+        try:
+            check_requested_workspace_paths(self.root_path, tool_name, args)
+        except WorkspaceScopeRequired as exc:
+            return ToolResult(False, "", str(exc), metadata=exc.metadata)
+
         control_paths: tuple[str, ...] = ()
         if tool_name in {"write_file", "create_directory"}:
             from kitt.security.control_plane import control_plane_paths
@@ -958,9 +985,12 @@ class ToolRegistry:
                 blocks = self.parser.parse(str(args.get("patch", "") or ""))
             except Exception:
                 blocks = []
-            control_paths = control_plane_paths(
-                block.file_path for block in blocks
-            )
+            try:
+                for block in blocks:
+                    require_workspace_path(self.root_path, block.file_path)
+            except WorkspaceScopeRequired as exc:
+                return ToolResult(False, "", str(exc), metadata=exc.metadata)
+            control_paths = control_plane_paths(block.file_path for block in blocks)
 
         network_requested = False
         if tool_name == "run_command":
@@ -1347,6 +1377,8 @@ class ToolRegistry:
                     security_context, turn_id, result
                 )
             return result
+        except WorkspaceScopeRequired as exc:
+            return ToolResult(False, "", str(exc), metadata=exc.metadata)
         except Exception as exc:
             return ToolResult(False, "", f"Tool error: {exc}")
 

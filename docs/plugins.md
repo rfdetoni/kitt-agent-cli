@@ -115,7 +115,11 @@ def setup(ctx):
     )
 ```
 
-Third-party plugins should normally keep `trusted_in_process = false`. They then execute in the isolated worker. On Linux, KITT uses Bubblewrap when available to scope filesystem/network access according to permissions; otherwise it records that only process isolation is available.
+Executable third-party plugins always use an isolated worker; their manifest
+cannot grant in-process execution. KITT requires functional Bubblewrap on
+Linux and never falls back to an unconfined plugin process. Approved
+workspace and network permissions still apply. Bundled and declarative
+plugins are unchanged.
 
 ## Capability context
 

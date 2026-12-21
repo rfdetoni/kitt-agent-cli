@@ -1,5 +1,8 @@
+from textwrap import wrap
+
 from kitt.interface.tui.theme import DEFAULT_THEME
 from kitt.interface.tui.state import UIState
+from kitt.interface.tui.approval_scope import external_write_path, is_external_write
 
 
 class PermissionCardComponent:
@@ -11,6 +14,17 @@ class PermissionCardComponent:
         ("deny", "Negar", "n"),
         ("deny_all", "Negar todas", "N"),
     )
+
+    EXTERNAL_WRITE_ACTIONS = (
+        ("once", "Permitir escrita neste arquivo a partir de agora", "y"),
+        ("deny", "Negar", "n"),
+    )
+
+    @classmethod
+    def actions_for(cls, request: dict | None):
+        if request and is_external_write(request.get("tool_name")):
+            return cls.EXTERNAL_WRITE_ACTIONS
+        return cls.ACTIONS
 
     def render(self, state: UIState, width: int = 88, selected_action: int = 0) -> str:
         t = DEFAULT_THEME
@@ -27,7 +41,10 @@ class PermissionCardComponent:
         affected_paths = req.get("affected_paths", [])
         diff_preview = req.get("diff_preview", "")
         # Risk classification
-        if tool_name in ("apply_patch", "write_file", "delete_file", "replace_file_content", "patch.apply"):
+        external_write = is_external_write(tool_name)
+        if external_write:
+            risk_label = "Escrita fora do workspace"
+        elif tool_name in ("apply_patch", "write_file", "delete_file", "replace_file_content", "patch.apply"):
             risk_label = "Modificação de arquivos no workspace"
         elif tool_name in ("run_command", "bash", "execute_command", "process.run"):
             risk_label = "Execução de comando de terminal"
@@ -39,21 +56,25 @@ class PermissionCardComponent:
             f"│ Ferramenta: {tool_name:<28} │",
             f"│ Risco     : {risk_label:<28} │",
         ]
-        if affected_paths:
+        if external_write:
+            lines.append("│ Autorização permanente para este arquivo, no workspace atual:")
+            lines.extend(f"│ {part}" for part in wrap(external_write_path(args), max(12, width - 4)))
+        elif affected_paths:
             lines.append(f"│ Arquivos  : {', '.join(affected_paths)[:60]:<60} │")
-        if diff_preview:
-            lines.append(t.format_muted("│ ---- diff prévio ----"))
-            for dl in diff_preview.splitlines()[:60]:
-                lines.append(f"│ {dl[:width-4]}")
-        elif tool_name in ("run_command", "bash", "execute_command", "process.run") and isinstance(args, dict) and ("command" in args or "cmd" in args):
-            cmd_str = args.get("command", args.get("cmd", ""))
-            lines.append(f"│ Comando   : {str(cmd_str)[:60]:<60} │")
-        else:
-            lines.append(f"│ Args      : {str(args)[:60]:<60} │")
+        if not external_write:
+            if diff_preview:
+                lines.append(t.format_muted("│ ---- diff prévio ----"))
+                for dl in diff_preview.splitlines()[:60]:
+                    lines.append(f"│ {dl[:width-4]}")
+            elif tool_name in ("run_command", "bash", "execute_command", "process.run") and isinstance(args, dict) and ("command" in args or "cmd" in args):
+                cmd_str = args.get("command", args.get("cmd", ""))
+                lines.append(f"│ Comando   : {str(cmd_str)[:60]:<60} │")
+            else:
+                lines.append(f"│ Args      : {str(args)[:60]:<60} │")
 
         lines.append(t.format_primary("└" + "─" * (width - 2) + "┘"))
         lines.append(" Menu de aprovação [↑↓/Tab navegar, Enter confirmar]:")
-        for index, (_, label, shortcut) in enumerate(self.ACTIONS):
+        for index, (_, label, shortcut) in enumerate(self.actions_for(req)):
             cursor = ">" if index == selected_action else " "
             lines.append(f" {cursor} [{shortcut}] {label}")
         return "\n".join(lines)

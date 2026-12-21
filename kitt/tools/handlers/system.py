@@ -4,7 +4,6 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from kitt.security.execution_sandbox import SandboxUnavailable
-from kitt.security.risk_budget import is_automatic_origin
 from kitt.tools.handlers import ToolContext
 from kitt.runtime.argument_contracts import (
     MAX_OUTPUT_TOKENS,
@@ -249,9 +248,6 @@ class RunCommandHandler:
         timeout_seconds = max(PROCESS_MIN_TIMEOUT_SECONDS, min(timeout_seconds, PROCESS_MAX_TIMEOUT_SECONDS))
 
         try:
-            automatic = (
-                ctx.approval_grant is None and is_automatic_origin(ctx.origin)
-            )
             sandbox_profile = (
                 "workspace-write+network"
                 if network_requested
@@ -270,10 +266,9 @@ class RunCommandHandler:
                 timeout_seconds=timeout_seconds,
                 cwd=cwd,
                 sandbox_profile=sandbox_profile,
-                # Automatic host process execution must stay inside an OS
-                # sandbox even with autonomous mode selected. VM guest tools
-                # use their own authenticated execution boundary.
-                require_strong_sandbox=automatic,
+                # A command approval (including network approval) is not
+                # authorization to expose the host filesystem.
+                require_strong_sandbox=True,
                 **({"cancellation": ctx.registry.cancellation_registry.token(ctx.turn_id)}
                    if getattr(ctx.registry, "cancellation_registry", None) is not None and ctx.turn_id else {}),
             )
@@ -282,7 +277,7 @@ class RunCommandHandler:
         except SandboxUnavailable as exc:
             return ToolResult(
                 False, "",
-                f"Command sandbox unavailable: {exc}. Automatic host execution requires a "
+                f"Command sandbox unavailable: {exc}. Host execution requires a "
                 "functional OS sandbox; check bubblewrap version and user-namespace support "
                 "on the host, or run authorized commands through an authenticated isolated VM. "
                 "Do not retry this host command until the sandbox environment changes.",
@@ -343,12 +338,26 @@ def _git_pathspec_args(ctx: ToolContext) -> list[str]:
     return ["--", *sorted(security.path_scope)]
 
 
+def _workspace_git_result(ctx: ToolContext, argv: list[str]):
+    # Disable delegated diff drivers and workspace fsmonitor hooks. Both
+    # Git actions are still confined by the worker, never by argv alone.
+    return ctx.registry.process_runner.run(
+        ["git", "-c", "core.fsmonitor=false", *argv[1:]],
+        timeout_seconds=30,
+        sandbox_profile="workspace-write",
+        require_strong_sandbox=True,
+    )
+
+
 class GitStatusHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
         from kitt.tools.models import ToolResult
 
         argv = ["git", "status", "--short", *_git_pathspec_args(ctx)]
-        result = ctx.registry.process_runner.run(argv, timeout_seconds=30)
+        try:
+            result = _workspace_git_result(ctx, argv)
+        except SandboxUnavailable as exc:
+            return ToolResult(False, "", f"Command sandbox unavailable: {exc}")
         output, metadata, compacted = _optimized_process_output(
             ctx, argv, result, _token_budget(args, 600)
         )
@@ -366,8 +375,11 @@ class GitDiffHandler:
     def execute(self, args: Dict[str, Any], ctx: ToolContext):
         from kitt.tools.models import ToolResult
 
-        argv = ["git", "diff", *_git_pathspec_args(ctx)]
-        result = ctx.registry.process_runner.run(argv, timeout_seconds=30)
+        argv = ["git", "diff", "--no-ext-diff", "--no-textconv", *_git_pathspec_args(ctx)]
+        try:
+            result = _workspace_git_result(ctx, argv)
+        except SandboxUnavailable as exc:
+            return ToolResult(False, "", f"Command sandbox unavailable: {exc}")
         output, metadata, compacted = _optimized_process_output(
             ctx, argv, result, _token_budget(args, 1200)
         )

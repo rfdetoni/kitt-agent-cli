@@ -17,8 +17,18 @@ from kitt.core.turn_events import (
     TurnCompleted,
     TurnFailed,
 )
+from kitt.interface.tui.approval_scope import external_write_path, is_external_write
 from kitt.interface.tui.commands import CommandRegistry
 from kitt.interface.tui.state import format_user_error
+
+
+def _approval_prompt(event: ApprovalRequired) -> str:
+    if is_external_write(event.tool_name):
+        return (
+            "\nExternal file write: " + external_write_path(event.args) +
+            "\nAllow future writes to this exact file from this workspace? (y/N): "
+        )
+    return f"\nApproval required: {event.tool_name} [{event.action_hash[:8]}] (y/N): "
 
 
 def _format_plain_error(raw_error: object) -> str:
@@ -119,10 +129,7 @@ async def _run_daemon_turn(runtime, prompt: str, write, *, readline=None) -> boo
                     await bridge.resolve_approval(event.approval_request_id, False)
                     failed = True
                 else:
-                    write(
-                        f"\nApproval required: {event.tool_name} "
-                        f"[{event.action_hash[:8]}] (y/N): "
-                    )
+                    write(_approval_prompt(event))
                     answer = (await asyncio.to_thread(readline)).strip().lower()
                     await bridge.resolve_approval(
                         event.approval_request_id,
@@ -352,7 +359,7 @@ class PlainLineUI:
             elif isinstance(event, ToolStarted):
                 self._write(f"\n[Tool: {event.tool_name}]\n")
             elif isinstance(event, ApprovalRequired):
-                self._write(f"\nApproval required: {event.tool_name} [{event.action_hash[:8]}] (y/N): ")
+                self._write(_approval_prompt(event))
                 answer = (await asyncio.to_thread(self.input.readline)).strip().lower()
                 if answer in {"y", "yes"}:
                     grant = self.runtime.approval.issue_grant(

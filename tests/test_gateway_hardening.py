@@ -213,3 +213,29 @@ def test_cancel_unblocks_a_stalled_http_body_without_waiting_for_read_timeout():
         assert errors and isinstance(errors[0], TransportCancelled)
     finally:
         release.set(); server.shutdown(); server.server_close(); thread.join(1)
+
+
+def test_one_shot_transport_does_not_replay_a_stale_pooled_post(monkeypatch):
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    from kitt.adapters.providers import http_security
+
+    connection = Mock(sock=None)
+    connection.request.side_effect = BrokenPipeError("stale pooled connection")
+    monkeypatch.setattr(http_security._HTTP_POOL, "acquire", lambda _pool_key: connection)
+
+    class NeverDial(http.client.HTTPConnection):
+        def __init__(self, *args, **kwargs):
+            pytest.fail("Stale advisor POST was replayed")
+
+    req = urllib.request.Request("http://fixture.invalid/v1/chat/completions", data=b"{}")
+    req.timeout = 2
+    cancellation = TransportCancellation(allow_connection_replay=False)
+    with cancellation_scope(cancellation), pytest.raises(urllib.error.URLError, match="stale pooled connection"):
+        http_security._pooled_do_open(
+            urllib.request.HTTPHandler(), NeverDial, req, local_only=False, cancellable=True,
+        )
+    connection.request.assert_called_once()
+    connection.close.assert_called_once()

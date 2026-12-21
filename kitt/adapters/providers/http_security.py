@@ -55,7 +55,8 @@ class TransportCancelled(RuntimeError):
     pass
 
 class TransportCancellation:
-    def __init__(self):
+    def __init__(self, *, allow_connection_replay: bool = True):
+        self.allow_connection_replay = allow_connection_replay
         self._event = threading.Event()
         self._lock = threading.Lock()
         self._sockets = set()
@@ -262,8 +263,11 @@ def _pooled_do_open(
     timeout = req.timeout
     scheme = "https" if issubclass(http_class, http.client.HTTPSConnection) else "http"
     pool_key = (scheme, host, local_only, cancellable, http_conn_args.get("context"))
-    can_retry_stale = req.data is None or isinstance(req.data, (bytes, bytearray))
     token = _ACTIVE_CANCELLATION.get()
+    can_retry_stale = (
+        (token is None or token.allow_connection_replay)
+        and (req.data is None or isinstance(req.data, (bytes, bytearray)))
+    )
 
     for attempt in range(2):
         conn = _HTTP_POOL.acquire(pool_key) if attempt == 0 else None

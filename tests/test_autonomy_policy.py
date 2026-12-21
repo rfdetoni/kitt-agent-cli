@@ -428,6 +428,19 @@ class TestAutonomyPolicy(unittest.TestCase):
                 grant = reg_sup.approval_manager.issue_grant(
                     "turn_test", "conv_test", "ws_test", action_hash, approval_id
                 )
+                from unittest.mock import patch
+                from kitt.tools.process_runner import ProcessResult
+
+                def worker(argv, *, sandbox_profile, require_strong_sandbox, **_kwargs):
+                    self.assertTrue(require_strong_sandbox)
+                    self.assertEqual(sandbox_profile, "workspace-write")
+                    return ProcessResult(
+                        argv, 0, "ok", "", 1, sandbox_profile=sandbox_profile, sandbox_strong=True,
+                    )
+
+                worker_patch = patch.object(reg_sup.process_runner, "run", side_effect=worker)
+                worker_patch.start()
+                self.addCleanup(worker_patch.stop)
                 approved = reg_sup.execute_tool(
                     "run_command", run_args, turn_id="turn_test",
                     conversation_id="conv_test", workspace_id="ws_test",

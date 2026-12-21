@@ -14,6 +14,7 @@ from kitt.core.turn_events import TurnCompleted, TurnFailed
 from kitt.security.authority_snapshot import capture_authority_snapshot, validate_authority_snapshot
 from kitt.security.capabilities import CAP_PROCESS_RUN
 from kitt.security.context import ExecutionSecurityContext
+from kitt.tools.process_runner import ProcessResult
 
 
 @pytest.fixture
@@ -118,8 +119,17 @@ def approve(runtime, action):
 
 
 @pytest.mark.parametrize("scope", ["once", "session", "workspace"])
-def test_remember_then_approve_executes_exactly_once(waiting_action, tmp_path, scope):
+def test_remember_then_approve_executes_exactly_once(waiting_action, tmp_path, scope, monkeypatch):
     runtime, action, security, _, _ = waiting_action
+
+    def worker(argv, *, sandbox_profile, require_strong_sandbox, **_kwargs):
+        assert argv == action.normalized_args["argv"]
+        assert sandbox_profile == "workspace-write" and require_strong_sandbox
+        with (tmp_path / "executed.txt").open("a", encoding="utf-8") as target:
+            target.write("once\n")
+        return ProcessResult(argv, 0, "", "", 1, sandbox_profile=sandbox_profile, sandbox_strong=True)
+
+    monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
     if scope != "once":
         remember_command(runtime, security, scope)
     # Restore persisted action, rather than relying on the hot in-memory copy.

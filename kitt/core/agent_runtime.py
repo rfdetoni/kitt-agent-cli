@@ -450,6 +450,27 @@ def _is_mutating(name: str, args: dict[str, Any]) -> bool:
         return op in {"repo.edit_symbol", "patch.apply", "process.run", "state.set"}
 
 
+def _external_request(registry, name: str, args: dict[str, Any]) -> bool:
+    from kitt.security.external_files import EXTERNAL_FILE_WRITE_TOOL, requested_external_file
+
+    if name == EXTERNAL_FILE_WRITE_TOOL:
+        return True
+    if name == "kitt_runtime":
+        if args.get("operation") not in {"repo.read", "repo.write_file"}:
+            return False
+        args = args.get("arguments") or {}
+    elif name not in {"read_file", "write_file"}:
+        return False
+    try:
+        return (
+            isinstance(args, dict)
+            and requested_external_file(registry.root_path, args.get("path")) is not None
+        )
+    except (ValueError, PermissionError, OSError):
+        # Let the actual broker return the structured invalid-path denial.
+        return True
+
+
 def _affected_paths(processor, name: str, args: dict[str, Any], result: Any) -> list[str]:
     from kitt.core.run_coordinator import RunCoordinator
     # The directory handler knows whether mkdir created anything. Do not
@@ -985,12 +1006,13 @@ def execute_tool_with_engineering(
             )
 
         security_context = kwargs.get("security_context")
+        external_request = _external_request(registry, name, arguments)
         coordinator = getattr(processor, "run_coordinator", None)
         resource_coordinator = getattr(processor, "resource_coordinator", None)
         claimed = False
         resource_claimed = False
         resource_owner = f"resource:{conv}:{turn}"
-        if _is_mutating(name, arguments) and security_context is not None:
+        if not external_request and _is_mutating(name, arguments) and security_context is not None:
             sandbox = getattr(
                 getattr(registry, "process_runner", None),
                 "sandbox",
@@ -1078,7 +1100,8 @@ def execute_tool_with_engineering(
         snapshot = None
         try:
             if (
-                snapshot_service is not None
+                not external_request
+                and snapshot_service is not None
                 and coordinator is not None
                 and conv
                 and turn
@@ -1118,7 +1141,7 @@ def execute_tool_with_engineering(
             result = base_execute(name, args, *pos, **kwargs)
             if plans and check_binding:
                 plans.record_check(conv, turn, check_binding, result)
-            paths = _affected_paths(processor, name, arguments, result)
+            paths = [] if external_request else _affected_paths(processor, name, arguments, result)
             if snapshot is not None:
                 result.metadata = dict(getattr(result, "metadata", {}) or {})
                 result.metadata["workspace_snapshot_id"] = snapshot.snapshot_id

@@ -1382,12 +1382,19 @@ class TurnProcessor(
                     )
                 exe_profile = replace(exe_profile, wire_format="json")
 
-            client_factory = getattr(self, "provider_client_factory", None)
-            exe_client = self.execution_client or (
-                client_factory(exe_profile)
-                if client_factory is not None
-                else self.model_client_factory(exe_profile)
-            )
+            if cmd.rescue_retry_profile:
+                from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+
+                exe_client = self.model_client_factory(
+                    exe_profile, retry_policy=RetryPolicy(RetryConfig(max_retries=0)),
+                )
+            else:
+                client_factory = getattr(self, "provider_client_factory", None)
+                exe_client = self.execution_client or (
+                    client_factory(exe_profile)
+                    if client_factory is not None
+                    else self.model_client_factory(exe_profile)
+                )
             # F6 economic warm: preload the local backend in the
             # background while prompt budgeting/context assembly runs,
             # once per session and only when the economics decision
@@ -1398,7 +1405,7 @@ class TurnProcessor(
             # registry behind hold/release is process-global.
             self._last_execution_client = exe_client
             _warm = getattr(exe_client, "warm_session_cache", None)
-            if callable(_warm):
+            if not cmd.rescue_retry_profile and callable(_warm):
                 try:
                     _warm(session_key=self._provider_session_key(
                         exe_profile, cmd.conversation_id))

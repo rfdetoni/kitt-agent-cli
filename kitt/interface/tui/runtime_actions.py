@@ -12,6 +12,7 @@ from kitt.interface.tui.event_bridge import TurnEventBridge
 from kitt.integrations.git import read_git_branch_name
 from kitt.interface.tui.overlay_models import SessionPickerModel, TimelineModel
 from kitt.interface.tui.state import safe_text
+from kitt.interface.tui.approval_scope import is_external_write
 
 def _show_result(ui, text: str) -> None:
     ui.state.route = "session"
@@ -332,6 +333,11 @@ def _require_daemon_approval_ack(response: dict, *, allow: bool) -> None:
 async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
     pending = ui.state.pending_approval
     if not pending:
+        return
+    if is_external_write(pending.get("tool_name")) and mode not in {
+        "once", "deny", "deny_all", True, False,
+    }:
+        ui.state.add_toast("Escolha permitir somente este arquivo ou negar.")
         return
 
     remember_scope = None

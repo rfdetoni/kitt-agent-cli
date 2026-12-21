@@ -7,6 +7,7 @@ from array import array
 from typing import Any, Dict
 
 from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
+from kitt.security.workspace_scope import WorkspaceScopeRequired
 from kitt.tools.handlers import ToolContext
 from kitt.runtime.argument_contracts import MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS
 from kitt.validation.generated_content import (
@@ -127,6 +128,8 @@ class ListFilesHandler:
                     "scan_saturated": scan_saturated if not path_scoped else None,
                 },
             )
+        except WorkspaceScopeRequired:
+            raise
         except Exception as exc:
             return ToolResult(False, "", f"Directory access denied: {exc}")
 
@@ -188,6 +191,8 @@ class ReadFileHandler:
                         raise
                 else:
                     raise
+        except WorkspaceScopeRequired:
+            raise
         except Exception as exc:
             return ToolResult(False, "", f"File access denied: {exc}")
 
@@ -304,6 +309,8 @@ class CreateDirectoryHandler:
             relative = _scope(ctx, fs.relative(requested))
             existed = fs.is_safe_directory(relative)
             directory = fs.create_directory(relative, parents=True, exist_ok=True)
+        except WorkspaceScopeRequired:
+            raise
         except (OSError, PermissionError, ValueError) as exc:
             return ToolResult(False, "", f"Workspace directory creation refused: {exc}")
         return ToolResult(
@@ -429,6 +436,8 @@ class WriteFileHandler:
                     else:
                         fs.unlink(relative, expected_exists=True, expected_sha256=digest)
                     raise
+        except WorkspaceScopeRequired:
+            raise
         except Exception as exc:
             return ToolResult(False, "", f"Workspace write refused: {exc}")
 

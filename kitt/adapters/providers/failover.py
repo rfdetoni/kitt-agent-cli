@@ -126,6 +126,7 @@ class FailoverLLMClient:
         self.alternatives = list(alternatives or [])
         self.client_factory = client_factory
         self._clients = {}
+        self.last_response_profile = None
 
     def _client(self, profile):
         key = _identity(profile)
@@ -202,6 +203,7 @@ class FailoverLLMClient:
         raise RuntimeError("no provider candidates available")
 
     def chat_stream(self, *args, **kwargs):
+        self.last_response_profile = None
         last = None
         for profile in self._candidates():
             emitted = False
@@ -209,6 +211,7 @@ class FailoverLLMClient:
                 for chunk in self._client(profile).chat_stream(*args, **kwargs):
                     emitted = True
                     yield chunk
+                self.last_response_profile = profile
                 self.pool.mark_success(profile)
                 return
             except Exception as exc:
@@ -220,6 +223,7 @@ class FailoverLLMClient:
             raise last
 
     async def achat_stream(self, *args, **kwargs):
+        self.last_response_profile = None
         last = None
         for profile in self._candidates():
             emitted = False
@@ -236,6 +240,7 @@ class FailoverLLMClient:
                     for chunk in chunks:
                         emitted = True
                         yield chunk
+                self.last_response_profile = profile
                 self.pool.mark_success(profile)
                 return
             except Exception as exc:

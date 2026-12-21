@@ -1080,7 +1080,7 @@ class GoalContractTests(unittest.TestCase):
         step = scheduler.check_and_execute_due()[0]
         self.assertEqual(step["status"], "BLOCKED")
         self.assertEqual(step["result"]["block_reason"], "NO_PROGRESS")
-        self.assertEqual(self.goals.get(goal.id).last_error, CROSS_TURN_STALL_REASON)
+        self.assertTrue(self.goals.get(goal.id).last_error.startswith(CROSS_TURN_STALL_REASON))
         self.assertEqual(scheduler.check_and_execute_due(), [])
         self.assertEqual(len(run_turns), 2)
 

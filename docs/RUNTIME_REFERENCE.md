@@ -231,3 +231,49 @@ passed vs `0/4` for `"shell"` due to post-write read loops hitting the 6-call bu
 - Leituras repetidas, inclusive scripts de inspeção com `2>&1`, são
   interrompidas quando não produzem evidência nova. Redirecionar stderr não
   altera nenhuma autorização nem as regras de isolamento do sandbox.
+
+## Segunda opinião em itens sem progresso
+
+A segunda opinião é opcional e fica desligada por padrão. Configure dois
+perfis que apontem para modelos diferentes. Use o nome exato do perfil de
+diagnóstico, como aparece em `profiles` da configuração do roteador, no
+ambiente que inicia o KITT:
+
+```sh
+export KITT_GOAL_RESCUE_PROFILE=diagnostico-local
+kitt
+```
+
+Quando uma tarefa autônoma de programação fica sem progresso, o segundo modelo
+pode selecionar uma hipótese verificável para uma falha de asserção, símbolo
+não encontrado ou tipos incompatíveis. Ele não recebe ferramentas, diff nem
+logs brutos e não pode executar comandos ou alterar o workspace. Só o mesmo
+modelo principal pode fazer uma única retomada, com as permissões da tarefa.
+A conclusão continua a exigir os checks do host e as aprovações normais.
+
+Se não houver hipótese útil, o perfil não estiver disponível ou a tentativa
+não passar na validação, o item pausa. Bloqueios já identificados, como cache
+Maven vazio offline ou ausência do JDK, não acionam outra consulta. Prefira um
+perfil local para o diagnóstico; o encaminhamento de contexto continua
+sujeito à política de privacidade.
+
+Veja [como comparar os dois modos](GOAL_RESCUE_EVAL.md).
+
+## Arquivos fora do workspace
+
+Forneça o caminho absoluto de um arquivo comum quando precisar consultá-lo fora
+do workspace. Leitura direta de arquivos de texto elegíveis não abre uma
+solicitação de aprovação. Arquivos protegidos, links simbólicos e acessos que
+escapem do escopo de um agente filho continuam bloqueados.
+
+Para substituir um arquivo externo, o KITT mostra o caminho exato e pede sua
+autorização. Ao confirmar, o KITT lembra a autorização de escrita para o mesmo
+arquivo e a mesma identidade de execução naquele workspace. Isso não autoriza
+a pasta, arquivos vizinhos, curingas nem outros workspaces. Limpar permissões
+salvas do workspace revoga o acesso lembrado.
+
+O acesso externo direto é limitado a arquivos de texto regulares existentes,
+em host POSIX compatível, e respeita as permissões do processo. Autorizar uma
+escrita externa não muda as montagens do sandbox: comandos, verificações e
+plugins não recebem acesso irrestrito ao host. Para operações de diretório ou
+outros tipos de mudança, selecione explicitamente o workspace apropriado.

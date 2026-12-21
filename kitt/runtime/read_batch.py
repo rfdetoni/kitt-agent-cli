@@ -11,6 +11,9 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from kitt.runtime.models import SafeRuntimeResult
+from kitt.security.workspace_scope import (
+    WORKSPACE_SCOPE_REQUIRED, ScopedExternalReaderRequired, WorkspaceScopeRequired, require_workspace_path,
+)
 from kitt.runtime.argument_contracts import (
     BATCH_ALLOWED_OPERATIONS as _ALLOWED,
     BATCH_ID_PATTERN,
@@ -94,6 +97,19 @@ def execute_read_batch(
             child_args = dict(child_args)
             child_args['max_tokens'] = max_tokens
             child_args['max_results'] = max_results
+        try:
+            require_workspace_path(runtime.root, child_args.get('path'))
+        except WorkspaceScopeRequired:
+            if operation == 'repo.read':
+                from kitt.security.external_files import requested_external_file
+
+                try:
+                    exact = requested_external_file(runtime.root, child_args.get('path'))
+                except PermissionError:
+                    exact = None
+                if exact is not None:
+                    exc = ScopedExternalReaderRequired(str(exact))
+            return SafeRuntimeResult(False, 'repo.batch_read', error=str(exc), metadata=exc.metadata)
         ids.add(identifier)
         prepared.append((identifier, operation, dict(child_args)))
 
@@ -109,12 +125,19 @@ def execute_read_batch(
             'success': bool(result.success and not result.requires_approval),
             'data': result.data if result.success and not result.requires_approval else None,
             'error': result.error if not result.success or result.requires_approval else None,
+            **({'workspace_scope_required': True}
+               if (result.metadata or {}).get('failure_kind') == WORKSPACE_SCOPE_REQUIRED else {}),
         }
 
     # Only disjoint read operations are permitted; there are no writes, nested
     # batches, calls with side effects or model-controlled executor functions.
     with ThreadPoolExecutor(max_workers=min(4, len(prepared))) as pool:
         rows = list(pool.map(invoke, prepared))
+    if blocked := next((row for row in rows if row.get('workspace_scope_required')), None):
+        return SafeRuntimeResult(
+            False, 'repo.batch_read', error=blocked['error'],
+            metadata={"failure_kind": WORKSPACE_SCOPE_REQUIRED, "retry_same_command": False},
+        )
     try:
         result_size = len(json.dumps(rows, ensure_ascii=False, default=str).encode('utf-8'))
     except (TypeError, ValueError):

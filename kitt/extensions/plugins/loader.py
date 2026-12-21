@@ -674,7 +674,9 @@ class PluginLoader:
                 instance.state = PluginState.LOADED
                 return instance
 
-        if not manifest.trusted_in_process:
+        # Content trust authorizes only the verified snapshot in a worker;
+        # an external manifest cannot opt itself into the host process.
+        if manifest.source != "builtin" or not manifest.trusted_in_process:
             return await self._load_worker_async(
                 instance,
                 snapshot_root,

@@ -765,6 +765,7 @@ class LLMClient:
         usage_callback: Optional[Callable[[Dict[str, object]], None]] = None,
         attempt_callback: Optional[Callable[[int], None]] = None,
         projected_input_tokens: Optional[int] = None,
+        transport_cancellation: TransportCancellation | None = None,
     ) -> str:
         full_text = "".join(
             self.chat_stream(
@@ -782,6 +783,7 @@ class LLMClient:
                 usage_callback=usage_callback,
                 attempt_callback=attempt_callback,
                 projected_input_tokens=projected_input_tokens,
+                **({"transport_cancellation": transport_cancellation} if transport_cancellation is not None else {}),
             )
         )
         if not full_text.strip():

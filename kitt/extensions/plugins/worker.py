@@ -192,26 +192,13 @@ class PluginWorkerSandbox:
         workspace_access = "write" if has_write else ("read" if has_read else "none")
 
         if sys.platform != "linux":
-            return PluginWorkerLaunchPlan(
-                argv=list(base_argv),
-                env=planned_env,
-                backend="process",
-                strong=False,
-                network_isolated=False,
-                workspace_access=workspace_access,
-                metadata={"reason": "os-process-isolation-only"},
-            )
+            raise RuntimeError("Executable plugin workers require a supported Linux Bubblewrap sandbox")
 
-        bwrap = self._sandbox.bubblewrap_executable()
+        bwrap = self._sandbox.bubblewrap_executable(network_isolated=not has_network)
         if bwrap is None:
-            return PluginWorkerLaunchPlan(
-                argv=list(base_argv),
-                env=planned_env,
-                backend="process",
-                strong=False,
-                network_isolated=False,
-                workspace_access=workspace_access,
-                metadata={"reason": "bubblewrap-unavailable"},
+            raise RuntimeError(
+                "Executable plugin worker blocked: functional Bubblewrap is required. "
+                "KITT does not fall back to an unconfined plugin process."
             )
 
         args = [
@@ -508,34 +495,36 @@ class PluginWorkerClient:
             "--token",
             token,
         ]
-        launch = self.sandbox.plan(
-            base_argv,
-            snapshot_root=snapshot_root,
-            ipc_dir=ipc_dir,
-            worker_home=worker_home,
-            env=_sanitized_worker_env(),
-        )
-        self.sandbox_metadata = {
-            "backend": launch.backend,
-            "strong": launch.strong,
-            "network_isolated": launch.network_isolated,
-            "workspace_access": launch.workspace_access,
-            **dict(launch.metadata),
-        }
-
-        self._server = server
-        self._process = subprocess.Popen(
-            launch.argv,
-            cwd=str(snapshot_root),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            shell=False,
-            close_fds=True,
-            env=launch.env,
-        )
-
         try:
+            launch = self.sandbox.plan(
+                base_argv,
+                snapshot_root=snapshot_root,
+                ipc_dir=ipc_dir,
+                worker_home=worker_home,
+                env=_sanitized_worker_env(),
+            )
+            if not launch.strong:
+                raise RuntimeError("Executable plugin worker requires strong isolation")
+            self.sandbox_metadata = {
+                "backend": launch.backend,
+                "strong": launch.strong,
+                "network_isolated": launch.network_isolated,
+                "workspace_access": launch.workspace_access,
+                **dict(launch.metadata),
+            }
+
+            self._server = server
+            self._process = subprocess.Popen(
+                launch.argv,
+                cwd=str(snapshot_root),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                shell=False,
+                close_fds=True,
+                env=launch.env,
+            )
+
             conn, _ = server.accept()
             conn.settimeout(self.timeout_seconds)
             hello = self._read_hello(conn)

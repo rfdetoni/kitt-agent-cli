@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from kitt.formatting.contract import FormattingContractManager
+from kitt.security.execution_sandbox import SandboxUnavailable
 from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
 from kitt.validation.generated_content import (
     GeneratedContentError,
@@ -167,13 +168,17 @@ class DynamicFormattingEngine:
                     argv = self._formatter_argv(str(formatter_id), relative)
                     if not argv:
                         continue
-                    execution = self.process_runner.run(
-                        argv,
-                        cwd=".",
-                        timeout_seconds=30,
-                        sandbox_profile="workspace-write",
-                        require_strong_sandbox=False,
-                    )
+                    try:
+                        execution = self.process_runner.run(
+                            argv,
+                            cwd=".",
+                            timeout_seconds=30,
+                            sandbox_profile="workspace-write",
+                            require_strong_sandbox=True,
+                        )
+                    except SandboxUnavailable as exc:
+                        formatter_error = str(exc)
+                        break
                     formatter_used = str(formatter_id)
                     if execution.returncode == 0:
                         self.contracts.remember_formatter_success(

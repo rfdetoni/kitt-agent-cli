@@ -15,7 +15,7 @@ from kitt.domain.tokens import TokenCounter
 from kitt.application.project_budget import PromptBudget
 from kitt.application.token_ledger import TokenLedger
 from kitt.core.calibration_store import CalibrationStore, calibration_key
-from kitt.core.turn_command import TurnCommand
+from kitt.core.turn_command import TurnCommand, execution_profile_id
 from kitt.core.turn_helpers import _reverse_proxy_identity
 from kitt.core.turn_events import (
     TextDelta,
@@ -739,6 +739,35 @@ class TurnModelMixin:
         return _reverse_proxy_identity(configured) is not None
 
     def _resolve_execution_profile(self, cmd: TurnCommand, task: Optional[SemanticTask] = None) -> tuple:
+        retry_pin = cmd.rescue_retry_profile
+        if retry_pin:
+            name, profile_id = retry_pin
+            profile = self.router.config.profiles.get(name)
+            context = cmd.security_context
+            if (
+                getattr(context, "principal_type", "") != "GOAL"
+                or not getattr(context, "fencing_token", None)
+                or profile is None or execution_profile_id(profile) != profile_id
+                or _reverse_proxy_identity(profile) is not None
+            ):
+                return None, None, None, "The original execution profile is no longer eligible for the bounded retry."
+            from kitt.context.query_plan import task_retrieval_text
+
+            retrieval = task_retrieval_text(cmd.prompt)
+            features = (
+                TaskFeatureExtractor.from_task(task, prompt=retrieval, explicit_files=tuple(cmd.explicit_files))
+                if task else TaskFeatureExtractor.extract(retrieval, explicit_files=tuple(cmd.explicit_files))
+            )
+            caps = self._routing_capabilities()
+            decision = self.routing_policy.select_route(
+                features, {name: caps[name]} if name in caps else {},
+                privacy_mode=getattr(self.config, "privacy_mode", "hybrid_redacted"),
+                user_override_profile=name,
+            )
+            if decision.selected_profile != name:
+                return None, None, decision, "; ".join(decision.reasons)
+            return name, profile, decision, None
+
         specialist = getattr(self, "_specialist_execution", None)
         if specialist is not None:
             name, selected = specialist

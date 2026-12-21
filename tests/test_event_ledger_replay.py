@@ -11,6 +11,7 @@ from kitt.core.autonomy_policy import AutonomyPolicy
 from kitt.evidence.ledger import EventLedger
 from kitt.history.database import HistoryDatabase
 from kitt.history.repository import HistoryRepository
+from kitt.tools.process_runner import ProcessResult
 from kitt.tools.registry import ToolRegistry
 
 
@@ -118,7 +119,7 @@ def test_reconnect_cursor_and_event_id_dedupe_do_not_duplicate_events(tmp_path):
     db.close()
 
 
-def test_completed_mutation_execution_is_replayed_from_receipt_not_reserved_again(tmp_path):
+def test_completed_mutation_execution_is_replayed_from_receipt_not_reserved_again(tmp_path, monkeypatch):
     db, ledger, conversation_id = _ledger(tmp_path)
     registry = ToolRegistry(root_dir=str(tmp_path))
     registry.policy.autonomy = AutonomyPolicy.preset("autonomous")
@@ -147,6 +148,14 @@ def test_completed_mutation_execution_is_replayed_from_receipt_not_reserved_agai
     assert reserved["fresh"] is True
     assert reserved["operation_id"] == execution_id
 
+    def worker(argv, *, sandbox_profile, require_strong_sandbox, **_kwargs):
+        assert argv == args["argv"]
+        assert sandbox_profile == "workspace-write" and require_strong_sandbox
+        with (tmp_path / "count.txt").open("a", encoding="utf-8") as target:
+            target.write("x")
+        return ProcessResult(argv, 0, "", "", 1, sandbox_profile=sandbox_profile, sandbox_strong=True)
+
+    monkeypatch.setattr(registry.process_runner, "run", worker)
     result = registry.execute_tool(
         "run_command",
         args,

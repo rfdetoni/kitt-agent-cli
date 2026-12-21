@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from threading import Timer
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -7,7 +10,10 @@ from kitt.domain.tokens import TokenCounter
 from kitt.goals.review import AdversarialCodeReviewer, combine_adversarial_reviews
 from kitt.goals.risk import ReviewRisk, classify_review_risk
 from kitt.adapters.providers.client import LLMClient
+from kitt.adapters.providers.http_security import TransportCancellation
 from kitt.adapters.providers.privacy import profile_processing_is_local
+from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
+from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.metrics.cost_estimator import estimate_cost, estimate_execution_cost
 
 
@@ -34,6 +40,8 @@ class ReviewModelCall:
         iteration,
         turn_id,
         usage,
+        bounded_once=False,
+        endpoint_policy=None,
     ):
         self.runtime = runtime
         self.goal = goal
@@ -44,6 +52,8 @@ class ReviewModelCall:
         self.iteration = iteration
         self.turn_id = str(turn_id or "")
         self.usage = usage
+        self.bounded_once = bounded_once
+        self.endpoint_policy = endpoint_policy
 
     def _prepare_input(self, system_prompt: str, user_prompt: str):
         clean_system, system_categories, system_redactions = redact_for_review(
@@ -73,7 +83,8 @@ class ReviewModelCall:
         redactions,
         input_tokens,
     ) -> None:
-        if profile_processing_is_local(self.profile):
+        local = profile_processing_is_local(self.profile)
+        if local and not self.bounded_once:
             return
         backend = str(
             getattr(self.profile, "backend", "") or ""
@@ -84,11 +95,11 @@ class ReviewModelCall:
         policy = getattr(self.runtime, "egress_policy", None)
         if policy is None:
             raise PermissionError(
-                "Remote adversarial review requires EgressPolicy"
+                "Auxiliary model call requires EgressPolicy"
             )
         allowed, _manifest, reason = policy.evaluate_egress(
             host=host or backend or "remote-provider",
-            is_local=False,
+            is_local=local,
             provider=backend,
             model=str(getattr(self.profile, "model", "") or ""),
             workspace_id=self.runtime.workspace_id,
@@ -162,11 +173,13 @@ class ReviewModelCall:
                 cost=output_cost,
                 stage=self.route,
             )
-        cost = estimate_cost(
-            str(getattr(self.profile, "model", "") or ""),
-            actual_input,
-            actual_output,
-            workspace_root=str(self.runtime.canonical_root),
+        cost_model = str(getattr(self.profile, "model", "") or "")
+        cost_root = str(self.runtime.canonical_root)
+        cost = (
+            estimate_execution_cost(cost_model, actual_input, actual_output,
+                                    backend=self.profile.backend, workspace_root=cost_root)
+            if self.bounded_once else
+            estimate_cost(cost_model, actual_input, actual_output, workspace_root=cost_root)
         )
         self.usage["tokens"] += actual_input + actual_output
         self.usage["cost"] += float(cost.estimated_usd)
@@ -175,6 +188,35 @@ class ReviewModelCall:
             getattr(self.profile, "model", "") or ""
         )
         self.usage["redactions"] += redactions
+
+    def _bounded_profile(self, budget, input_tokens: int):
+        """Check the existing turn and goal wallets before a single advisor call."""
+        if budget is None:
+            raise ExecutionBudgetExceeded("auxiliary call has no active turn budget")
+        output_cap = self.profile.max_output_tokens
+        usage = budget.snapshot()
+        goal = self.goal
+        seconds_left = min(
+            budget.remaining_duration_ms() / 1000.0,
+            goal.max_wall_seconds - (time.time() - goal.started_at),
+        )
+        if seconds_left < 1 or goal.turns_used + 1 >= goal.max_turns:
+            raise ExecutionBudgetExceeded("goal has no remaining continuation budget")
+        if goal.token_budget is not None and (
+            goal.tokens_used + usage["usage"]["total_tokens"] + usage["reserved"]["tokens"]
+            + input_tokens + output_cap > goal.token_budget
+        ):
+            raise ExecutionBudgetExceeded("goal token budget would be exceeded")
+        max_cost = estimate_execution_cost(
+            self.profile.model, input_tokens, output_cap, backend=self.profile.backend,
+            workspace_root=str(self.runtime.canonical_root),
+        ).estimated_usd
+        current = usage["usage"]["cost"] + usage["reserved"]["cost"] + max_cost
+        if current > budget.budget.max_cost or (goal.max_cost > 0 and goal.cost_used + current > goal.max_cost):
+            raise ExecutionBudgetExceeded("auxiliary call exceeds budgeted cost")
+        return replace(self.profile, request_timeout_seconds=max(1, int(min(
+            self.profile.request_timeout_seconds, 30, seconds_left,
+        )))), max_cost
 
     def __call__(self, system_prompt: str, user_prompt: str) -> str:
         (
@@ -194,11 +236,22 @@ class ReviewModelCall:
 
         budget = self._budget()
         estimated_input_cost = self._estimate_input_cost(input_tokens)
+        profile = self.profile
+        max_cost = 0.0
+        client_options = {}
+        if self.bounded_once:
+            profile, max_cost = self._bounded_profile(budget, input_tokens)
+            client_options = {
+                "retry_policy": RetryPolicy(RetryConfig(max_retries=0)),
+                "endpoint_policy": self.endpoint_policy,
+                "close_provider_sessions": False,
+            }
         if budget is not None:
             budget.reserve_model_call(
                 input_tokens=input_tokens,
                 cost=estimated_input_cost,
                 stage=self.route,
+                keep_output_tokens=profile.max_output_tokens if self.bounded_once else 0,
             )
         provider_usage: dict[str, object] = {}
 
@@ -214,25 +267,46 @@ class ReviewModelCall:
                     stage=self.route,
                 )
 
-        with LLMClient(self.profile) as client:
-            response = client.chat(
-                [{"role": "user", "content": clean_user}],
-                system_prompt=clean_system,
-                session_key=(
-                    f"goal-review:{self.goal.id}:{self.iteration}:"
-                    f"{self.route}:{self.pass_index}"
-                ),
-                usage_callback=observe_usage,
-                attempt_callback=reserve_retry,
+        deadline = None
+        request_options = {}
+        try:
+            with LLMClient(profile, **client_options) as client:
+                if self.bounded_once:
+                    cancellation = TransportCancellation(allow_connection_replay=False)
+                    deadline = Timer(profile.request_timeout_seconds, cancellation.cancel)
+                    deadline.daemon = True
+                    deadline.start()
+                    request_options = {"think": False, "transport_cancellation": cancellation}
+                    self.usage["requested"] = True
+                response = client.chat(
+                    [{"role": "user", "content": clean_user}],
+                    system_prompt=clean_system,
+                    session_key=(
+                        f"goal-review:{self.goal.id}:{self.iteration}:"
+                        f"{self.route}:{self.pass_index}"
+                    ),
+                    usage_callback=observe_usage,
+                    attempt_callback=reserve_retry,
+                    **request_options,
+                )
+            self._record_usage(
+                response=response,
+                input_tokens=input_tokens,
+                provider_usage=provider_usage,
+                estimated_input_cost=estimated_input_cost,
+                budget=budget,
+                redactions=redactions,
             )
-        self._record_usage(
-            response=response,
-            input_tokens=input_tokens,
-            provider_usage=provider_usage,
-            estimated_input_cost=estimated_input_cost,
-            budget=budget,
-            redactions=redactions,
-        )
+        except Exception:
+            if self.bounded_once:
+                # An attempted request may be billed even when the receipt
+                # is incomplete. Never offer a new call because no usage arrived.
+                self.usage["tokens"] += input_tokens + profile.max_output_tokens
+                self.usage["cost"] += max_cost
+            raise
+        finally:
+            if deadline is not None:
+                deadline.cancel()
         return response
 
 

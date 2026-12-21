@@ -40,8 +40,8 @@ from kitt.security.capabilities import (
     CAP_REPO_WRITE,
 )
 from kitt.security.control_plane import control_plane_paths
-from kitt.security.risk_budget import is_automatic_origin
 from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
+from kitt.security.workspace_scope import WorkspaceScopeRequired, check_requested_workspace_paths
 from kitt.tools.build_detector import BuildDetector
 
 OPERATION_SPECS = OPERATION_REGISTRY
@@ -260,6 +260,33 @@ class SafeRuntime:
                     ),
                 ),
             )
+
+        try:
+            if op in {"process.run", "sandbox.run"} and self.registry is not None:
+                from kitt.security.external_files import literal_cat_target
+
+                if (external := literal_cat_target(self.root, args)) is not None:
+                    return self._result(start, self._op_registry_tool(
+                        op, "read_file", {"path": str(external)}, turn_id, origin, security_context,
+                    ))
+            if op in {"repo.read", "repo.write_file"} and self.registry is not None:
+                from kitt.security.external_files import requested_external_file
+
+                if requested_external_file(self.root, args.get("path")) is not None:
+                    # External authorization belongs to the exact file broker,
+                    # not ordinary workspace autonomy or broad tool rules.
+                    return self._result(start, self._op_registry_tool(
+                        op, "read_file" if op == "repo.read" else "write_file",
+                        args, turn_id, origin, security_context,
+                        approval_grant, expected_approval_id,
+                    ))
+            check_requested_workspace_paths(self.root, op, args)
+        except WorkspaceScopeRequired as exc:
+            return self._result(start, SafeRuntimeResult(
+                False, op, error=str(exc), metadata=exc.metadata,
+            ))
+        except (ValueError, PermissionError, OSError) as exc:
+            return self._result(start, SafeRuntimeResult(False, op, error=str(exc)))
 
         if op in {"review.apply", "review.rewind", "recipe.apply", "recipe.rewind"}:
             # Resolve effective paths and content from the staged record.
@@ -750,6 +777,8 @@ class SafeRuntime:
                     **dict(result.metadata or {}),
                     "risk_budget": automatic_budget_reservation.to_dict(),
                 }
+        except WorkspaceScopeRequired as exc:
+            result = SafeRuntimeResult(False, op, error=str(exc), metadata=exc.metadata)
         except Exception as exc:
             result = SafeRuntimeResult(
                 False, op, error=f"Runtime error in {op}: {exc}"
@@ -1242,12 +1271,8 @@ class SafeRuntime:
             cwd=args.get("cwd"),
             env=args.get("env") if isinstance(args.get("env"), dict) else None,
             sandbox_profile=profile,
-            # Managed long-lived processes have the same automatic host
-            # confinement requirement as synchronous process.run.
-            require_strong_sandbox=(
-                is_automatic_origin(origin)
-                or bool(args.get("require_strong_sandbox", False))
-            ),
+            # A process approval never lifts workspace confinement.
+            require_strong_sandbox=True,
         )
         return SafeRuntimeResult(True, "process.start", data=data)
 
@@ -3205,6 +3230,7 @@ class SafeRuntime:
             "conversation.runtime.",
             "program-session:",
             "goal.progress:",
+            "goal.rescue:",
             "autopilot.",
             "revision-ref:",
             "workspace.review.",

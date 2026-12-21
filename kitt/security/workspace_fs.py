@@ -10,6 +10,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from kitt.security.workspace_scope import WorkspaceScopeRequired
+
 FORBIDDEN_PARTS = frozenset({".git", ".env"})
 from kitt.domain.entities import DEFAULT_MAX_FILE_BYTES
 # Streaming checks do not relax the 8 MiB limit on in-memory file reads.
@@ -50,9 +52,19 @@ class WorkspaceFileSystem:
     POSIX operations use ``dir_fd`` + ``O_NOFOLLOW`` to reduce TOCTOU exposure.
     """
 
-    def __init__(self, root_dir: str | Path, max_file_bytes: int = DEFAULT_MAX_FILE_BYTES):
+    def __init__(
+        self, root_dir: str | Path, max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+        *, regular_file_owner: int | None = None,
+    ):
         self.root = Path(root_dir).expanduser().resolve()
         self.max_file_bytes = max(1024, int(max_file_bytes))
+        self._regular_file_owner = regular_file_owner
+
+    def _assert_owner(self, st: os.stat_result) -> None:
+        if self._regular_file_owner is not None and (
+            st.st_uid != self._regular_file_owner or st.st_nlink != 1
+        ):
+            raise PermissionError("External target must be a user-owned file with exactly one link")
 
     @staticmethod
     def _normalize(rel: str | Path) -> tuple[str, ...]:
@@ -100,9 +112,7 @@ class WorkspaceFileSystem:
             except FileNotFoundError:
                 continue
             if self._windows_reparse_point(current_st):
-                raise PermissionError(
-                    f"Workspace symlink/junction/reparse traversal refused: {current}"
-                )
+                raise WorkspaceScopeRequired("/".join(parts), symlink=True)
         resolved_parent = target.parent.resolve(strict=False)
         if not resolved_parent.is_relative_to(self.root):
             raise PermissionError("Workspace containment violation")
@@ -117,6 +127,20 @@ class WorkspaceFileSystem:
         flags = os.O_RDONLY | int(getattr(os, "O_DIRECTORY", 0))
         flags |= int(getattr(os, "O_CLOEXEC", 0))
         return os.open(str(self.root), flags)
+
+    @staticmethod
+    def _raise_for_symlink(exc: OSError, fd: int, name: str, parts: tuple[str, ...]) -> None:
+        if exc.errno in (errno.ELOOP, errno.EMLINK):
+            raise WorkspaceScopeRequired("/".join(parts), symlink=True) from exc
+        if exc.errno == errno.ENOTDIR:
+            # O_DIRECTORY | O_NOFOLLOW can report ENOTDIR for a symlink.
+            # Inspect the entry itself relative to the pinned directory FD.
+            try:
+                mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            except OSError:
+                return
+            if stat.S_ISLNK(mode):
+                raise WorkspaceScopeRequired("/".join(parts), symlink=True) from exc
 
     def _open_parent_posix(self, parts: tuple[str, ...], create: bool) -> tuple[int, str]:
         if not parts:
@@ -135,8 +159,7 @@ class WorkspaceFileSystem:
                     os.mkdir(component, 0o755, dir_fd=fd)
                     next_fd = os.open(component, flags, dir_fd=fd)
                 except OSError as exc:
-                    if exc.errno in (getattr(errno, "ELOOP", 40), getattr(errno, "EMLINK", 31)):
-                        raise PermissionError(f"Workspace symlink traversal refused: {component}") from exc
+                    self._raise_for_symlink(exc, fd, component, parts)
                     raise
                 st = os.fstat(next_fd)
                 if not stat.S_ISDIR(st.st_mode):
@@ -157,18 +180,23 @@ class WorkspaceFileSystem:
         try:
             fd = os.open(name, flags, dir_fd=parent_fd)
         except OSError as exc:
-            os.close(parent_fd)
-            if exc.errno in (getattr(errno, "ELOOP", 40), getattr(errno, "EMLINK", 31)):
-                raise PermissionError(f"Workspace symlink traversal refused: {name}") from exc
+            try:
+                self._raise_for_symlink(exc, parent_fd, name, parts)
+            finally:
+                os.close(parent_fd)
             raise
         except Exception:
             os.close(parent_fd)
             raise
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise PermissionError("Workspace target must be a regular file")
+            self._assert_owner(st)
+        except Exception:
             os.close(fd)
             os.close(parent_fd)
-            raise PermissionError("Workspace target must be a regular file")
+            raise
         return parent_fd, fd
 
     @staticmethod
@@ -336,13 +364,7 @@ class WorkspaceFileSystem:
                     created = True
                     next_fd = os.open(component, flags, dir_fd=fd)
                 except OSError as exc:
-                    if exc.errno in (
-                        getattr(errno, "ELOOP", 40),
-                        getattr(errno, "EMLINK", 31),
-                    ):
-                        raise PermissionError(
-                            f"Workspace symlink traversal refused: {component}"
-                        ) from exc
+                    self._raise_for_symlink(exc, fd, component, parts)
                     raise
                 try:
                     if not stat.S_ISDIR(os.fstat(next_fd).st_mode):
@@ -538,14 +560,15 @@ class WorkspaceFileSystem:
                     pass
             return digest
 
-        parent_fd, name = self._open_parent_posix(parts, create=True)
+        parent_fd, name = self._open_parent_posix(parts, create=self._regular_file_owner is None)
         temp_name = f".{name}.{secrets.token_hex(8)}.tmp"
         temp_fd = -1
         try:
             try:
                 current_fd = os.open(
                     name,
-                    os.O_RDONLY | int(getattr(os, "O_NOFOLLOW", 0)) | int(getattr(os, "O_CLOEXEC", 0)),
+                    os.O_RDONLY | int(getattr(os, "O_NOFOLLOW", 0))
+                    | int(getattr(os, "O_NONBLOCK", 0)) | int(getattr(os, "O_CLOEXEC", 0)),
                     dir_fd=parent_fd,
                 )
             except FileNotFoundError:
@@ -565,6 +588,7 @@ class WorkspaceFileSystem:
                     current_st = os.fstat(current_fd)
                     if not stat.S_ISREG(current_st.st_mode):
                         raise PermissionError("Refusing non-regular workspace write target")
+                    self._assert_owner(current_st)
                     if expected_sha256 is not None:
                         current = self._read_fd(current_fd, limit)
                         if hashlib.sha256(current).hexdigest() != expected_sha256:
@@ -576,6 +600,8 @@ class WorkspaceFileSystem:
 
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | int(getattr(os, "O_CLOEXEC", 0))
             temp_fd = os.open(temp_name, flags, 0o600, dir_fd=parent_fd)
+            if self._regular_file_owner is not None and current_st is not None:
+                os.fchmod(temp_fd, current_st.st_mode & 0o777)
             offset = 0
             while offset < len(payload):
                 written = os.write(temp_fd, payload[offset:])
@@ -590,8 +616,10 @@ class WorkspaceFileSystem:
                 final_st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             except FileNotFoundError:
                 final_st = None
-            if final_st is not None and not stat.S_ISREG(final_st.st_mode):
-                raise PermissionError("Refusing unsafe workspace replace target")
+            if final_st is not None:
+                if not stat.S_ISREG(final_st.st_mode):
+                    raise PermissionError("Refusing unsafe workspace replace target")
+                self._assert_owner(final_st)
 
             has_precondition = expected_exists is not None or expected_sha256 is not None
             if has_precondition and current_st is not None:
@@ -604,11 +632,15 @@ class WorkspaceFileSystem:
                         name,
                         os.O_RDONLY
                         | int(getattr(os, "O_NOFOLLOW", 0))
+                        | int(getattr(os, "O_NONBLOCK", 0))
                         | int(getattr(os, "O_CLOEXEC", 0)),
                         dir_fd=parent_fd,
                     )
                     try:
                         verify_st = os.fstat(verify_fd)
+                        if not stat.S_ISREG(verify_st.st_mode):
+                            raise PermissionError("Refusing unsafe workspace replace target")
+                        self._assert_owner(verify_st)
                         if (verify_st.st_dev, verify_st.st_ino) != (
                             current_st.st_dev,
                             current_st.st_ino,
@@ -812,8 +844,8 @@ class WorkspaceFileSystem:
         parts = self._normalize(rel)
         base_rel = "/".join(parts)
         if os.name == "nt":
-            target = self.root.joinpath(*parts)
-            if target.is_symlink() or not target.is_dir():
+            target = self._windows_path(parts) if parts else self.root
+            if not target.is_dir():
                 raise NotADirectoryError(str(target))
             results = []
             for entry in sorted(target.iterdir(), key=lambda item: item.name.casefold()):
@@ -827,12 +859,16 @@ class WorkspaceFileSystem:
         fd = self._open_root_fd()
         try:
             for component in parts:
-                next_fd = os.open(
-                    component,
-                    os.O_RDONLY | int(getattr(os, "O_DIRECTORY", 0))
-                    | int(getattr(os, "O_NOFOLLOW", 0)) | int(getattr(os, "O_CLOEXEC", 0)),
-                    dir_fd=fd,
-                )
+                try:
+                    next_fd = os.open(
+                        component,
+                        os.O_RDONLY | int(getattr(os, "O_DIRECTORY", 0))
+                        | int(getattr(os, "O_NOFOLLOW", 0)) | int(getattr(os, "O_CLOEXEC", 0)),
+                        dir_fd=fd,
+                    )
+                except OSError as exc:
+                    self._raise_for_symlink(exc, fd, component, parts)
+                    raise
                 os.close(fd)
                 fd = next_fd
             results = []

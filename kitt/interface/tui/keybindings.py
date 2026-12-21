@@ -553,18 +553,19 @@ def build_key_bindings(ui):
     @kb.add("up", filter=permission)
     @kb.add("s-tab", filter=permission)
     def _(event):
-        ui.approval_menu_index = (ui.approval_menu_index - 1) % len(PermissionCardComponent.ACTIONS)
+        ui.approval_menu_index = (ui.approval_menu_index - 1) % len(PermissionCardComponent.actions_for(ui.state.pending_approval))
         event.app.invalidate()
 
     @kb.add("down", filter=permission)
     @kb.add("tab", filter=permission)
     def _(event):
-        ui.approval_menu_index = (ui.approval_menu_index + 1) % len(PermissionCardComponent.ACTIONS)
+        ui.approval_menu_index = (ui.approval_menu_index + 1) % len(PermissionCardComponent.actions_for(ui.state.pending_approval))
         event.app.invalidate()
 
     @kb.add("enter", filter=permission)
     def _(event):
-        action = PermissionCardComponent.ACTIONS[ui.approval_menu_index][0]
+        actions = PermissionCardComponent.actions_for(ui.state.pending_approval)
+        action = actions[ui.approval_menu_index % len(actions)][0]
         asyncio.create_task(ui.resolve_approval(action))
 
     @kb.add("a", filter=permission, eager=True)

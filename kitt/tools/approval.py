@@ -10,6 +10,8 @@ from typing import Literal, Optional, Set
 
 from kitt_protocol import SavedPermission
 
+from kitt.security.workspace_scope import EXTERNAL_WRITE
+
 
 @dataclass(frozen=True)
 class RememberedRule:
@@ -255,6 +257,14 @@ class ApprovalManager:
                 and rule.executable_identity != identity
             ):
                 continue
+            if tool_name == EXTERNAL_WRITE:
+                if (
+                    path and rule.path_glob == path
+                    and rule.scope == "workspace" and workspace == rule.workspace_id
+                    and identity and identity == rule.executable_identity
+                ):
+                    return rule.decision
+                continue  # External permissions never match globs or a workspace-wide rule.
             if rule.path_glob is None or rule.path_glob == "**":
                 return rule.decision
             if path:

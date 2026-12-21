@@ -59,9 +59,10 @@ from kitt.domain.shell_facade import shell_wire_enabled
 
 def is_scoped_model_helper(processor, cmd: TurnCommand) -> bool:
     role = getattr(cmd, "agent_role", None)
-    return getattr(processor, "_specialist_execution", None) is not None and getattr(
-        role, "value", role
-    ) in {"DISCOVER", "VERIFY"}
+    return bool(getattr(cmd, "rescue_retry_profile", None)) or (
+        getattr(processor, "_specialist_execution", None) is not None
+        and getattr(role, "value", role) in {"DISCOVER", "VERIFY"}
+    )
 
 
 class TurnContextMixin:

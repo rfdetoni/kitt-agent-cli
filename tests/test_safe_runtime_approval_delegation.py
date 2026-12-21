@@ -8,6 +8,7 @@ from kitt.core.autonomy_policy import AutonomyPolicy
 from kitt.runtime.safe_runtime import SafeRuntime
 from kitt.security.capabilities import CAP_PROCESS_RUN
 from kitt.security.context import ExecutionSecurityContext
+from kitt.tools.process_runner import ProcessResult
 from kitt.tools.registry import ToolRegistry
 
 
@@ -27,6 +28,20 @@ class TestSafeRuntimeApprovalDelegation(unittest.TestCase):
     def tearDown(self):
         self.registry.close()
         self.tmp_dir.cleanup()
+
+    def _workspace_worker(self, stdout, *, network=False):
+        profile = "workspace-write+network" if network else "workspace-write"
+
+        def run(argv, **kwargs):
+            self.assertEqual(kwargs.get("sandbox_profile"), profile)
+            self.assertIs(kwargs.get("require_strong_sandbox"), True)
+            return ProcessResult(
+                argv, 0, stdout, "", 1, sandbox_profile=profile,
+                sandbox_backend="test-worker", sandbox_strong=True,
+                sandbox_network_isolated=not network,
+            )
+
+        return patch.object(self.registry.process_runner, "run", side_effect=run)
 
     def _request_and_issue_grant(self, args, approval_id):
         turn_id = "turn-runtime-approval"
@@ -88,11 +103,7 @@ class TestSafeRuntimeApprovalDelegation(unittest.TestCase):
 
         _, grant = self._request_and_issue_grant(args, "approval-runtime-exact")
 
-        with patch.object(
-            self.registry.process_runner.sandbox,
-            "is_strong_available",
-            return_value=False,
-        ):
+        with self._workspace_worker("delegated-approved\n", network=True):
             approved = self.runtime.execute(
                 "process.run",
                 args,
@@ -122,9 +133,7 @@ class TestSafeRuntimeApprovalDelegation(unittest.TestCase):
             workspace_id=self.runtime.workspace_id,
             executable_identity=identity,
         )
-        with patch.object(
-            self.registry.process_runner.sandbox, "is_strong_available", return_value=False
-        ):
+        with self._workspace_worker("remembered-approval\n", network=False):
             result = self.runtime.execute(
                 "process.run",
                 {"argv": [sys.executable, "-c", "print('remembered-approval')"]},
@@ -194,11 +203,7 @@ class TestSafeRuntimeApprovalDelegation(unittest.TestCase):
         self.assertIsNotNone(grant)
         self.assertFalse(self.registry.approval_manager.is_nonce_used(grant.nonce))
 
-        with patch.object(
-            self.registry.process_runner.sandbox,
-            "is_strong_available",
-            return_value=False,
-        ):
+        with self._workspace_worker("wrapper-approved\n", network=True):
             approved = self.registry.execute_tool(
                 "kitt_runtime",
                 wrapper_args,
