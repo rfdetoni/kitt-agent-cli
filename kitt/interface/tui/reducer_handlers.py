@@ -610,7 +610,6 @@ def handle_terminal_events(state: UIState, event: object) -> None:
             state.pending_recovery = {
                 "turn_id": getattr(event, "turn_id", "") or "",
                 "conversation_id": getattr(event, "conversation_id", "") or state.active_conversation_id or "",
-                "error": f"{title}: {detail}",
                 "recovery_action": getattr(event, "recovery_action", "") or "continue",
             }
             state.append_message(
@@ -624,8 +623,7 @@ def handle_terminal_events(state: UIState, event: object) -> None:
             state.pending_recovery = None
             state.status_text = "✖ FAILED"
             state.append_message("error", f"✖ [{title}]\n  ↳ Causa: {detail}{hint_line}")
-            toast_detail = detail[:87] + "..." if len(detail) > 90 else detail
-            state.add_toast(f"✖ {title}: {toast_detail}", persistent=True)
+            state.add_toast("✖ Falha. Veja o erro completo no histórico.", persistent=True)
     elif isinstance(event, TurnCancelled):
         state.pending_recovery = None
         state.active_tasks = []

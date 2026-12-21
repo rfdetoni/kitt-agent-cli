@@ -298,12 +298,8 @@ def _context_details_text(ui) -> str:
 def _toast_text(ui) -> str:
     pending = getattr(ui.state, "pending_recovery", None)
     if pending and ui.state.active_overlay is None:
-        error = str(pending.get("error") or "Resposta inválida do modelo")
-        error = " ".join(error.split())
-        if len(error) > 120:
-            error = error[:117] + "..."
         lines = [
-            f" ↻ {error}",
+            " ↻ Sessão preservada. Veja o erro no histórico.",
             "  [c] Continuar   [r] Tentar novamente   [Esc] Ignorar",
         ]
         ui.interactions.begin("recovery")

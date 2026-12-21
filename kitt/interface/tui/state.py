@@ -10,7 +10,7 @@ from typing import Any, Literal
 from kitt.adapters.providers.backends.base import is_context_overflow_message
 
 
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+_CONTROL = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def safe_text(value: object) -> str:
@@ -19,7 +19,7 @@ def safe_text(value: object) -> str:
 
 def _extract_provider_detail(text: str) -> str:
     """Pull a concise message out of embedded provider JSON payloads when present."""
-    clean = " ".join(text.split())
+    clean = text.strip()
     brace = clean.find("{")
     if 0 <= brace and len(clean) - brace <= 4096:
         tail = clean[brace:]
@@ -34,7 +34,7 @@ def _extract_provider_detail(text: str) -> str:
                 msg = err.get("message") if isinstance(err, dict) else None
                 if isinstance(msg, str) and msg.strip():
                     prefix = clean[:brace].rstrip(" -:")
-                    msg_clean = " ".join(msg.split())
+                    msg_clean = safe_text(msg).strip()
                     return f"{prefix}: {msg_clean}" if prefix else msg_clean
     return clean
 
@@ -43,8 +43,6 @@ def format_user_error(raw_error: object) -> tuple[str, str, str]:
     """Return (title, detail, hint) for TUI and plain-mode error rendering."""
     cleaned = safe_text(raw_error or "Erro durante o processamento")
     detail = _extract_provider_detail(cleaned)
-    if len(detail) > 280:
-        detail = detail[:277] + "..."
     lowered = f"{cleaned} {detail}".casefold()
 
     if (

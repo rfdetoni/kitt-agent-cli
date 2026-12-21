@@ -182,7 +182,7 @@ wheels = [
 
 [[package]]
 name = "kitt-agent-cli"
-version = "2.5.0"
+version = "2.5.1"
 source = { editable = "." }
 dependencies = [
     { name = "defusedxml" },
@@ -192,7 +192,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-browserless = [{ name = "browserless-bap" }]
+browserless = [
+    { name = "browserless-bap" },
+]
 dev = [
     { name = "cryptography" },
     { name = "pytest" },

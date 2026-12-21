@@ -1,5 +1,9 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.5.1 — preserve complete error messages
+
+- Show complete, sanitized error details and original line breaks in the scrollable terminal transcript and plain CLI. Keep recovery actions accessible without clipping a second copy of the error.
+
 ## 2.5.0 — optional Browserless BAP research
 
 - Optional pinned Browserless BAP SDK; static HTTP is still the default.
