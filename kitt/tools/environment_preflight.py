@@ -330,4 +330,17 @@ class EnvironmentPreflight:
             facts["build_tools"] = ",".join(sorted(active))
         if "maven" in active:
             facts["maven_cache"] = _maven_cache(self.fs)
+        if active:
+            from kitt.runtime.operations import project_tool_wire_enabled
+
+            if project_tool_wire_enabled():
+                from kitt.tools.build_detector import BuildDetector
+
+                plans = BuildDetector(str(self.fs.root)).project_steps()
+                for kind, operation in (("compile", "project.build"), ("test", "project.test")):
+                    families = sorted(family for family, steps in plans.items() if any(step.kind == kind for step in steps))
+                    if families:
+                        # Shell aliases use a literal name (and optional
+                        # toolchain); constrained JSON uses the same op name.
+                        facts[operation] = ",".join(families)
         return EnvironmentSnapshot(facts, (time.monotonic() - started) * 1000, not changed, probes)

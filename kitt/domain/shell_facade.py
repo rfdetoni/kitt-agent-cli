@@ -44,6 +44,17 @@ def parse_shell_action(raw: str) -> ShellAction:
         raise ShellFacadeError("action must be valid UTF-8", category="encoding") from None
     if b"\x00" in encoded:
         raise ShellFacadeError("shell scripts cannot contain NUL bytes", category="encoding")
+    # Exact operator-shaped aliases enter the governed runtime directly.
+    # No prefix match, interpolation or command parsing grants an alias.
+    literal = raw.split()
+    if "\n" not in raw and "\r" not in raw and literal and literal[0] in {
+        "project.build", "project.test", "project.probe_env",
+    }:
+        if len(literal) == 1:
+            return ShellAction(literal[0], literal[0], {})
+        if (len(literal) == 2 and literal[0] != "project.probe_env"
+                and literal[1] in {"maven", "gradle", "cargo", "node"}):
+            return ShellAction(literal[0], literal[0], {"toolchain": literal[1]})
     arguments = {"argv": ["sh", "-c", raw], "shell_session": True}
     envelope = {"operation": "process.run", "arguments": arguments}
     if (len(encoded) > SPEC.max_input_bytes or
@@ -453,10 +464,10 @@ def validation_status_is_ambiguous(argv: Sequence[str]) -> bool:
         return True
     if any(char in script.strip() for char in ("\n", "\r", "`", "$(")):
         return True
-    for index, token in enumerate(tokens):
-        if token in {";", ";;", "|", "||", "&", "(", ")", "{", "}", "!", "if", "for", "while",
+    for token in tokens:
+        if token in {";", ";;", "|", "||", "&&", "&", "(", ")", "{", "}", "!", "if", "for", "while",
                      "until", "case", "trap", "eval", "return", "exit", "-fn", "--fail-never"}:
             return True
-        if token == "\n" and (index == 0 or tokens[index - 1] != "&&"):
+        if token == "\n":
             return True
     return False

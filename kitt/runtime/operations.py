@@ -1,5 +1,7 @@
 """Declarative operation authority; importing schemas never loads an executor."""
 
+import os
+
 from kitt.runtime.models import RuntimeOperationSpec
 from kitt.runtime.operation_registry import RuntimeOperationRegistry
 from kitt.security.capabilities import (
@@ -192,6 +194,15 @@ BASE_OPERATION_REGISTRY = RuntimeOperationRegistry(
             risk_cost=3,
             sandbox_profile="workspace-write",
         ),
+        "project.probe_env": RuntimeOperationSpec("project.probe_env", CAP_REPO_READ),
+        "project.build": RuntimeOperationSpec(
+            "project.build", CAP_PROCESS_RUN, "run_command", sensitive=True,
+            resume_tool_name="run_command", risk_cost=3, sandbox_profile="workspace-write",
+        ),
+        "project.test": RuntimeOperationSpec(
+            "project.test", CAP_PROCESS_RUN, "run_command", sensitive=True,
+            resume_tool_name="run_command", risk_cost=3, sandbox_profile="workspace-write",
+        ),
         "test.run": RuntimeOperationSpec(
             "test.run",
             CAP_PROCESS_RUN,
@@ -371,3 +382,17 @@ OPERATION_REGISTRY = BASE_OPERATION_REGISTRY.extend(
     }
 )
 OPERATION_SPECS = OPERATION_REGISTRY
+
+
+
+_PROJECT_OPERATIONS = frozenset({"project.probe_env", "project.build", "project.test"})
+
+
+def project_tool_wire_enabled() -> bool:
+    """Operator rollout without silently rewriting the frozen default catalog."""
+    return os.environ.get("KITT_PROJECT_TOOL_WIRE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def model_visible_operation_names() -> tuple[str, ...]:
+    allow_project = project_tool_wire_enabled()
+    return tuple(sorted(name for name in OPERATION_SPECS if allow_project or name not in _PROJECT_OPERATIONS))

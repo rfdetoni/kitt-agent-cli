@@ -175,6 +175,13 @@ LEAN_ARGUMENT_CONTRACTS: dict[str, dict[str, Any]] = {
     "repo.read": READ_ARGUMENTS,
     "repo.list": LIST_ARGUMENTS,
     "repo.search": SEARCH_ARGUMENTS,
+    "project.probe_env": {**_object({}), "additionalProperties": False},
+    "project.build": {**_object({
+        "toolchain": {"enum": ["maven", "gradle", "cargo", "node"]},
+    }), "additionalProperties": False},
+    "project.test": {**_object({
+        "toolchain": {"enum": ["maven", "gradle", "cargo", "node"]},
+    }), "additionalProperties": False},
     "patch.apply": _object({"patch": {"type": "string"}}, ("patch",)),
     "repo.write_file": _object({
         "path": {"type": "string", "description": (
@@ -249,8 +256,13 @@ def lean_argument_guidance() -> str:
     short schema types. Generated from LEAN_ARGUMENT_CONTRACTS, never a
     hand-maintained copy.
     """
+    from kitt.runtime.operations import project_tool_wire_enabled
+
+    project_wire = project_tool_wire_enabled()
     rows = ["Arguments (* = required):"]
     for operation, contract in LEAN_ARGUMENT_CONTRACTS.items():
+        if operation.startswith("project.") and not project_wire:
+            continue
         schema = contract.get("oneOf", [contract])[0]
         rows.append(f"{operation}: {_field_list(schema)}.")
         if operation == "repo.batch_read":

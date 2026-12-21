@@ -299,3 +299,23 @@ def test_child_budget_controller_reserves_tools_cost_and_duration_then_rolls_usa
     assert snapshot["usage"]["child_model_calls"] == 1
     assert snapshot["usage"]["child_tool_calls"] == 2
     assert snapshot["usage"]["child_cost"] == pytest.approx(0.1)
+
+
+def test_small_tier_limits_only_narrow_the_existing_turn_and_risk_wallets():
+    from kitt.security.risk_budget import RiskBudgetLedger
+
+    ledger = ExecutionBudgetLedger(_budget(max_model_calls=4))
+    ledger.reserve_model_call(input_tokens=10)
+    ledger.cap_model_calls(2)
+    ledger.cap_model_calls(10)
+    ledger.reserve_model_call(input_tokens=10)
+    with pytest.raises(ExecutionBudgetExceeded, match="model call budget"):
+        ledger.reserve_model_call()
+    assert ledger.snapshot()["usage"]["input_tokens"] == 20
+
+    risk = RiskBudgetLedger()
+    risk.cap_turn("conv", "one", actions=1, risk=3)
+    kwargs = {"conversation_id": "conv", "risk_cost": 3, "max_actions": 1000, "max_risk": 10000}
+    assert risk.reserve(turn_id="one", **kwargs).allowed
+    assert not risk.reserve(turn_id="one", **kwargs).allowed
+    assert risk.reserve(turn_id="other", **kwargs).allowed

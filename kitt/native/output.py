@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .bridge import NativeCodeEngine
+from kitt.runtime.output_retention import normalize_terminal_output
 
 
 def _estimated_tokens(value: str) -> int:
@@ -76,11 +77,12 @@ class OutputOptimizer:
             # upgraded. The post-processing below still enforces metadata truth.
             result = self.engine.compress_output(argv, stdout, stderr, returncode)
 
-        candidate = str(result.get("output", raw))
+        proposed = str(result.get("output", raw))
+        candidate = normalize_terminal_output(proposed)
         artifact_id = None
         artifact_error = None
 
-        native_changed = bool(result.get("changed")) and candidate != raw
+        native_changed = candidate != raw and (bool(result.get("changed")) or candidate != proposed)
         if native_changed and raw and artifact_store is not None:
             try:
                 artifact = artifact_store.put(
@@ -120,7 +122,7 @@ class OutputOptimizer:
 
         changed = output != raw and len(output.encode("utf-8")) < len(raw.encode("utf-8"))
         if not changed:
-            output = raw
+            output = normalize_terminal_output(raw)
 
         raw_tokens = _estimated_tokens(raw)
         output_tokens = _estimated_tokens(output)

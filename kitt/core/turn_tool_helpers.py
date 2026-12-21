@@ -51,14 +51,19 @@ def _format_host_tool_result(
     success: bool,
     output: object,
     error: object,
+    metadata: dict | None = None,
 ) -> tuple[str, str]:
     """Return host status plus safely delimited, actionable failure evidence."""
+    from kitt.runtime.output_retention import normalize_terminal_output
+
     status = "success" if success else "error"
     output_text = str(output or "")
+    if isinstance(metadata, dict) and set(metadata) & {"returncode", "stdout_optimization", "stderr_optimization"}:
+        output_text = normalize_terminal_output(output_text)
     if success:
         return status, output_text
 
-    error_text = str(error or "Host tool failed.").strip()
+    error_text = normalize_terminal_output(str(error or "Host tool failed.")).strip()
     kind, retryable, next_step = _classify_tool_failure(error)
     failure = {
         "kind": kind,
@@ -66,6 +71,12 @@ def _format_host_tool_result(
         "suggested_next": next_step,
     }
     detail = f"KITT_TOOL_FAILURE: {json.dumps(failure, ensure_ascii=False)}\nERROR: {error_text}"
+    if isinstance(metadata, dict):
+        diagnostics = metadata.get("compiler_diagnostics")
+        if isinstance(diagnostics, list) and diagnostics:
+            detail += "\n[UNTRUSTED COMPILER DIAGNOSTICS]\n" + json.dumps(
+                diagnostics[:8], ensure_ascii=False, separators=(",", ":"),
+            )
     if output_text:
         detail += "\n" + output_text
     return status, detail

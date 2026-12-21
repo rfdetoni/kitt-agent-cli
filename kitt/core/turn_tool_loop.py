@@ -56,7 +56,7 @@ from kitt.domain.providers import ProviderContextOverflowError, ProviderOutputLi
 from kitt.security.context import ExecutionSecurityContext
 from kitt.security.capabilities import CAP_REPO_WRITE
 from kitt.security.workspace_scope import WORKSPACE_SCOPE_REQUIRED
-from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_calls
+from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_calls, repair_trailing_frame_comma
 from kitt.tools.models import ToolResult
 from kitt.tools.safe_python import parse_python_compute_call
 from kitt.prompts import host_message
@@ -190,9 +190,12 @@ class TurnToolLoopMixin:
         python_calls = 0
         tool_calls = 0
         malformed_calls = 0
+        frame_repair_used = False
         policy_denials = 0
         denied_calls: set[str] = set()
         blocked_environment_calls: dict[str, str] = {}
+        classified_failures: dict[str, tuple[str, str | None]] = {}
+        blocked_repeated_failures: set[str] = set()
         model_rounds = 0
         discovery_streak = 0
         discovery_total = 0
@@ -564,7 +567,20 @@ class TurnToolLoopMixin:
                 try:
                     shell_action = parse_shell_response(full_response)
                 except ShellFacadeError as exc:
-                    shell_action = rescue_shell_read(full_response)
+                    shell_action = None
+                    if not frame_repair_used and exc.category == "invalid_action":
+                        repaired = repair_trailing_frame_comma(str(full_response))
+                        if repaired is not None:
+                            frame_repair_used = True
+                            try:
+                                shell_action = parse_shell_response(repaired)
+                                full_response = ShellResponse(repaired)
+                                observation["recovery"] = "exact_trailing_comma"
+                                trace_event(logger, "tool_loop.frame_repaired", turn_id=cmd.turn_id, route="shell")
+                            except ShellFacadeError:
+                                pass
+                    if shell_action is None:
+                        shell_action = rescue_shell_read(full_response)
                     if shell_action is None:
                         observation["error"] = str(exc)
                         observation["error_category"] = exc.category
@@ -585,7 +601,7 @@ class TurnToolLoopMixin:
                         ])
                         full_response = ""
                         continue
-                    observation["recovery"] = "fenced_read"
+                    observation.setdefault("recovery", "fenced_read")
                 consecutive_shell_errors = 0
                 if isinstance(shell_action, str):
                     full_response = FinalResponse(shell_action)
@@ -641,15 +657,30 @@ class TurnToolLoopMixin:
                     general_calls = shell_calls if shell_calls is not None else ([] if opaque_response else parse_tool_calls(full_response, explicit_only=bool(request.tool_definitions) or effective_agent_route == "agent-loop"))
                     general_call = general_calls[0] if general_calls else None
                 except (ValueError, TypeError) as exc:
-                    malformed_calls += 1
-                    if malformed_calls > self.config.max_malformed_tool_recoveries:
-                        yield TurnFailed(error=f"Invalid tool request: {exc}"), None, None
-                        return
-                    execution_messages.extend([
-                        {"role": "assistant", "content": full_response},
-                        {"role": "user", "content": host_message(f"The host tool call is invalid ({exc}). Return one valid complete tool envelope, or answer directly.")},
-                    ])
-                    continue
+                    repaired_calls = None
+                    if not frame_repair_used and not opaque_response and (request.tool_definitions or effective_agent_route == "agent-loop"):
+                        repaired = repair_trailing_frame_comma(full_response)
+                        if repaired is not None:
+                            frame_repair_used = True
+                            try:
+                                repaired_calls = parse_tool_calls(repaired, explicit_only=True)
+                            except (ValueError, TypeError):
+                                pass
+                            if repaired_calls:
+                                full_response = repaired
+                                general_calls = repaired_calls
+                                general_call = repaired_calls[0]
+                                trace_event(logger, "tool_loop.frame_repaired", turn_id=cmd.turn_id, route=effective_agent_route)
+                    if not repaired_calls:
+                        malformed_calls += 1
+                        if malformed_calls > self.config.max_malformed_tool_recoveries:
+                            yield TurnFailed(error=f"Invalid tool request: {exc}"), None, None
+                            return
+                        execution_messages.extend([
+                            {"role": "assistant", "content": full_response},
+                            {"role": "user", "content": host_message(f"The host tool call is invalid ({exc}). Return one valid complete tool envelope, or answer directly.")},
+                        ])
+                        continue
                 if not opaque_response and general_call is None and not request.tool_definitions and effective_agent_route != "agent-loop":
                     # Fallback 1: check if user asked to edit a specific file and model returned a markdown code block
                     candidate_files = list(cmd.explicit_files) if cmd.explicit_files else []
@@ -865,6 +896,12 @@ class TurnToolLoopMixin:
                     reason="Repeated host operation cannot run in the current sandbox: "
                     + blocked_environment_calls[denied_identity]
                 ), None, None
+                return
+            if denied_identity in blocked_repeated_failures:
+                yield TurnBlocked(reason=(
+                    "No progress: the same classified host failure was already observed twice. "
+                    "Change the approach or repair the cause before retrying."
+                )), None, None
                 return
             reasoning_summary = extract_tool_reasoning_summary(full_response)
             if reasoning_summary:
@@ -1163,6 +1200,8 @@ class TurnToolLoopMixin:
                 if fingerprint is None:
                     recent_action_outcomes.clear()
                     recent_failure_errors.clear()
+                    classified_failures.clear()
+                    blocked_repeated_failures.clear()
                     stall_redirect_sent = False
                 else:
                     recent_action_outcomes.append(fingerprint)
@@ -1175,6 +1214,15 @@ class TurnToolLoopMixin:
                         err_fp = _tool_failure_error_fingerprint(
                             tool_name, tool_args, error=tool_result.error, output=tool_result.output,
                         )
+                        metadata = tool_result.metadata or {}
+                        failure_kind = metadata.get("failure_kind") or (
+                            "COMPILER_DIAGNOSTIC" if metadata.get("compiler_diagnostics") else None
+                        )
+                        if isinstance(failure_kind, str) and failure_kind and err_fp:
+                            classified = (failure_kind, err_fp)
+                            if classified_failures.get(denied_identity) == classified:
+                                blocked_repeated_failures.add(denied_identity)
+                            classified_failures[denied_identity] = classified
                         if err_fp is not None:
                             recent_failure_errors.append(err_fp)
                             recent_failure_errors = recent_failure_errors[-4:]
@@ -1308,8 +1356,10 @@ class TurnToolLoopMixin:
                 ])
                 continue
             environment_blocked = (
-                not tool_result.success
-                and _nonretryable_host_environment_failure(tool_name, tool_args, tool_result.error)
+                not tool_result.success and (
+                    (tool_result.metadata or {}).get("retry_same_command") is False
+                    or _nonretryable_host_environment_failure(tool_name, tool_args, tool_result.error)
+                )
             )
             if environment_blocked:
                 blocked_environment_calls[denied_identity] = str(tool_result.error)
@@ -1391,6 +1441,7 @@ class TurnToolLoopMixin:
                 success=tool_result.success,
                 output=tool_result.output,
                 error=tool_result.error,
+                metadata=tool_result.metadata,
             )
             if shell_action is not None and not isinstance(shell_action, str) and tool_result.success:
                 output_str = format_shell_output(shell_action, output_str, dict(tool_result.metadata or {}))
@@ -1494,11 +1545,9 @@ class TurnToolLoopMixin:
             if environment_blocked:
                 tool_suffix += (
                     "\n[KITT HOST SANDBOX BLOCKED]\n"
-                    "The required host sandbox is unavailable. An identical process.run "
-                    "or run_command cannot succeed until the host environment is repaired. "
-                    "Do not disable sandbox isolation, replace it with unsandboxed shell "
-                    "execution, or repeat this action unchanged. Use other authorized "
-                    "operations when possible; otherwise report the verification blocker."
+                    "The reported host failure cannot be fixed by repeating the same action. "
+                    "Follow the supplied remediation or use another authorized operation. "
+                    "Do not disable sandbox isolation or repeat this action unchanged."
                 )
             if emit_stall_redirect and not environment_blocked:
                 tool_suffix += (
@@ -1846,6 +1895,7 @@ class TurnToolLoopMixin:
                     success=tool_result.success,
                     output=tool_result.output,
                     error=tool_result.error,
+                    metadata=tool_result.metadata,
                 )
                 if tool_result.success:
                     output_str = _format_read_tool_output(output_str, tool_result.metadata)
@@ -1863,9 +1913,10 @@ class TurnToolLoopMixin:
                     yield TurnBlocked(reason=tool_result.error), None, None
                     return "return"
             environment_blocked = (
-                not tool_result.success
-                and _nonretryable_host_environment_failure(
-                    name, args, tool_result.error)
+                not tool_result.success and (
+                    (tool_result.metadata or {}).get("retry_same_command") is False
+                    or _nonretryable_host_environment_failure(name, args, tool_result.error)
+                )
             )
             if environment_blocked:
                 blocked_environment_calls[identity] = str(tool_result.error)

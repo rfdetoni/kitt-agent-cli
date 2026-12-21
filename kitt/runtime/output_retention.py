@@ -6,9 +6,10 @@ from typing import Any
 
 from kitt.domain.redaction import redact
 
-_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_ANSI_CSI_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
+_ANSI_OSC_RE = re.compile(r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)")
+_ANSI_STRING_RE = re.compile(r"(?:\x1b[P^_X]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c)")
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _DIAG_HINTS = (
     "error", "failed", "failure", "exception", "traceback", "caused by:",
     "assertionerror", "conflict", "fatal", "warning[", "error[", "--> ",
@@ -20,6 +21,7 @@ def normalize_terminal_output(raw_output: str, *, max_line_chars: int = 4096) ->
     """Strip ANSI/control sequences, normalize CRLF/CR overwrites, and clamp giant lines."""
     text = str(raw_output).encode("utf-8", "replace").decode("utf-8")
     text = _ANSI_OSC_RE.sub("", text)
+    text = _ANSI_STRING_RE.sub("", text)
     text = _ANSI_CSI_RE.sub("", text)
     text = text.replace("\r\n", "\n")
     if "\r" in text:

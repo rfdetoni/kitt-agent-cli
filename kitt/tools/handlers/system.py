@@ -32,6 +32,14 @@ def _token_budget(args: Dict[str, Any], default: int) -> int:
 
 
 def _optimized_process_output(ctx: ToolContext, argv: list[str], result, token_budget: int):
+    from kitt.runtime.output_retention import normalize_terminal_output
+    from kitt.validation.process_diagnostics import source_diagnostics
+
+    root = getattr(ctx.registry, "root_path", None)
+    diagnostics = (
+        source_diagnostics(result.stdout, result.stderr, root)
+        if root is not None and result.returncode and (result.stdout or result.stderr) else []
+    )
     optimizer = getattr(ctx.registry, "output_optimizer", None)
     if optimizer is None:
         from kitt.native.fallback import compress_output
@@ -39,12 +47,14 @@ def _optimized_process_output(ctx: ToolContext, argv: list[str], result, token_b
         compressed = compress_output(
             argv, result.stdout, result.stderr, result.returncode, token_budget=token_budget
         )
-        output = str(compressed.get("output") or "")
+        output = normalize_terminal_output(str(compressed.get("output") or ""))
         changed = bool(compressed.get("changed"))
         meta = {
             "output_family": compressed.get("family", "generic"),
             "omitted_lines": compressed.get("omitted_lines", 0),
         } if changed else {}
+        if diagnostics:
+            meta["compiler_diagnostics"] = diagnostics
         return output, meta, changed
 
     raw_total_bytes = (
@@ -81,6 +91,8 @@ def _optimized_process_output(ctx: ToolContext, argv: list[str], result, token_b
         "full_raw_recoverable": optimized.full_raw_recoverable,
         "artifact_error": optimized.artifact_error,
     }
+    if diagnostics:
+        metadata["compiler_diagnostics"] = diagnostics
     return optimized.output, metadata, optimized.changed
 
 
@@ -253,6 +265,19 @@ class RunCommandHandler:
                 if network_requested
                 else "workspace-write"
             )
+            from kitt.domain.shell_facade import is_validation_process, shell_command_script, validation_status_is_ambiguous
+            validation_toolchain = (
+                not shell_session and shell_command_script(argv) is None
+                and (
+                    is_validation_process(argv)
+                    or (
+                        argv[0].rsplit("/", 1)[-1] in {"gradle", "gradlew"}
+                        and argv[1:] in (["--offline", "classes"], ["--offline", "check"])
+                    )
+                    or (argv[0] == "npm" and argv[1:] in (["run", "-s", "build"], ["run", "-s", "test"]))
+                )
+                and not validation_status_is_ambiguous(argv)
+            )
             runner = ctx.registry.process_runner.run
             if shell_session:
                 manager = getattr(ctx.registry, "process_manager", None)
@@ -269,6 +294,8 @@ class RunCommandHandler:
                 # A command approval (including network approval) is not
                 # authorization to expose the host filesystem.
                 require_strong_sandbox=True,
+                **({"prefer_docker_toolchain": True, "preinstalled_toolchain_only": not network_requested}
+                   if validation_toolchain else {}),
                 **({"cancellation": ctx.registry.cancellation_registry.token(ctx.turn_id)}
                    if getattr(ctx.registry, "cancellation_registry", None) is not None and ctx.turn_id else {}),
             )
@@ -317,6 +344,17 @@ class RunCommandHandler:
             command_error = f"Command exited with code {result.returncode}"
         else:
             command_error = None
+        if not result.timed_out and not result.cancelled and result.returncode:
+            from kitt.domain.maven import invokes_maven, maven_environment_blocker
+            if invokes_maven(argv):
+                blocker = maven_environment_blocker(
+                    f"{result.stdout or ''}\n{result.stderr or ''}",
+                    network_isolated=result.sandbox_network_isolated,
+                )
+                if blocker:
+                    kind, hint = blocker
+                    metadata.update(failure_kind=kind, remediation_hint=hint, retry_same_command=False)
+                    command_error += ". " + hint
         return ToolResult(
             success=(
                 result.returncode == 0

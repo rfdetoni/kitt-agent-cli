@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Callable
 
 from kitt_protocol import BudgetLease, ExecutionBudget
@@ -63,6 +63,13 @@ class ExecutionBudgetLedger:
         self.subagents = 0
         self._leases: dict[str, _LeaseState] = {}
         self._stage_usage: dict[str, dict[str, float | int]] = {}
+
+    def cap_model_calls(self, maximum: int) -> None:
+        """Narrow the same journal wallet after selecting an execution profile."""
+        with self._lock:
+            requested = max(1, int(maximum))
+            if requested < self.budget.max_model_calls:
+                self.budget = replace(self.budget, max_model_calls=requested)
 
     @staticmethod
     def _stage_name(stage: str) -> str:

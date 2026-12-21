@@ -904,7 +904,7 @@ class TurnProcessor(
         edit_strategy: str = "",
     ) -> tuple[str, ...]:
         """Expose authorized operations, optionally prioritizing an edit strategy."""
-        from kitt.runtime.operations import OPERATION_SPECS
+        from kitt.runtime.operations import OPERATION_SPECS, project_tool_wire_enabled
 
         capabilities = capabilities_for_tools(planned_tools or [])
         default_edits = (
@@ -934,7 +934,9 @@ class TurnProcessor(
             "flow.execute", "program.execute",
             "plan.submit", "plan.inspect", "plan.next", "plan.dispatch", "plan.dispatch_ready", "plan.verify", "plan.checkpoint",
             *edits,
-            "process.run", "computer.status", "computer.run", "artifacts.store", "artifacts.read",
+            "process.run", *(
+                ("project.probe_env", "project.build", "project.test") if project_tool_wire_enabled() else ()
+            ), "computer.status", "computer.run", "artifacts.store", "artifacts.read",
             "children.spawn", "children.send", "children.inspect",
             "goal.inspect", "goal.update", "memory.query", "memory.correct",
             "memory.concept", "memory.link",
@@ -1262,6 +1264,16 @@ class TurnProcessor(
                 from kitt.adapters.providers.client import LLMClient
 
                 exe_profile = LLMClient.discover_lan_profile(exe_profile)
+
+            from kitt.domain.local_model import tier_for_profile
+
+            if tier_for_profile(exe_profile).name in {"tiny", "small"}:
+                ledger = getattr(self, "execution_budgets", {}).get(cmd.turn_id)
+                if ledger is not None:
+                    ledger.cap_model_calls(8)
+                risk = getattr(self.registry.policy, "risk_budget", None)
+                if risk is not None:
+                    risk.cap_turn(cmd.conversation_id, cmd.turn_id, actions=40, risk=400)
             self._emit("ModelSelected", {"profile_name": exe_profile_name, "model": exe_profile.model})
             yield ModelSelected(profile_name=exe_profile_name, model=exe_profile.model)
 

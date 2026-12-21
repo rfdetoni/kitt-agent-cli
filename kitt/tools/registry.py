@@ -5,7 +5,7 @@ from kitt.tools import registry_core as _core
 
 # Read the exact extended registry executed by SafeRuntime, not only its base.
 # Otherwise model-facing schemas silently omit supported bounded host operations.
-from kitt.runtime.operations import OPERATION_SPECS
+from kitt.runtime.operations import model_visible_operation_names
 
 
 ToolResult = _core.ToolResult
@@ -13,7 +13,7 @@ ToolResult = _core.ToolResult
 
 def runtime_operation_names() -> tuple[str, ...]:
     """Return the live, authoritative KITT runtime operation catalog."""
-    return tuple(sorted(str(name) for name in OPERATION_SPECS))
+    return model_visible_operation_names()
 
 
 def compact_runtime_operation_catalog() -> str:

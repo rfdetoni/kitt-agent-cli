@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
+from kitt.security.workspace_fs import WorkspaceFileSystem
+
 
 @dataclass(frozen=True)
 class VerificationStep:
@@ -95,13 +97,65 @@ class BuildDetector:
             )
         ]
 
+    def _project_marker(self, name: str) -> bool:
+        path = self.root_path / name
+        return not path.is_symlink() and path.is_file()
+
+    def maven_steps(self) -> tuple[VerificationStep, ...]:
+        if not self._project_marker("pom.xml"):
+            return ()
+        mvn = "./mvnw" if self._project_marker("mvnw") else "mvn"
+        return (
+            VerificationStep("java.compile", [mvn, "-o", "-q", "-DskipTests", "compile"], 180, "compile"),
+            VerificationStep("java.tests", [mvn, "-o", "-q", "test"], 240),
+        )
+
+    def project_steps(self) -> dict[str, tuple[VerificationStep, ...]]:
+        """Registered direct gates; shell text, cwd and network never come from the model."""
+        plans = {}
+        if maven := self.maven_steps():
+            plans["maven"] = maven
+        if any(self._project_marker(name) for name in ("build.gradle", "build.gradle.kts")):
+            gradle = "./gradlew" if self._project_marker("gradlew") else "gradle"
+            plans["gradle"] = (
+                VerificationStep("jvm.compile", [gradle, "--offline", "classes"], 180, "compile"),
+                VerificationStep("jvm.check", [gradle, "--offline", "check"], 240),
+            )
+        if self._project_marker("Cargo.toml"):
+            plans["cargo"] = (
+                VerificationStep("rust.check", ["cargo", "check", "--offline", "--quiet"], 180, "compile"),
+                VerificationStep("rust.tests", ["cargo", "test", "--offline", "--quiet"], 240),
+            )
+        if self._project_marker("package.json"):
+            manager, scripts = self._package_scripts()
+            node = []
+            for name, kind in (("build", "compile"), ("test", "test")):
+                script = scripts.get(name, "").strip()
+                if script and not any(char in script for char in "\n\r;&|<>$" + chr(96)):
+                    # The registered npm/yarn/etc gate must not mask an earlier
+                    # failed operation in an arbitrary package-script pipeline.
+                    import shlex
+
+                    try:
+                        argv = shlex.split(script)
+                    except ValueError:
+                        continue
+                    if not argv or argv[0] not in {
+                        "tsc", "vue-tsc", "vite", "vitest", "jest", "node", "tsx",
+                        "webpack", "next", "ng", "mocha", "svelte-check",
+                    }:
+                        continue
+                    node.append(self._script_step(manager, name, kind, 240))
+            if node:
+                plans["node"] = tuple(node)
+        return plans
+
     def _package_scripts(self) -> tuple[str, dict[str, str]]:
-        package = self.root_path / "package.json"
-        if not package.is_file():
+        if not self._project_marker("package.json"):
             return "", {}
         try:
-            data = json.loads(package.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+            data = json.loads(WorkspaceFileSystem(self.root_path, max_file_bytes=262144).read("package.json").content)
+        except (OSError, UnicodeError, ValueError, RecursionError):
             return "", {}
         scripts = data.get("scripts") if isinstance(data, dict) else {}
         if not isinstance(scripts, dict):
@@ -210,19 +264,8 @@ class BuildDetector:
             },
         )
         if java_relevant:
-            if (self.root_path / "mvnw").exists() or (self.root_path / "pom.xml").exists():
-                mvn = "./mvnw" if (self.root_path / "mvnw").exists() else "mvn"
-                steps.append(
-                    VerificationStep(
-                        "java.compile",
-                        [mvn, "-o", "-q", "-DskipTests", "compile"],
-                        180,
-                        "compile",
-                    )
-                )
-                steps.append(
-                    VerificationStep("java.tests", [mvn, "-o", "-q", "test"], 240)
-                )
+            if maven := self.maven_steps():
+                steps.extend(maven)
             elif any(
                 (self.root_path / name).exists()
                 for name in ("gradlew", "build.gradle", "build.gradle.kts")

@@ -317,6 +317,36 @@ class SafeRuntime:
             except (PermissionError, ValueError, KeyError, TypeError) as exc:
                 return self._result(start, SafeRuntimeResult(False, op, error=str(exc)))
 
+        project_step = None
+        if op in {"project.probe_env", "project.build", "project.test"} and (
+            security_context is None or getattr(security_context, "is_path_scoped", False)
+        ):
+            return self._result(start, SafeRuntimeResult(
+                False, op, error="Project-wide operations require an unscoped workspace principal",
+            ))
+        if op in {"project.build", "project.test"}:
+            try:
+                if not isinstance(args, dict) or set(args) - {"toolchain"}:
+                    raise ValueError("Project gate accepts only an optional toolchain name")
+                selected = args.get("toolchain")
+                if selected is not None and selected not in ("maven", "gradle", "cargo", "node"):
+                    raise ValueError("Unknown project toolchain")
+                plans = BuildDetector(str(self.root)).project_steps()
+                kind = "compile" if op == "project.build" else "test"
+                candidates = [
+                    step for toolchain, steps in plans.items() for step in steps
+                    if step.kind == kind and (selected is None or toolchain == selected)
+                ]
+                if len(candidates) != 1:
+                    raise ValueError("No unique registered project gate; select one configured toolchain")
+                project_step = candidates[0]
+                args = {
+                    "argv": list(project_step.argv), "cwd": ".", "network": False,
+                    "timeout_seconds": project_step.timeout_seconds,
+                }
+            except (ValueError, OSError) as exc:
+                return self._result(start, SafeRuntimeResult(False, op, error=str(exc)))
+
         if op == "repo.edit_symbol":
             try:
                 args = self._canonicalize_repo_edit_args(args, security_context)
@@ -758,6 +788,27 @@ class SafeRuntime:
                 delegated_approval_id,
                 automatic_budget_reserved,
             )
+            if project_step is not None and not result.requires_approval:
+                metadata = dict(result.metadata or {})
+                sandbox = metadata.get("sandbox") or {}
+                observed = bool(
+                    isinstance(sandbox, dict) and sandbox.get("strong") is True
+                    and sandbox.get("network_isolated") is True
+                    and type(metadata.get("returncode")) is int
+                )
+                verified = bool(
+                    observed and result.success and metadata["returncode"] == 0
+                    and metadata.get("cancelled") is False and metadata.get("timed_out") is False
+                )
+                metadata["project_verification"] = {
+                    "source": "registered_project_gate", "step": project_step.name,
+                    "argv": list(project_step.argv),
+                    "state": "OUTCOME_SUPPORTED" if verified else ("EXERCISED" if observed else "UNOBSERVED"),
+                }
+                result.metadata = metadata
+                if result.success and not verified:
+                    result.success = False
+                    result.error = "Project verification lacks an isolated process receipt"
             if op == "repo.search":
                 result = apply_progressive_search_view(
                     result,
@@ -971,6 +1022,21 @@ class SafeRuntime:
         }
         if op.startswith("plan."):
             return self._op_plan(op, args, turn_id, origin, security_context, grant, expected_approval_id)
+        if op == "project.probe_env":
+            if args:
+                return SafeRuntimeResult(False, op, error="project.probe_env takes no arguments")
+            from kitt.tools.environment_preflight import EnvironmentPreflight, workspace_preflight_state
+
+            snapshot = EnvironmentPreflight(
+                self.root, state=workspace_preflight_state(self.db, self.workspace_id, enabled=self.state is not None),
+                process_runner=getattr(self.registry, "process_runner", None),
+            ).snapshot()
+            return SafeRuntimeResult(True, op, data=snapshot.as_dict())
+        if op in {"project.build", "project.test"}:
+            return self._op_registry_tool(
+                op, "run_command", args, turn_id, origin, security_context,
+                grant, expected_approval_id, automatic_budget_reserved,
+            )
         return handlers[op]()
 
     def _op_re_lab_images(self, args, security_context):

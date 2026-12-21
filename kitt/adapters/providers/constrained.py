@@ -66,9 +66,9 @@ _LOCALISH_BACKENDS = LOCAL_BACKENDS | _GRAMMAR_BACKENDS
 
 def runtime_operations() -> tuple[str, ...]:
     """Live operation catalog; lazy so adapter import stays cheap."""
-    from kitt.runtime.operations import OPERATION_SPECS
+    from kitt.runtime.operations import model_visible_operation_names
 
-    return tuple(sorted(OPERATION_SPECS))
+    return model_visible_operation_names()
 
 
 def _single_action_schema(operations: Sequence[str]) -> dict[str, Any]:

@@ -70,7 +70,17 @@ class RiskBudgetLedger:
     def __init__(self, max_tracked_turns: int = 256):
         self.max_tracked_turns = max(16, int(max_tracked_turns))
         self._usage: OrderedDict[tuple[str, str], tuple[int, int]] = OrderedDict()
+        self._caps: OrderedDict[tuple[str, str], tuple[int, int]] = OrderedDict()
         self._lock = threading.RLock()
+
+    def cap_turn(self, conversation_id: str, turn_id: str, *, actions: int, risk: int) -> None:
+        with self._lock:
+            key = (conversation_id, turn_id)
+            old = self._caps.get(key, (actions, risk))
+            self._caps[key] = (min(old[0], actions), min(old[1], risk))
+            self._caps.move_to_end(key)
+            while len(self._caps) > self.max_tracked_turns:
+                self._caps.popitem(last=False)
 
     def reserve(
         self,
@@ -94,6 +104,10 @@ class RiskBudgetLedger:
 
         key = (conversation, turn)
         with self._lock:
+            caps = self._caps.get(key)
+            if caps is not None:
+                action_limit = min(action_limit, caps[0])
+                risk_limit = min(risk_limit, caps[1])
             actions, risk = self._usage.get(key, (0, 0))
             next_actions = actions + 1
             next_risk = risk + cost

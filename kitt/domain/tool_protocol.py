@@ -242,6 +242,27 @@ def _parse_explicit_envelopes(
     return []
 
 
+def repair_trailing_frame_comma(value: str) -> str | None:
+    """One syntactic repair of a complete explicit JSON object.
+
+    Never invent missing values, terminators, operations or authority. The
+    caller must still run the canonical parser and existing host policy.
+    """
+    if not isinstance(value, str) or len(value) > MAX_TOOL_ARGUMENT_BYTES:
+        return None
+    raw = value.strip()
+    tagged = raw.startswith(TOOL_CALL_OPEN) and raw.endswith(TOOL_CALL_CLOSE)
+    body = raw[len(TOOL_CALL_OPEN):-len(TOOL_CALL_CLOSE)].strip() if tagged else raw
+    if not body.startswith("{") or not re.search(r",\s*}\Z", body):
+        return None
+    candidate = re.sub(r",\s*}\Z", "}", body, count=1)
+    try:
+        decode_json_object(candidate)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return f"{TOOL_CALL_OPEN}{candidate}{TOOL_CALL_CLOSE}" if tagged else candidate
+
+
 def parse_tool_calls(
     text: str, *, explicit_only: bool = False,
 ) -> Optional[list[Tuple[str, Dict[str, Any]]]]:
