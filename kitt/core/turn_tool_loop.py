@@ -8,11 +8,13 @@ import re
 import time
 from typing import Iterator, Optional
 
+from kitt.application.evict_payloads import select_economy_tool_receipts
 from kitt.domain.ports import ExecutionJournalUnavailable, ToolExecutionJournal
 from kitt.domain.context_projection import compaction_reserve
 from kitt.domain.tokens import TokenCounter
 from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.execution_request import ExecutionRequest
+from kitt.core.progress_tracker import CROSS_TURN_STALL_REASON
 from kitt.adapters.observability.logging import summarize_trace_messages, summarize_trace_text, trace_event
 from kitt.core.turn_command import TurnCommand
 from kitt.runtime.output_retention import retain_tool_output
@@ -77,6 +79,7 @@ from kitt.core.turn_tool_helpers import (
     _nonretryable_host_environment_failure,
     _tool_failure_error_fingerprint,
     _tool_stall_fingerprint,
+    _cross_turn_stalled,
     _stuck_sequence,
     _completion_recovery_exhausted,
     _goal_contract_uses_outer_verification,
@@ -86,6 +89,12 @@ from kitt.core.turn_tool_helpers import (
     _browser_trace_result,
     _tool_feedback_suffix,
     is_read_only_tool_call,
+)
+
+
+_TURN_STALL_REASON = (
+    "No progress: repeated unchanged host outcomes; "
+    "change the approach, validate new evidence or report the blocker"
 )
 
 
@@ -154,6 +163,7 @@ class TurnToolLoopMixin:
         # object identities valid through projection and this bounded tool loop.
         host_results = []
         consumed_host_count = 0
+        last_receipt_attempt = 0
         snapshots = getattr(self, "_execution_message_snapshots", None)
         if snapshots is None:
             snapshots = {}
@@ -199,7 +209,7 @@ class TurnToolLoopMixin:
         recent_failure_errors: list[str] = []
         stall_redirect_sent = False
         seen_reads: dict = {}
-        seen_shell_reads: dict[str, tuple[str, int]] = {}
+        seen_shell_reads: dict[tuple[str, ...], tuple[str, int]] = {}
         schema_json = (
             ""
             if shell_wire_enabled(exe_profile)
@@ -233,34 +243,49 @@ class TurnToolLoopMixin:
                     else:
                         current = TokenCounter.count_tokens(request.system_prompt) + sum(TokenCounter.count_tokens(str(m.get("content") or "")) for m in execution_messages)
                     consumed_results = host_results[:consumed_host_count]
-                    if consumed_results and current >= int(available_input * 0.65):
-                        high_pressure = current >= int(available_input * 0.80)
+                    high_pressure = current >= int(available_input * 0.80)
+                    if current >= int(available_input * 0.65):
                         compact_target = (
                             consumed_results
                             if high_pressure or len(consumed_results) == 1
                             else consumed_results[:-1]
                         )
-                        if compact_target:
-                            compacted_n = self._compact_consumed_tool_results(
-                                execution_messages,
-                                exe_profile,
-                                conversation_id=cmd.conversation_id,
+                    elif (
+                        getattr(self, "artifact_store", None) is not None
+                        and consumed_host_count - last_receipt_attempt >= 2
+                    ):
+                        # A large advertised window is not a reason to replay
+                        # growing shell logs every round on a small model.
+                        compact_target = select_economy_tool_receipts(
+                            execution_messages,
+                            consumed_results,
+                            min_tokens=max(32, int(self.config.tool_receipt_min_tokens)),
+                            output_budget=max(512, min(2048, available_input // 8)),
+                        )
+                    else:
+                        compact_target = []
+                    if compact_target:
+                        last_receipt_attempt = consumed_host_count
+                        compacted_n = self._compact_consumed_tool_results(
+                            execution_messages,
+                            exe_profile,
+                            conversation_id=cmd.conversation_id,
+                            turn_id=cmd.turn_id,
+                            host_results=compact_target,
+                            min_tokens=64 if high_pressure else None,
+                            max_excerpt_chars=160 if high_pressure else None,
+                        )
+                        if compacted_n:
+                            precomputed = None
+                            seen_reads.clear()
+                            seen_shell_reads.clear()
+                            trace_event(
+                                logger,
+                                "tool_loop.receipts_compacted",
                                 turn_id=cmd.turn_id,
-                                host_results=compact_target,
-                                min_tokens=64 if high_pressure else None,
-                                max_excerpt_chars=160 if high_pressure else None,
+                                count=compacted_n,
+                                call=tool_calls,
                             )
-                            if compacted_n:
-                                precomputed = None
-                                seen_reads.clear()
-                                seen_shell_reads.clear()
-                                trace_event(
-                                    logger,
-                                    "tool_loop.receipts_compacted",
-                                    turn_id=cmd.turn_id,
-                                    count=compacted_n,
-                                    call=tool_calls,
-                                )
                     threshold = max(1, int(effective_window) - compaction_reserve(effective_window))
                     if compaction is not None and (current >= int(threshold * 0.65) or current >= int(available_input * 0.65)):
                         compaction.request_compaction(cmd.conversation_id, keep_recent=self.config.compaction_keep_recent)
@@ -1116,6 +1141,7 @@ class TurnToolLoopMixin:
                 metadata=browser_trace_result if browser_trace_result is not None else tool_result.metadata,
             )
             emit_stall_redirect = False
+            stall_reason = ""
             if (
                 (shell_action is not None
                  or effective_agent_route in {"agent-loop", "code-generation", "code-edit", "validate-diff"})
@@ -1125,6 +1151,8 @@ class TurnToolLoopMixin:
                     tool_name, tool_args, success=bool(tool_result.success),
                     output=tool_result.output, error=tool_result.error,
                 )
+                if _cross_turn_stalled(cmd, tool_name, tool_args, arguments_digest, tool_result, fingerprint):
+                    stall_reason = CROSS_TURN_STALL_REASON
                 if fingerprint is None:
                     recent_action_outcomes.clear()
                     recent_failure_errors.clear()
@@ -1147,14 +1175,10 @@ class TurnToolLoopMixin:
                             recent_failure_errors.clear()
                     elif tool_result.success:
                         recent_failure_errors.clear()
-                    if _stuck_sequence(recent_action_outcomes) or _stuck_sequence(recent_failure_errors):
-                        yield TurnBlocked(
-                            reason=(
-                                "No progress: repeated unchanged host outcomes; "
-                                "change the approach, validate new evidence or report the blocker"
-                            )
-                        ), None, None
-                        return
+                    if not stall_reason and (
+                        _stuck_sequence(recent_action_outcomes) or _stuck_sequence(recent_failure_errors)
+                    ):
+                        stall_reason = _TURN_STALL_REASON
                     if (
                         not tool_result.success
                         and not stall_redirect_sent
@@ -1319,6 +1343,9 @@ class TurnToolLoopMixin:
                 tokens=tool_tokens,
                 metadata=dict(getattr(tool_result, "metadata", {}) or {}),
             ), None, None
+            if stall_reason:
+                yield TurnBlocked(reason=stall_reason), None, None
+                return
             if (
                 effective_agent_route == "agent-loop"
                 and not tool_result.success
@@ -1698,6 +1725,7 @@ class TurnToolLoopMixin:
         execution_messages.append(
             {"role": "assistant", "content": _strip_thinking(full_response)})
         plans = getattr(self, "task_plans", None)
+        stall_reason = ""
         for item, tool_result, identity in zip(prepared, results, identities, strict=True):
             name, args = item["name"], item["args"]
             replayed = bool(
@@ -1760,17 +1788,15 @@ class TurnToolLoopMixin:
                     name, args, success=bool(tool_result.success),
                     output=tool_result.output, error=tool_result.error,
                 )
+                if _cross_turn_stalled(cmd, name, args, item["arguments_digest"], tool_result, fingerprint):
+                    stall_reason = CROSS_TURN_STALL_REASON
                 if fingerprint is None:
                     state["recent_action_outcomes"] = []
                 else:
                     state["recent_action_outcomes"] = (
                         state["recent_action_outcomes"] + [fingerprint])[-4:]
-                    if _stuck_sequence(state["recent_action_outcomes"]):
-                        yield TurnBlocked(reason=(
-                            "No progress: repeated unchanged host outcomes; "
-                            "change the approach, validate new evidence or report the blocker"
-                        )), None, None
-                        return "return"
+                    if not stall_reason and _stuck_sequence(state["recent_action_outcomes"]):
+                        stall_reason = _TURN_STALL_REASON
             output_content = str(
                 tool_result.output if tool_result.success
                 else (tool_result.error or ""))
@@ -1889,4 +1915,7 @@ class TurnToolLoopMixin:
             execution_messages.append(host_result_message)
             host_results.append(host_result_message)
         snapshots[cmd.turn_id] = [dict(message) for message in execution_messages]
+        if stall_reason:
+            yield TurnBlocked(reason=stall_reason), None, None
+            return "return"
         return "continue"

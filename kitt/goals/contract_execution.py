@@ -25,9 +25,15 @@ def prepare_contract_step(runtime, goal, state) -> ContractStep:
     # Keep the original user objective available to the independent validator and
     # deterministic final gates. The current item prompt is selected separately
     # by build_contract_prompt below.
+    # An exact required host check ID needs a real host receipt, not a
+    # duplicate assertion from the executor. Free-text requirements are
+    # never inferred from broadly related checks.
+    host_checks = set(item.check_ids)
     step_goal = replace(
         goal,
-        success_criteria=list(item.criteria),
+        success_criteria=[
+            criterion for criterion in item.criteria if criterion not in host_checks
+        ],
         gates=[],
     )
     key = completion_state_key(f"{goal.id}:{item.local_id}")
@@ -57,6 +63,13 @@ def build_contract_prompt(
             "plan.submit/plan.verify for it. The host performs authoritative "
             "post-turn checks and independent validation after your final response."
         )
+        host_checks = list(getattr(step.item, "check_ids", None) or [])
+        if host_checks:
+            prompt += (
+                "\nRequired host checks (run by KITT after this turn; no executor "
+                "report entry is needed for these check IDs): "
+                + ", ".join(host_checks)
+            )
     if previous_evidence:
         prompt += "\n\n" + previous_evidence
     if isinstance(resume, dict):

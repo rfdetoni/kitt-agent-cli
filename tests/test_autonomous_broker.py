@@ -59,3 +59,63 @@ def test_broker_rejects_missing_or_root_mount():
                    return_value=SimpleNamespace(returncode=0, stdout=output)):
             with pytest.raises(ValueError):
                 host_workspace_from_mount()
+
+
+def test_preinstalled_broker_execution_cannot_pull_missing_toolchain(
+    tmp_path: Path, monkeypatch,
+):
+    import json
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from kitt.security.autopilot_broker import BrokerHandler, DockerBroker
+    from kitt.security.broker_client import EXEC_PREINSTALLED
+
+    monkeypatch.delenv("KITT_AUTOPILOT_IMAGE", raising=False)
+    broker = DockerBroker(str(tmp_path), broker_root=str(tmp_path))
+    called = []
+
+    def docker(command, **kwargs):
+        called.append(command)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(broker, "_call", docker)
+    request = {
+        "op": EXEC_PREINSTALLED,
+        "argv": ["mvn", "-o", "compile"],
+        "profile": "workspace-write",
+    }
+    client = BrokerHandler.__new__(BrokerHandler)
+    client.server = SimpleNamespace(broker=broker)
+    client.rfile = BytesIO((json.dumps(request) + "\n").encode())
+    client.wfile = BytesIO()
+
+    client.handle()
+
+    response = json.loads(client.wfile.getvalue())
+    assert response["returncode"] == 125
+    assert "preload it before offline verification" in response["stderr"]
+    assert called == [["image", "inspect", "maven:latest", "--format", "{{.Id}}"]]
+
+
+def test_preinstalled_broker_client_keeps_distinct_operation_for_old_servers(
+    monkeypatch, capsys,
+):
+    import json
+    import sys
+
+    from kitt.security.autopilot_broker import main
+    from kitt.security.broker_client import EXEC_PREINSTALLED
+
+    request = {"op": EXEC_PREINSTALLED, "argv": ["mvn", "-o", "compile"]}
+    monkeypatch.setattr(sys, "argv", ["autopilot_broker", "client", json.dumps(request)])
+    called = []
+
+    def old_broker(socket_path, payload, **kwargs):
+        called.append(payload)
+        return {"returncode": 125, "stderr": "unrecognized broker action"}
+
+    monkeypatch.setattr("kitt.security.autopilot_broker.send", old_broker)
+    assert main() == 125
+    assert called == [request]
+    assert "unrecognized broker action" in capsys.readouterr().err

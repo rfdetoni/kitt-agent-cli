@@ -816,6 +816,103 @@ class GoalContractTests(unittest.TestCase):
                         '{"verdict":"OK","evidence":["passed"],"issues":[]} trailing prose'):
             self.assertFalse(parse_validation_report(invalid).ok)
 
+    def test_host_check_receipt_does_not_need_executor_report(self):
+        class Processor:
+            def __init__(self, execution_response):
+                self.execution_response = execution_response
+                self.commands = []
+
+            def run_turn(self, command):
+                self.commands.append(command)
+                if command.mode == "auto":
+                    yield TurnCompleted(response=self.execution_response)
+                else:
+                    yield TurnCompleted(response=_as_json_result({
+                        "verdict": "OK",
+                        "evidence": ["host ran the requested tests"],
+                        "issues": [],
+                    }))
+
+        root = Path(self.tmp.name)
+        (root / "module.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (root / "tests").mkdir()
+        for case, criteria, check_ids, decision, expected, error_text in (
+            ("real host pass", ["python.tests"], ["python.tests"], "ALLOW", "ITEM_DONE", ""),
+            ("plain report cannot prove semantics", ["No duplicate dependency declarations"],
+             ["python.tests"], "ALLOW", "INCOMPLETE", "Missing or invalid structured completion report."),
+            ("similar names cannot imply semantic evidence", ["python.tests and no duplicates"],
+             ["python.tests"], "ALLOW", "INCOMPLETE", "Missing or invalid structured completion report."),
+            ("unrequired ID is still a semantic criterion", ["python.tests"], [],
+             "ALLOW", "INCOMPLETE", "Missing or invalid structured completion report."),
+            ("unavailable required check cannot pass", ["java.compile"], ["java.compile"],
+             "ALLOW", "INCOMPLETE", "Unavailable verification steps: java.compile"),
+            ("denied host check cannot be overridden", ["python.tests"], ["python.tests"],
+             "DENY", "INCOMPLETE", "Host policy rejected verification step python.tests: DENY"),
+        ):
+            with self.subTest(case=case):
+                goal = self.goals.create_contract(
+                    "conv", f"Complete the request: {case}",
+                    [
+                        _item("T01", criteria=criteria, check_ids=check_ids, paths=["module.py"]),
+                        _item("FINAL", kind="final", depends_on=["T01"]),
+                    ],
+                    ["process.run", "repo.read"], None, 1800, 3,
+                )
+                process_calls = []
+
+                def run(argv, **kwargs):
+                    process_calls.append(argv)
+                    return SimpleNamespace(returncode=0, stdout="tests passed")
+
+                processor = Processor(
+                    _as_json_result({
+                        "status": "SUCCEEDED",
+                        "criteria": [{"criterion": "python.tests", "satisfied": True, "evidence": "claimed"}],
+                    }) if decision == "DENY" else "Implementation finished."
+                )
+                runtime = SimpleNamespace(
+                    canonical_root=root,
+                    database=self.db,
+                    workspace_id="ws",
+                    goals=self.goals,
+                    processor=processor,
+                    policy=SimpleNamespace(
+                        autonomy=SimpleNamespace(level="balanced"),
+                        evaluate_tool=lambda *args, **kwargs: decision,
+                    ),
+                    registry=SimpleNamespace(process_runner=SimpleNamespace(run=run)),
+                )
+                result = GoalStepExecutor(lambda: runtime)(goal)
+                self.assertEqual(result["status"], expected)
+                if expected == "ITEM_DONE":
+                    self.assertTrue(result["verification"]["success"])
+                    self.assertEqual(len(process_calls), 1)
+                    self.assertEqual(len(processor.commands), 2)
+                    self.assertNotIn("Final example:", processor.commands[0].prompt)
+                    self.assertIn("Required acceptance criteria:\n- python.tests", processor.commands[1].prompt)
+                else:
+                    self.assertIn(error_text, result["error"])
+                    self.assertEqual(len(processor.commands), 1)
+                if decision == "DENY":
+                    self.assertFalse(process_calls)
+                    self.assertIn("Host verification failed:\n- [deterministic]", result["error"])
+                    self.assertNotIn(r"failed:\n", result["error"])
+
+    def test_shell_goal_report_example_decodes_through_shell_wire(self):
+        from kitt.domain.shell_facade import parse_shell_response
+
+        goal = SimpleNamespace(success_criteria=["POM has no duplicate declarations"], gates=[])
+        engine = AutonomousCompletionEngine()
+        for state, marker in (
+            (None, "Final example:\n"),
+            ({"feedback": "missing evidence", "iteration": 1}, "Shell final example: "),
+        ):
+            prompt = engine.build_execution_prompt(goal, "Fix the POM.", state, shell_wire=True)
+            sample = prompt.split(marker, 1)[1].splitlines()[0]
+            decoded = parse_shell_response(sample)
+            self.assertIsInstance(decoded, str)
+            self.assertEqual(parse_structured_result(decoded)["status"], "SUCCEEDED")
+
     def test_structured_results_have_one_shared_strict_decode_boundary(self):
         payload = {"summary": 'Preserve "quotes", tabs\tand newlines\n', "nested": {"value": True}}
         raw = json.dumps(payload)
@@ -931,6 +1028,65 @@ class GoalContractTests(unittest.TestCase):
         self.assertEqual(self.goals.get(goal.id).state, "SUCCEEDED")
         self.assertEqual(calls, ["T01", "FINAL"])
         self.assertTrue(self.goals.contract_complete(goal.id))
+
+    def test_cross_turn_no_progress_persists_and_stops_automatic_requeue(self):
+        from kitt.core.progress_tracker import CROSS_TURN_STALL_REASON
+        from kitt.core.turn_events import TurnBlocked
+
+        goal = self._contract()
+        scope = RuntimeStateStore(self.db, "ws", "conv")
+        key = f"goal.progress:{goal.id}"
+        # A saved digest from a different item cannot satisfy the current one.
+        scope.set(key, {"item": "old-item", "receipts": [
+            ["other-turn", "read-action", "same-result", ""],
+        ]})
+        run_turns = []
+
+        def run_turn(command):
+            run_turns.append(command.turn_id)
+            history = command.progress_history
+            if len(run_turns) == 1:
+                assert history.snapshot() == []
+                assert not history.observe(command.turn_id, "read-action", "same-result", None)
+                assert not history.observe(command.turn_id, "read-action", "same-result", None)
+                yield TurnBlocked(reason="Execution budget checkpoint: fixture")
+            elif len(run_turns) == 2:
+                assert history.observe(command.turn_id, "read-action", "same-result", None)
+                yield TurnBlocked(reason=CROSS_TURN_STALL_REASON)
+            else:
+                assert history.snapshot() == []
+                assert not history.observe(command.turn_id, "read-action", "same-result", None)
+                yield TurnBlocked(reason="Execution budget checkpoint: resumed manually")
+
+        runtime = SimpleNamespace(
+            database=self.db,
+            workspace_id="ws",
+            goals=self.goals,
+            registry=SimpleNamespace(process_runner=object()),
+            processor=SimpleNamespace(run_turn=run_turn),
+            policy=SimpleNamespace(autonomy=SimpleNamespace(level="manual")),
+        )
+        scheduler = GoalScheduler(
+            self.db, self.goals,
+            runtime_step_executor=GoalStepExecutor(lambda: runtime),
+            poll_interval_seconds=0.01,
+        )
+        scheduler.schedule_goal(goal.id, heartbeat_enabled=True)
+        self.assertEqual(scheduler.check_and_execute_due()[0]["status"], "INCOMPLETE")
+        self.assertEqual(len(scope.get(key)["receipts"]), 2)
+        with self.db.get_connection() as connection:
+            connection.execute("UPDATE goals SET next_run_at=0 WHERE id=?", (goal.id,))
+
+        step = scheduler.check_and_execute_due()[0]
+        self.assertEqual(step["status"], "BLOCKED")
+        self.assertEqual(step["result"]["block_reason"], "NO_PROGRESS")
+        self.assertEqual(self.goals.get(goal.id).last_error, CROSS_TURN_STALL_REASON)
+        self.assertEqual(scheduler.check_and_execute_due(), [])
+        self.assertEqual(len(run_turns), 2)
+
+        self.assertIsNotNone(self.goals.resume_contract(goal.id))
+        self.assertEqual(scheduler.check_and_execute_due()[0]["status"], "INCOMPLETE")
+        self.assertEqual(len(scope.get(key)["receipts"]), 1)
 
     def test_host_budget_checkpoint_requeues_without_exhausting_item_attempts(self):
         goal = self._contract(max_attempts=1)

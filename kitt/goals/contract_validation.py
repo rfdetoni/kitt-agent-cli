@@ -137,6 +137,12 @@ class ContractValidator:
                 + "\n[END ORIGINAL USER REQUEST]"
             )
 
+        criteria = list(getattr(item, "criteria", None) or [])
+        acceptance_criteria = (
+            "\n\nRequired acceptance criteria:\n"
+            + "\n".join(f"- {criterion}" for criterion in criteria)
+            if criteria else ""
+        )
         prompt = (
             "Independently validate the current contract item. Do not edit files and do not "
             "trust the executor's claim of success. Inspect the workspace with read-only tools "
@@ -149,6 +155,7 @@ class ContractValidator:
             + original_objective
             + "\n\nValidation request:\n"
             + item.validation_prompt
+            + acceptance_criteria
             + (
                 "\nFor the final item, FAIL if any requirement in the authoritative original "
                 "user request is omitted, contradicted, or unproven."

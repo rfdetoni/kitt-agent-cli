@@ -421,6 +421,68 @@ def _run_loop(loop: _ScriptedLoop):
     return events, loop.last_messages
 
 
+
+def test_tool_loop_compacts_old_output_below_window_pressure_without_losing_evidence():
+    from kitt.application.token_ledger import TokenLedger
+    from kitt.core.turn_processor import TurnProcessor
+    from kitt.domain.tokens import TokenCounter
+    from tests.test_tool_result_receipts import MemoryArtifacts
+
+    class ReceiptLoop(_ScriptedLoop):
+        workspace_id = "ws"
+        _fit_tool_output = TurnProcessor._fit_tool_output
+        _compact_consumed_tool_results = TurnProcessor._compact_consumed_tool_results
+
+        def __init__(self, script, store):
+            super().__init__(script)
+            self.registry.artifact_tools = None
+            self.artifact_store = store
+            self.ledger = TokenLedger()
+            self.dispatches = []
+
+        def _calibrated_token_ledger(self, *_args):
+            return self.ledger
+
+        def _stream_execution_response(self, client, messages, *args, **kwargs):
+            self.dispatches.append([dict(message) for message in messages])
+            yield from super()._stream_execution_response(client, messages, *args, **kwargs)
+
+    raw_output = "Report start\n" + ("build stdout with repeated test runner details\n" * 75) + "Report end"
+    diagnostic = "ImportError: widget builder is unavailable"
+    result = ToolResult(success=True, output=raw_output)
+    failure = ToolResult(success=False, output="Install the workspace build dependency.", error=diagnostic)
+    script = [({"argv": ["mvn", "verify", str(n)]}, failure if n == 1 else result) for n in range(11)]
+    store = MemoryArtifacts()
+    compact = ReceiptLoop(script, store)
+    baseline = ReceiptLoop(script, None)
+    _run_loop(baseline)
+    _run_loop(compact)
+
+    def peak_tokens(loop):
+        return max(
+            sum(TokenCounter.count_tokens(m["content"]) for m in dispatch)
+            for dispatch in loop.dispatches
+        )
+
+    assert compact.calls == baseline.calls == len(script)
+    assert len(compact.dispatches) == len(baseline.dispatches) == len(script) + 1
+    assert peak_tokens(baseline) < 0.65 * (32768 - 2048)
+    assert peak_tokens(compact) < peak_tokens(baseline) * 0.60
+    messages = compact.dispatches[-1]
+    assert messages[0] == {"role": "user", "content": "check"}
+    assert any(diagnostic in message["content"] for message in messages)
+    assert raw_output in messages[-1]["content"]
+    receipts = [
+        json.loads(message["content"].split("\n", 1)[1])
+        for message in messages if message["content"].startswith("[KITT TOOL RECEIPT]\n")
+    ]
+    assert len(receipts) >= 5
+    assert any("same_as" in receipt for receipt in receipts)
+    assert all(
+        receipt["status"] == "success" and raw_output in store.contents[receipt["artifact_id"]]
+        for receipt in receipts
+    )
+
 def test_loop_guard_redirects_once_on_second_failure_and_blocks_on_third():
     fail = ToolResult(success=False, output="", error="Exit code 2: No module named foo")
     loop = _ScriptedLoop([

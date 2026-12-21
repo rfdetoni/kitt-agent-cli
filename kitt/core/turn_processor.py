@@ -380,7 +380,11 @@ class TurnProcessor(
         )
         total = calls_compacted + results_compacted
         if total > 0:
-            messages[:] = candidate
+            # Keep the host-registered objects so the next round can recognise
+            # previous receipts and factor duplicate evidence across batches.
+            for original, compacted in zip(messages, candidate, strict=True):
+                if original.get("content") != compacted.get("content"):
+                    original["content"] = compacted["content"]
             safe_rt = getattr(getattr(self, "registry", None), "_safe_runtime_instance", None)
             guard = getattr(safe_rt, "retrieval_guard", None)
             if guard is not None and (

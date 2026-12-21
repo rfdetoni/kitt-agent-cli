@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import logging
+import sqlite3
+
+from kitt.core.progress_tracker import CROSS_TURN_STALL_REASON, CrossTurnProgress
 from kitt.core.turn_command import TurnCommand
 from kitt.domain.shell_facade import shell_wire_enabled
 from kitt.core.turn_events import (
@@ -25,6 +29,9 @@ from kitt.goals.step_verifier import GoalStepVerifier
 from kitt.security.context import ExecutionSecurityContext
 
 
+logger = logging.getLogger(__name__)
+
+
 class GoalStepExecutor:
     """Execute scheduler work through the canonical TurnProcessor policy path."""
 
@@ -34,6 +41,8 @@ class GoalStepExecutor:
     def _blocked_category(reason: str) -> str:
         """Classify host-owned block reasons without asking the model to authorize stopping."""
         value = str(reason or "")
+        if value == CROSS_TURN_STALL_REASON:
+            return "NO_PROGRESS"
         if (
             value.startswith("No progress:")
             or value.startswith("Host evidence does not satisfy")
@@ -120,6 +129,19 @@ class GoalStepExecutor:
         completion_key = contract_step.completion_key
         completion_state = contract_step.completion_state
         completion = self._completion_engine(runtime, step_goal)
+        # RuntimeStateStore scopes this key by workspace and conversation; only
+        # the active item of this goal can consume the previous turn's digests.
+        progress_key = f"goal.progress:{goal.id}"
+        previous_progress = state.get(progress_key) if contract_item is not None else None
+        progress_history = None
+        saved_receipts = None
+        if contract_item is not None:
+            if isinstance(previous_progress, dict) and previous_progress.get("item") == contract_item.id:
+                saved_receipts = previous_progress.get("receipts")
+            # Manual resume resets attempts and feedback. Do not let old
+            # digests reject a normal sanity check after operator intervention.
+            fresh_attempt = contract_item.attempts == 1 and contract_item.last_feedback is None
+            progress_history = CrossTurnProgress(None if fresh_attempt else saved_receipts)
 
         evidence_journal = (
             GoalEvidenceJournal(state, goal.id, contract_item.local_id)
@@ -162,6 +184,7 @@ class GoalStepExecutor:
             prompt=prompt,
             mode="auto",
             security_context=security,
+            progress_history=progress_history,
             explicit_files=set(inputs.get("explicit_files") or []),
             attachments=set(inputs.get("attachments") or []),
         )
@@ -191,7 +214,10 @@ class GoalStepExecutor:
             )
             if parallel is not None:
                 result.update({k: v for k, v in parallel.items() if k != "paths"})
-                current_review_paths.extend(parallel.get("paths") or [])
+                changed_paths = parallel.get("paths") or []
+                if changed_paths and progress_history is not None:
+                    progress_history.clear()
+                current_review_paths.extend(changed_paths)
             else:
                 for event in runtime.processor.run_turn(command):
                     publish_goal_progress(goal.id, event)
@@ -212,11 +238,18 @@ class GoalStepExecutor:
                         if event.success and paths:
                             current_review_paths.extend(paths)
                     elif isinstance(event, EditApplied):
-                        current_review_paths.extend(list(event.applied_files) + list(event.created_files))
+                        changed_paths = list(event.applied_files) + list(event.created_files)
+                        if changed_paths and progress_history is not None:
+                            progress_history.clear()
+                        current_review_paths.extend(changed_paths)
                     elif isinstance(event, MetricsRecorded):
                         result["tokens"] += event.input_tokens + event.output_tokens
                         result["cost"] += float(event.estimated_usd or 0.0)
                     elif isinstance(event, ApprovalRequired):
+                        if progress_history is not None:
+                            # A separate approved action can change host state
+                            # before the next model-controlled turn starts.
+                            progress_history.clear()
                         result.update(
                             status="WAITING_APPROVAL",
                             approval_id=event.approval_request_id,
@@ -268,6 +301,20 @@ class GoalStepExecutor:
                         )
         finally:
             state.delete(active_turn_key)
+            if progress_history is not None:
+                receipts = progress_history.snapshot()
+                if receipts != (saved_receipts or []):
+                    try:
+                        state.set(
+                            progress_key,
+                            {"item": contract_item.id, "receipts": receipts},
+                            ttl_seconds=86400,
+                            expected_value=previous_progress,
+                        )
+                    except (ValueError, sqlite3.Error):
+                        # This optimization must not discard real tool output or
+                        # replace the existing authoritative execution journal.
+                        logger.warning("Could not persist cross-turn progress for the current contract item")
 
         if result["status"] == "SUCCEEDED":
             verified_result = verifier.finalize(

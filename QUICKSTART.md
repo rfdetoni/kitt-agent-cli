@@ -111,6 +111,31 @@ model turn. It never starts or reconfigures the server. Client budgets of 8K, 32
 and 64K are separate from the server's actual context capacity. The manual
 `rustingstrata-live` workflow runs the same cases on a configured self-hosted runner.
 
+### Single small-model coding benchmark
+
+Run the edit, implementation, and host-validation scenarios against an
+already-running OpenAI-compatible server on loopback:
+
+```bash
+python benchmarks/small_model_e2e.py --live --model YOUR_LOCAL_MODEL_ID \
+  --base-url http://127.0.0.1:8080/v1 --context-window 8192
+```
+
+Use the advertised model ID, not a provider or router alias that can substitute
+another model. The benchmark pins every KITT client and completion request to
+that profile, disables provider failover and client retries, and does not load
+a model or alter server settings. Use a functional strong OS sandbox: the
+existing coding-trial harness requires failing tests at baseline and runs
+unchanged tests independently after the edit.
+
+The JSON report gives completion rate, wire calls (including same-model
+protocol negotiation), elapsed time and provider token usage when available.
+The validation case also accepts real host test feedback during the turn;
+`recovery_observed: false` can mean the first submitted edit already passed.
+Use the same model weights, quantization, server settings, client window and
+scenarios on both commits when comparing results. This is fixture evidence,
+not proof of general capability or of the server's actual model weights.
+
 ## 8. Accessibility
 
 - Keyboard navigation is the canonical interaction path.

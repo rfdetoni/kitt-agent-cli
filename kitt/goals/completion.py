@@ -3,6 +3,7 @@ from __future__ import annotations
 from kitt.adapters.providers.agent_contract import parse_structured_result, structured_result_instruction
 
 import hashlib
+import json
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -71,6 +72,18 @@ GOAL_RESULT_SCHEMA = {
     },
     "required": ["status", "criteria", "summary"],
 }
+
+
+_GOAL_RESULT_EXAMPLE = (
+    '{"status":"SUCCEEDED","criteria":[{"criterion":"exact criterion text above",'
+    '"satisfied":true,"evidence":"specific command/test/file/runtime evidence"}],'
+    '"summary":"concise completion summary"}'
+)
+
+_SHELL_GOAL_RESULT_EXAMPLE = json.dumps(
+    {"type": "final", "content": _GOAL_RESULT_EXAMPLE},
+    separators=(",", ":"),
+)
 
 
 class AutonomousCompletionEngine:
@@ -165,6 +178,8 @@ class AutonomousCompletionEngine:
                     "(exact criterion text, satisfied, host evidence) and "
                     "summary; use INCOMPLETE for anything not proven."
                 )
+                if shell_wire:
+                    delta.append("Shell final example: " + _SHELL_GOAL_RESULT_EXAMPLE)
             if gates:
                 delta.append(
                     "Quality gates rerun after this turn: "
@@ -228,7 +243,7 @@ class AutonomousCompletionEngine:
                     "Escalate diagnosis: inspect additional runtime evidence and delegate a focused diagnostic child task when child capability is available."
                 )
 
-        if criteria and not shell_wire:
+        if criteria:
             blocks.extend(
                 [
                     "",
@@ -236,15 +251,8 @@ class AutonomousCompletionEngine:
                     "one result object with fields status, criteria (array of objects) "
                     "and summary. Use the exact criterion text above for each criterion; "
                     "include all criteria and actual host evidence. Final example:",
-                    '{"status":"SUCCEEDED","criteria":[{"criterion":"exact criterion text above","satisfied":true,"evidence":"specific command/test/file/runtime evidence"}],"summary":"concise completion summary"}',
+                    _SHELL_GOAL_RESULT_EXAMPLE if shell_wire else _GOAL_RESULT_EXAMPLE,
                     "Use status INCOMPLETE and satisfied=false for any criterion that is not actually proven; KITT will iterate automatically. Do not substitute repeated final reports for available host tool actions.",
-                ]
-            )
-        elif criteria:
-            blocks.extend(
-                [
-                    "",
-                    'After running verification via shell, return {"type":"final","content":"<summary of changes and verified results>"}.',
                 ]
             )
 
@@ -429,8 +437,8 @@ class AutonomousCompletionEngine:
         feedback_parts = [verification.feedback] if verification.feedback else []
         if failed:
             feedback_parts.append(
-                "Host verification failed:\\n"
-                + "\\n".join(
+                "Host verification failed:\n"
+                + "\n".join(
                     f"- [{check.kind}] {check.name}: {_bounded(check.evidence, 3500)}"
                     for check in failed
                 )
@@ -448,7 +456,7 @@ class AutonomousCompletionEngine:
             False,
             score,
             combined,
-            "\\n\\n".join(part for part in feedback_parts if part),
+            "\n\n".join(part for part in feedback_parts if part),
             signature,
         )
 
@@ -459,9 +467,9 @@ class AutonomousCompletionEngine:
     ) -> CompletionVerification:
         evidence_items = list(getattr(report, "evidence", None) or [])
         feedback = str(getattr(report, "feedback", lambda: "")() or "").strip()
-        evidence = "\\n".join(str(item) for item in evidence_items if str(item).strip())
+        evidence = "\n".join(str(item) for item in evidence_items if str(item).strip())
         if feedback:
-            evidence = f"{evidence}\\n{feedback}".strip()
+            evidence = f"{evidence}\n{feedback}".strip()
         return self.include_checks(
             verification,
             [

@@ -17,6 +17,7 @@ from typing import Literal, Sequence
 
 from kitt.domain.maven import with_workspace_repository, workspace_maven_script
 from kitt.domain.shell_facade import shell_command_script
+from kitt.security.broker_client import EXEC_PREINSTALLED
 
 
 SandboxProfile = Literal[
@@ -300,12 +301,14 @@ class ExecutionSandbox:
     def _broker_plan(
         self, socket_path: str, profile: SandboxProfile,
         argv: Sequence[str], cwd: Path, timeout_seconds: int,
+        *, preinstalled_toolchain_only: bool = False,
     ) -> SandboxPlan:
         rel = cwd.relative_to(self.root)
         return SandboxPlan(
             argv=[
                 sys.executable, "-m", "kitt.security.autopilot_broker",
                 "client", json.dumps({
+                    "op": EXEC_PREINSTALLED if preinstalled_toolchain_only else "exec",
                     "argv": list(argv), "cwd": str(rel),
                     "timeout": int(timeout_seconds), "profile": profile,
                     "task_subdir": (
@@ -410,7 +413,9 @@ class ExecutionSandbox:
         # commands to language workers missing these OS tools.
         return default_image
 
-    def _ensure_toolchain_image(self, docker: str, image: str) -> None:
+    def _ensure_toolchain_image(
+        self, docker: str, image: str, *, preinstalled_toolchain_only: bool = False,
+    ) -> None:
         """Provision known worker images with trusted host commands on demand."""
         if image in self._docker_ready_images:
             return
@@ -423,6 +428,11 @@ class ExecutionSandbox:
                 stderr=subprocess.DEVNULL, timeout=5, check=False,
             )
             if inspect.returncode != 0:
+                if preinstalled_toolchain_only:
+                    raise SandboxUnavailable(
+                        f"Required Docker toolchain image {image} is not installed; "
+                        "preload it before offline verification."
+                    )
                 pull = subprocess.run(
                     [docker, "pull", image], stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -442,6 +452,7 @@ class ExecutionSandbox:
     def _docker_plan(
         self, docker: str, image: str, profile: SandboxProfile,
         argv: Sequence[str], cwd: Path,
+        *, preinstalled_toolchain_only: bool = False,
     ) -> SandboxPlan:
         """Run a workspace-scoped process without exposing Docker to the guest."""
         if any(char in str(self.root) for char in (",", ":")):
@@ -449,7 +460,10 @@ class ExecutionSandbox:
         relative_cwd = cwd.relative_to(self.root)
         selected_image = self._select_toolchain_image(image, argv, cwd)
         if selected_image != image:
-            self._ensure_toolchain_image(docker, selected_image)
+            self._ensure_toolchain_image(
+                docker, selected_image,
+                preinstalled_toolchain_only=preinstalled_toolchain_only,
+            )
         network_isolated = profile != "workspace-write+network"
         writable = profile != "read-only"
         wrapped = [
@@ -771,6 +785,7 @@ class ExecutionSandbox:
         require_strong: bool = False,
         autonomous_git_write: bool = False,
         prefer_docker_toolchain: bool = False,
+        preinstalled_toolchain_only: bool = False,
         timeout_seconds: int = 120,
     ) -> SandboxPlan:
         target = profile or self.default_profile
@@ -791,6 +806,12 @@ class ExecutionSandbox:
                 return [*argv[:2], workspace_maven_script(script, root)]
             return with_workspace_repository(argv, root)
 
+        def docker_plan(docker: tuple[str, str]) -> SandboxPlan:
+            return self._docker_plan(
+                *docker, target, sandbox_argv(Path("/workspace")), cwd_path,
+                preinstalled_toolchain_only=preinstalled_toolchain_only,
+            )
+
         isolated_task = (
             self.root.parent.name == ".autopilot-tasks"
             and re.fullmatch(r"[0-9a-f]{32}", self.root.name) is not None
@@ -804,16 +825,18 @@ class ExecutionSandbox:
                     )
                 return self._broker_plan(
                     broker, target, sandbox_argv(Path("/workspace")), cwd_path, timeout_seconds,
+                    preinstalled_toolchain_only=preinstalled_toolchain_only,
                 )
             docker = self._probe_docker()
             if docker is not None:
-                return self._docker_plan(docker[0], docker[1], target, sandbox_argv(Path("/workspace")), cwd_path)
+                return docker_plan(docker)
             raise SandboxUnavailable(
                 "Isolated transactions require Docker or a trusted Compose broker"
             )
         if broker is not None:
             return self._broker_plan(
                 broker, target, sandbox_argv(Path("/workspace")), cwd_path, timeout_seconds,
+                preinstalled_toolchain_only=preinstalled_toolchain_only,
             )
 
         # Development commands use their fixed Docker toolchain even when
@@ -824,7 +847,7 @@ class ExecutionSandbox:
             self._select_toolchain_image(docker[1], argv, cwd_path) != docker[1]
             or bool(os.environ.get("KITT_AUTOPILOT_IMAGE"))
         ):
-            return self._docker_plan(docker[0], docker[1], target, sandbox_argv(Path("/workspace")), cwd_path)
+            return docker_plan(docker)
 
         bwrap = self._probe_bwrap(network_isolated=target == "workspace-write")
         if bwrap is not None:
@@ -835,7 +858,7 @@ class ExecutionSandbox:
 
         docker = docker if docker is not None else self._probe_docker()
         if docker is not None:
-            return self._docker_plan(docker[0], docker[1], target, sandbox_argv(Path("/workspace")), cwd_path)
+            return docker_plan(docker)
 
         if require_strong:
             raise SandboxUnavailable(

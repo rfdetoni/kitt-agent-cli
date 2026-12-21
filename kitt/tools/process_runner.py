@@ -274,6 +274,7 @@ class ProcessRunner:
         require_strong_sandbox: bool = False,
         autonomous_git_write: bool = False,
         prefer_docker_toolchain: bool = False,
+        preinstalled_toolchain_only: bool = False,
     ) -> ProcessResult:
         if (not argv or not isinstance(argv[0], str) or not argv[0]
                 or not all(isinstance(x, str) and "\x00" not in x for x in argv)):
@@ -290,6 +291,7 @@ class ProcessRunner:
             require_strong=require_strong_sandbox,
             autonomous_git_write=autonomous_git_write,
             prefer_docker_toolchain=prefer_docker_toolchain,
+            preinstalled_toolchain_only=preinstalled_toolchain_only,
             timeout_seconds=timeout_seconds,
         )
 

@@ -261,6 +261,8 @@ class ContractPlanner:
             "Do not add dependencies on optional tasks to FINAL. "
             "Check ids must come from the host list below; select relevant compile/test "
             "checks when available and do not invent a check for unsupported language builds. "
+            "Use check_ids alone for requirements fully proved by those checks (for example compiling); "
+            "do not duplicate them as prose criteria. Preserve every other requirement as an explicit criterion. "
             "When a compiler/guest Oracle is missing, preserve the item as BLOCKED_ENV "
             "with a concrete reproducible validation plan, not DONE. "
             "Explicit user-requested deliverables such as Ghidra pseudocode/decompiled C and named output folders are mandatory, not optional feasibility-only work. "

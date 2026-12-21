@@ -9,7 +9,10 @@ from urllib.parse import urlsplit
 
 from kitt.security.context import ExecutionSecurityContext
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
-from kitt.domain.shell_facade import is_readonly_shell_script
+from kitt.domain.maven import invokes_maven, is_maven_validation
+from kitt.domain.shell_facade import (
+    is_readonly_shell_script, readonly_shell_progress_key, shell_command_script,
+)
 from kitt.prompts import HOST_MESSAGE_MARKER
 
 
@@ -291,7 +294,7 @@ def _shell_script_from_args(tool_args: object) -> str | None:
     if not isinstance(tool_args, dict):
         return None
     if "operation" in tool_args:
-        if tool_args.get("operation") != "process.run":
+        if tool_args.get("operation") not in {"process.run", "sandbox.run"}:
             return None
         args = tool_args.get("arguments")
     else:
@@ -385,15 +388,69 @@ def _tool_failure_error_fingerprint(
         else tool_args
     )
     executable = ""
-    if operation in {"process.run", "run_command"} and isinstance(source_args, dict):
+    scope = ""
+    if operation in {"process.run", "sandbox.run", "run_command"} and isinstance(source_args, dict):
         argv = source_args.get("argv")
         command = source_args.get("command")
-        if isinstance(argv, list) and argv:
-            executable = str(argv[0]).strip().casefold()
+        scope = _canonical_tool_args({
+            "cwd": source_args.get("cwd") or ".",
+            "network": source_args.get("network", False),
+        })
+        is_maven = False
+        if isinstance(argv, list) and argv and all(isinstance(arg, str) for arg in argv):
+            executable = argv[0].rsplit("/", 1)[-1].casefold()
+            is_maven = invokes_maven(argv) or is_maven_validation(argv, shell_command_script(argv))
+            if is_maven:
+                executable = "maven"
         elif isinstance(command, str) and command.strip():
             executable = command.strip().split(None, 1)[0].casefold()
-    raw = f"{operation}\0{executable}\0{diag}"
+        streams = _process_failure_diagnostic(output, maven=is_maven)
+        if streams:
+            diag += "\0" + streams
+        elif diag.casefold() == "sandbox command failed; examine returncode and stderr":
+            # This wrapper alone says nothing about the underlying failure.
+            return None
+    raw = f"{operation}\0{executable}\0{scope}\0{diag}"
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _process_failure_diagnostic(output: object, *, maven: bool) -> str:
+    payload = output
+    if isinstance(payload, str) and payload.startswith("{"):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            pass
+    if isinstance(payload, dict) and {"stdout", "stderr"} & payload.keys():
+        # Check both streams regardless of whether the command used 2>&1.
+        output = "\n".join(str(payload.get(name) or "") for name in ("stdout", "stderr"))
+    result = _normalize_volatile_ids(normalize_failure_diagnostic(output))
+    if maven:
+        errors = [
+            line.strip() for line in result.splitlines()
+            if line.strip().startswith("[ERROR]") and line.strip() != "[ERROR]"
+        ]
+        if errors:
+            return "\n".join(errors)
+    return result
+
+
+def _cross_turn_stalled(cmd, name: str, args: object, arguments_digest: str, result, outcome: str | None) -> bool:
+    history = cmd.progress_history
+    if history is None or result.metadata.get("replayed_execution"):
+        return False
+    error = str(result.error or "")
+    if not result.success and (
+        "Execution denied by PolicyEngine" in error
+        or _nonretryable_host_environment_failure(name, args, error)
+    ):
+        return False
+    action = hashlib.sha256(f"{name}\0{arguments_digest}".encode()).hexdigest()
+    failure = (
+        None if result.success
+        else _tool_failure_error_fingerprint(name, args, error=error, output=result.output)
+    )
+    return history.observe(cmd.turn_id, action, outcome, failure)
 
 
 def _stuck_sequence(fingerprints: list[str]) -> bool:
@@ -487,9 +544,11 @@ def _dedup_shell_read_output(
     seen_shell_reads: dict | None,
 ) -> str:
     """Replace repeated identical read-only shell outputs within the same turn."""
-    if seen_shell_reads is None or len(output_str) <= 300 or not is_readonly_shell_script(script, for_progress=True):
+    if seen_shell_reads is None or len(output_str) <= 300:
         return output_str
-    key = " ".join(script.split())
+    key = readonly_shell_progress_key(script)
+    if key is None:
+        return output_str
     digest = hashlib.sha256(_normalize_volatile_ids(output_str).encode("utf-8", errors="replace")).hexdigest()
     prev = seen_shell_reads.get(key)
     if prev is not None and prev[0] == digest:
@@ -507,18 +566,20 @@ def _observational_fingerprint(
     output: object,
 ) -> str | None:
     operation = _runtime_operation_name(tool_name, tool_args)
-    if operation == "process.run":
-        script = _shell_script_from_args(tool_args)
-        if script is not None and is_readonly_shell_script(script, for_progress=True):
-            raw = "process.run.ro\0" + " ".join(script.split()) + "\0" + _normalize_volatile_ids(str(output or ""))
-            return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
-        return None
-    if operation not in _OBSERVATIONAL_ACTIONS:
-        return None
     source_args = (
         tool_args.get("arguments", {}) if tool_name == "kitt_runtime" and isinstance(tool_args, dict)
         else tool_args
     )
+    if operation in {"process.run", "sandbox.run", "run_command"}:
+        script = _shell_script_from_args(tool_args)
+        tokens = readonly_shell_progress_key(script) if script is not None else None
+        if tokens is not None:
+            cwd = (source_args.get("cwd") or ".") if isinstance(source_args, dict) else "."
+            raw = f"{operation}.ro\0{cwd}\0{tokens!r}\0{_normalize_volatile_ids(str(output or ''))}"
+            return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+        return None
+    if operation not in _OBSERVATIONAL_ACTIONS:
+        return None
     raw = (
         operation
         + "\0"

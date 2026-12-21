@@ -20,7 +20,9 @@ from typing import Any
 from kitt.security.execution_sandbox import ExecutionSandbox, _TOOLCHAIN_IMAGES
 from kitt.tools.process_runner import ProcessRunner
 
-from kitt.security.broker_client import MAX_MESSAGE, MAX_OUTPUT, SOCKET_ENV, PROFILES, send
+from kitt.security.broker_client import (
+    EXEC_PREINSTALLED, MAX_MESSAGE, MAX_OUTPUT, PROFILES, SOCKET_ENV, send,
+)
 
 
 def _check_command(command: Any) -> list[str]:
@@ -116,7 +118,8 @@ class DockerBroker:
         return "kitt-autopilot-" + hashlib.sha256(value.encode()).hexdigest()[:24]
 
     def _worker(self, image: str, profile: str,
-                task_subdir: str | None = None) -> str:
+                task_subdir: str | None = None,
+                *, preinstalled_toolchain_only: bool = False) -> str:
         if image not in self.allowed_images or profile not in PROFILES:
             raise PermissionError("unapproved worker image or sandbox profile")
         if profile == "workspace-write+network" and not self.allow_network:
@@ -125,6 +128,11 @@ class DockerBroker:
         name = self._worker_name(image, profile, task_subdir)
         inspected = self._call(["image", "inspect", image, "--format", "{{.Id}}"])
         if inspected.returncode != 0:
+            if preinstalled_toolchain_only:
+                raise RuntimeError(
+                    f"Required Docker toolchain image {image} is not installed; "
+                    "preload it before offline verification."
+                )
             if image not in _TOOLCHAIN_IMAGES.values():
                 raise RuntimeError("operator must pre-pull the base broker image")
             pulled = self._call(["pull", image], timeout=600)
@@ -188,7 +196,9 @@ class DockerBroker:
                                launched.stderr.decode(errors="replace")[-350:])
         return name
 
-    def execute(self, request: dict[str, Any]) -> dict[str, Any]:
+    def execute(
+        self, request: dict[str, Any], *, preinstalled_toolchain_only: bool = False,
+    ) -> dict[str, Any]:
         profile = request.get("profile")
         if profile not in PROFILES:
             raise PermissionError("sandbox profile not delegated")
@@ -206,7 +216,9 @@ class DockerBroker:
         with self._lock_guard:
             worker_lock = self._worker_locks.setdefault(name, threading.Lock())
         with worker_lock:
-            name = self._worker(image, profile, task_subdir)
+            name = self._worker(
+                image, profile, task_subdir, preinstalled_toolchain_only=preinstalled_toolchain_only,
+            )
             # The model supplies argv and relative cwd, never Docker arguments.
             command = [
                 self.docker, "exec", "-w", str(PurePosixPath("/workspace") / cwd),
@@ -237,8 +249,10 @@ class BrokerHandler(socketserver.StreamRequestHandler):
                 raise ValueError("request must be object")
             if data.get("op") == "ping":
                 answer = {"returncode": 0, "stdout": "pong", "stderr": ""}
-            elif data.get("op") == "exec":
-                answer = self.server.broker.execute(data)
+            elif data.get("op") in ("exec", EXEC_PREINSTALLED):
+                answer = self.server.broker.execute(
+                    data, preinstalled_toolchain_only=data["op"] == EXEC_PREINSTALLED,
+                )
             else:
                 raise ValueError("unrecognized broker action")
         except Exception as exc:
@@ -290,7 +304,7 @@ def main() -> int:
     if not options.payload or len(options.payload) > MAX_MESSAGE:
         return 125
     payload = json.loads(options.payload)
-    payload["op"] = "exec"
+    payload["op"] = EXEC_PREINSTALLED if payload.get("op") == EXEC_PREINSTALLED else "exec"
     response = send(socket_path, payload, timeout=float(payload.get("timeout", 120)) + 15)
     sys.stdout.write(str(response.get("stdout", "")))
     sys.stderr.write(str(response.get("stderr", "")))

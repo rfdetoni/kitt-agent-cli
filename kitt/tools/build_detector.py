@@ -215,13 +215,13 @@ class BuildDetector:
                 steps.append(
                     VerificationStep(
                         "java.compile",
-                        [mvn, "-q", "-DskipTests", "compile"],
+                        [mvn, "-o", "-q", "-DskipTests", "compile"],
                         180,
                         "compile",
                     )
                 )
                 steps.append(
-                    VerificationStep("java.tests", [mvn, "-q", "test"], 240)
+                    VerificationStep("java.tests", [mvn, "-o", "-q", "test"], 240)
                 )
             elif any(
                 (self.root_path / name).exists()

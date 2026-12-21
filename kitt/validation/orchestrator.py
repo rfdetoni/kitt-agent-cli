@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from kitt.domain.maven import invokes_maven, maven_environment_blocker
+from kitt.security.execution_sandbox import SandboxUnavailable
 from kitt.settings.runtime_flags import verification_full_enabled
 from kitt.tools.build_detector import BuildDetector, VerificationStep
 from kitt.validation.contract import VerificationContractManager
@@ -25,6 +27,7 @@ class VerificationStepResult:
     returncode: int | None = None
     output: str = ""
     status: str = ""
+    failure_kind: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -35,6 +38,7 @@ class VerificationStepResult:
             "status": self.status or ("PASS" if self.passed else "FAIL"),
             "returncode": self.returncode,
             "output": self.output[:4000],
+            **({"failure_kind": self.failure_kind} if self.failure_kind else {}),
         }
 
 
@@ -232,6 +236,7 @@ class VerificationOrchestrator:
 
         step_results: list[VerificationStepResult] = []
         for step in plan:
+            is_maven = invokes_maven(step.argv)
             if self.authorize_step is not None:
                 try:
                     decision = str(self.authorize_step(step) or "DENY").upper()
@@ -263,10 +268,20 @@ class VerificationOrchestrator:
                         status=status,
                         checked_paths=unique,
                     )
+            failure_kind = None
             try:
+                # Maven may execute project plugins and populate its cache.
+                # Use the same confined workspace writer/cache as process.run,
+                # never the runner's implicit full-access default.
                 result = self.process_runner.run(
                     step.argv,
                     timeout_seconds=step.timeout_seconds,
+                    **({
+                        "sandbox_profile": "workspace-write",
+                        "require_strong_sandbox": True,
+                        "prefer_docker_toolchain": True,
+                        "preinstalled_toolchain_only": True,
+                    } if is_maven else {}),
                     **({"cancellation": cancellation} if cancellation is not None else {}),
                 )
                 returncode = int(getattr(result, "returncode", 1))
@@ -275,8 +290,32 @@ class VerificationOrchestrator:
                 passed = returncode == 0 and not timed_out and not cancelled
                 stdout = str(getattr(result, "stdout", "") or "")
                 stderr = str(getattr(result, "stderr", "") or "")
-                output = (stderr or stdout or "").strip()[:4000]
+                output = (stderr or stdout).strip()[:4000]
                 status = "TIMED_OUT" if timed_out else ("CANCELLED" if cancelled else ("PASS" if passed else "FAIL"))
+                if is_maven and status == "FAIL":
+                    # Maven often emits build errors on stdout, even when the
+                    # JVM also writes warnings to stderr.
+                    raw_output = "\n".join(part.strip() for part in (stdout, stderr) if part.strip())
+                    blocker = maven_environment_blocker(
+                        raw_output,
+                        network_isolated=bool(getattr(result, "sandbox_network_isolated", False)),
+                    )
+                    output = raw_output[:4000]
+                    if blocker is not None:
+                        failure_kind, hint = blocker
+                        status = "UNAVAILABLE"
+                        output = f"{hint}\n{output}"[:4000]
+            except SandboxUnavailable as exc:
+                returncode = None
+                passed = False
+                status = "UNAVAILABLE"
+                failure_kind = "MAVEN_SANDBOX_UNAVAILABLE" if is_maven else None
+                hint = (
+                    "Maven verification needs a network-isolated workspace sandbox. "
+                    "Configure a supported worker, then retry. "
+                    if is_maven else ""
+                )
+                output = f"{hint}{exc}"[:4000]
             except Exception as exc:
                 returncode = None
                 passed = False
@@ -291,6 +330,7 @@ class VerificationOrchestrator:
                 returncode,
                 output,
                 status,
+                failure_kind,
             )
             step_results.append(step_result)
             if not passed:

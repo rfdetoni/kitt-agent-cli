@@ -46,7 +46,7 @@ def test_direct_maven_cache_is_inside_existing_writable_workspace(
         monkeypatch.setattr(sandbox, "_probe_bwrap", lambda **kw: ("/usr/bin/bwrap", (0, 12, 0)))
     else:
         monkeypatch.setattr(sandbox, "_probe_docker", lambda: ("/usr/bin/docker", "fixture"))
-        monkeypatch.setattr(sandbox, "_ensure_toolchain_image", lambda *_: None)
+        monkeypatch.setattr(sandbox, "_ensure_toolchain_image", lambda *_, **kw: None)
     plan = sandbox.plan(["mvn", "-o", "test"], workspace, profile="workspace-write", require_strong=True)
     ro = sandbox.plan(["mvn", "-o", "test"], workspace, profile="read-only", require_strong=True)
     try:
@@ -99,3 +99,162 @@ def test_echo_of_command_is_not_evidence_of_validation():
     assert not is_validation_process(["sh", "-c", "cat > README <<'EOF'\nmvn test\nEOF"])
     assert is_validation_process(["sh", "-c", "export JAVA_HOME=/opt/jdk\nmvn -B -q test"])
     assert is_validation_process(["sh", "-c", "cd module && ./mvnw -DskipTests compile"])
+
+
+@pytest.mark.parametrize("backend", ["bubblewrap", "docker", "broker"])
+def test_host_verifier_uses_same_offline_cache_for_compile_and_tests(backend, tmp_path, monkeypatch):
+    import json
+
+    from kitt.tools.process_runner import ProcessRunner
+    from kitt.validation.orchestrator import VerificationOrchestrator
+
+    (tmp_path / "pom.xml").write_text("<project/>", encoding="utf-8")
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+    sandbox = ExecutionSandbox(tmp_path, auto_detect=False)
+    if backend == "bubblewrap":
+        monkeypatch.setattr(sandbox, "_probe_bwrap", lambda **kw: ("/usr/bin/bwrap", (0, 12, 0)))
+    if backend == "docker":
+        monkeypatch.delenv("KITT_AUTOPILOT_IMAGE", raising=False)
+        monkeypatch.setattr(sandbox, "_probe_bwrap", lambda **kw: ("/usr/bin/bwrap", (0, 12, 0)))
+        monkeypatch.setattr(sandbox, "_probe_docker", lambda: ("/usr/bin/docker", "fixture"))
+
+        def check_preinstalled(docker, image, *, preinstalled_toolchain_only):
+            assert docker == "/usr/bin/docker"
+            assert image == "maven:latest"
+            assert preinstalled_toolchain_only
+
+        monkeypatch.setattr(sandbox, "_ensure_toolchain_image", check_preinstalled)
+    if backend == "broker":
+        monkeypatch.setattr(sandbox, "_probe_broker", lambda: "/run/kitt-test.sock")
+
+    executed = []
+
+    def popen(argv, **kwargs):
+        import io
+
+        executed.append(argv)
+        return SimpleNamespace(
+            poll=lambda: 0, wait=lambda: 0, returncode=0,
+            stdout=io.BytesIO(b"real host check result"),
+            stderr=io.BytesIO(),
+        )
+
+    monkeypatch.setattr("kitt.tools.process_runner.subprocess.Popen", popen)
+    report = VerificationOrchestrator(
+        tmp_path, ProcessRunner(str(tmp_path), sandbox=sandbox)
+    ).verify(["pom.xml"], force_full=True)
+
+    assert report.ok, report.failure_message()
+    assert [step.name for step in report.steps] == ["java.compile", "java.tests"]
+    assert len(executed) == 2
+    if backend == "bubblewrap":
+        assert all("--unshare-net" in command for command in executed)
+        maven_commands = [command[command.index("--") + 1:] for command in executed]
+        cache = tmp_path / MAVEN_CACHE_DIR / "repository"
+    elif backend == "docker":
+        assert all(command[command.index("--network") + 1] == "none" for command in executed)
+        maven_commands = [command[command.index("/usr/bin/env") + 2:] for command in executed]
+        cache = Path("/workspace") / MAVEN_CACHE_DIR / "repository"
+    else:
+        requests = [json.loads(command[-1]) for command in executed]
+        assert all(request["profile"] == "workspace-write" for request in requests)
+        assert all(request["op"] == "exec-preinstalled" for request in requests)
+        maven_commands = [request["argv"] for request in requests]
+        cache = Path("/workspace") / MAVEN_CACHE_DIR / "repository"
+    assert maven_commands == [
+        ["mvn", f"-Dmaven.repo.local={cache}", "-o", "-q", "-DskipTests", "compile"],
+        ["mvn", f"-Dmaven.repo.local={cache}", "-o", "-q", "test"],
+    ]
+
+
+@pytest.mark.parametrize(("stdout", "kind", "guidance"), [
+    ("[ERROR] Cannot access central in offline mode (Maven)",
+     "MAVEN_DEPENDENCIES_UNAVAILABLE", "approved network-enabled Maven run"),
+    (r"[ERROR] java.nio.file.AccessDeniedException: C:\home\.m2\repository",
+     "MAVEN_CACHE_UNWRITABLE", ".kitt-maven-cache/repository"),
+    ("[ERROR] Fatal error compiling: error: release version 25 not supported",
+     "MAVEN_JDK_UNAVAILABLE", "do not change the project's Java version"),
+    ("bwrap: execvp mvn: No such file or directory",
+     "MAVEN_EXECUTABLE_UNAVAILABLE", "Install Maven in the active sandbox worker"),
+])
+def test_host_verifier_keeps_maven_blocker_and_real_exit_status(
+    tmp_path, monkeypatch, stdout, kind, guidance,
+):
+    from kitt.validation.orchestrator import VerificationOrchestrator
+
+    (tmp_path / "pom.xml").write_text("<project/>", encoding="utf-8")
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(
+            returncode=1, stdout=stdout, stderr="JVM warning", sandbox_network_isolated=True,
+        )
+
+    report = VerificationOrchestrator(
+        tmp_path, SimpleNamespace(run=run)
+    ).verify(["pom.xml"], force_full=True)
+
+    assert not report.ok
+    assert report.status == "UNAVAILABLE"
+    assert report.command_returncode == 1
+    assert len(calls) == 1
+    assert report.as_dict()["steps"][0]["failure_kind"] == kind
+    assert guidance in report.failure_message()
+    assert stdout in report.command_output
+
+
+def test_host_verifier_never_falls_back_to_unconfined_maven(tmp_path, monkeypatch):
+    from kitt.tools.process_runner import ProcessRunner
+    from kitt.validation.orchestrator import VerificationOrchestrator
+
+    (tmp_path / "pom.xml").write_text("<project/>", encoding="utf-8")
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+    sandbox = ExecutionSandbox(tmp_path, auto_detect=False)
+    calls = []
+
+    def popen(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("The verifier must not start an unconfined Maven process")
+
+    monkeypatch.setattr("kitt.tools.process_runner.subprocess.Popen", popen)
+    report = VerificationOrchestrator(
+        tmp_path, ProcessRunner(str(tmp_path), sandbox=sandbox)
+    ).verify(["pom.xml"], force_full=True)
+
+    assert not report.ok
+    assert report.status == "UNAVAILABLE"
+    assert report.as_dict()["steps"][0]["failure_kind"] == "MAVEN_SANDBOX_UNAVAILABLE"
+    assert "Configure a supported worker" in report.failure_message()
+    assert calls == []
+
+
+def test_host_verifier_does_not_download_missing_preferred_docker_image(
+    tmp_path, monkeypatch,
+):
+    from kitt.tools.process_runner import ProcessRunner
+    from kitt.validation.orchestrator import VerificationOrchestrator
+
+    (tmp_path / "pom.xml").write_text("<project/>", encoding="utf-8")
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+    monkeypatch.delenv("KITT_AUTOPILOT_IMAGE", raising=False)
+    sandbox = ExecutionSandbox(tmp_path, auto_detect=False)
+    monkeypatch.setattr(sandbox, "_probe_bwrap", lambda **kw: ("/usr/bin/bwrap", (0, 12, 0)))
+    monkeypatch.setattr(sandbox, "_probe_docker", lambda: ("/usr/bin/docker", "fixture"))
+    actions = []
+
+    def docker(argv, **kwargs):
+        actions.append(argv)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr("kitt.security.execution_sandbox.subprocess.run", docker)
+    report = VerificationOrchestrator(
+        tmp_path, ProcessRunner(str(tmp_path), sandbox=sandbox)
+    ).verify(["pom.xml"], force_full=True)
+
+    assert not report.ok
+    assert report.as_dict()["steps"][0]["failure_kind"] == "MAVEN_SANDBOX_UNAVAILABLE"
+    assert "preload it before offline verification" in report.failure_message()
+    assert len(actions) == 1
+    assert actions[0][:4] == ["/usr/bin/docker", "image", "inspect", "maven:latest"]

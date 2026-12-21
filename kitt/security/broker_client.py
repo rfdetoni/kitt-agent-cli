@@ -5,6 +5,9 @@ import socket
 from typing import Any
 
 
+# A distinct operation fails closed on older brokers; a flag on the
+# existing "exec" operation could be ignored and allow an image pull.
+EXEC_PREINSTALLED = "exec-preinstalled"
 MAX_MESSAGE = 131072
 MAX_OUTPUT = 262144
 SOCKET_ENV = "KITT_SANDBOX_BROKER_SOCKET"

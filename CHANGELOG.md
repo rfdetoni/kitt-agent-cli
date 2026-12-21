@@ -1,5 +1,13 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.5.4 — small-model autonomy and host verification
+
+- Keep autonomous Maven verification offline in a strong workspace sandbox and reuse the same writable cache as manual agent tool runs. Distinguish missing dependencies, JDK, Maven, and worker failures from code failures.
+- Carry scoped no-progress evidence across autonomous retries and stop repeated probes without preventing fresh evidence or legitimate changes.
+- Verify deterministic goal checks from actual host results instead of asking the executor to duplicate them in a structured report. Preserve strict semantic criteria and real multiline diagnostics.
+- Reduce repeated tool output in prompts with recoverable receipts, preserving the latest failure and avoiding extra model calls.
+- Add an opt-in, single-local-model benchmark with independent checks for editing, implementation, and validation recovery.
+
 ## 2.5.3 — shell progress and Maven validation fixes
 
 - Stop unchanged shell discovery loops, including reads with merged stderr.

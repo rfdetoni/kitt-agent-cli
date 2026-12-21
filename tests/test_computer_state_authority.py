@@ -12,7 +12,7 @@ def test_generic_state_cannot_access_operator_runtime_binding_or_checkpoints(tmp
     try:
         caps = {CAP_REPO_READ, CAP_REPO_WRITE}
         for key in ("conversation.runtime.binding", "conversation.runtime.config",
-                    "program-session:default"):
+                    "program-session:default", "goal.progress:current-goal"):
             store.set(key, {"trusted": True})
             for operation in ("state.get", "state.set"):
                 result = runtime.execute(operation, {"key": key, "value": {"trusted": False}},

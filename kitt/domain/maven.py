@@ -65,14 +65,50 @@ def workspace_maven_script(script: str, root: Path) -> str:
 def maven_environment_blocker(output: str, *, network_isolated: bool) -> tuple[str, str] | None:
     """Explain Maven environmental failures without treating output as a pass."""
     lower = output.casefold()
-    if (".m2/" in lower or MAVEN_CACHE_DIR in lower) and any(text in lower for text in (
-        "read-only file system", "sistema de arquivos somente para leitura",
-        "accessdeniedexception", "permission denied",
-    )):
+    path_text = lower.replace("\\", "/")
+    if (
+        ("required docker toolchain image " in lower and "preload it" in lower)
+        or "unrecognized broker action" in lower
+    ):
+        return (
+            "MAVEN_SANDBOX_UNAVAILABLE",
+            "Offline Maven verification requires a preinstalled Docker worker image "
+            "and, when using the broker, a broker version that supports offline verification. "
+            "Prepare the worker, then retry.",
+        )
+    if (
+        "could not create local repository" in lower
+        or ((".m2/" in path_text or MAVEN_CACHE_DIR in path_text) and any(
+            text in lower for text in (
+                "read-only file system", "sistema de arquivos somente para leitura",
+                "accessdeniedexception", "permission denied",
+            )
+        ))
+    ):
         return (
             "MAVEN_CACHE_UNWRITABLE",
-            "Maven could not write its repository. Run mvn or ./mvnw as a standalone "
-            "command to use the workspace cache; do not modify ~/.m2 or read its settings.xml.",
+            "Maven could not write its repository. Use a standalone mvn or ./mvnw "
+            "command and ensure .kitt-maven-cache/repository is writable inside the workspace. "
+            "Do not modify ~/.m2 or read its settings.xml.",
+        )
+    if re.search(
+        r"(?:execvp [^\s]*mvnw?(?:\.cmd)?: (?:no such file or directory|permission denied)"
+        r"|(?<!\S)[\"']?[^\s\"']*mvnw?(?:\.cmd)?[\"']?: (?:command )?not found)",
+        lower,
+    ):
+        return (
+            "MAVEN_EXECUTABLE_UNAVAILABLE",
+            "Install Maven in the active sandbox worker, or provide an executable Maven wrapper "
+            "with its distribution already provisioned.",
+        )
+    if any(text in lower for text in (
+        "java_home is not defined correctly", "java_home is not set",
+        "no compiler is provided in this environment", "invalid target release",
+    )) or re.search(r"release version \S+ not supported", lower):
+        return (
+            "MAVEN_JDK_UNAVAILABLE",
+            "Maven needs the project's JDK in the active sandbox worker. "
+            "Select a compatible JDK; do not change the project's Java version to pass verification.",
         )
     if network_isolated and any(text in lower for text in (
         "in offline mode", "unknownhostexception", "temporary failure in name resolution",

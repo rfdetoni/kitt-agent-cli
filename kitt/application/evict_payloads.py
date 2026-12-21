@@ -18,6 +18,55 @@ _SUFFIX_MARKER = "\nIf the user's request is now satisfied"
 _RESULT_RECEIPT = "[KITT TOOL RECEIPT]\n"
 
 
+def select_economy_tool_receipts(
+    messages: Sequence[dict[str, Any]],
+    consumed_results: Sequence[dict[str, Any]],
+    *,
+    min_tokens: int,
+    output_budget: int,
+) -> list[dict[str, Any]]:
+    """Batch older tool payloads without consuming the model's context ceiling.
+
+    Only results registered by the host and already delivered to the model are
+    considered. Keep the last two verbatim and the latest host error actionable.
+    Existing receipts can seed factoring without counting against the budget.
+    """
+    if len(consumed_results) <= 2:
+        return []
+    active_ids = {id(message) for message in messages}
+    active_results = [message for message in consumed_results if id(message) in active_ids]
+    latest_error = next(
+        (
+            message for message in reversed(active_results)
+            if _host_result_status(str(message.get("content") or "")) == "error"
+        ),
+        None,
+    )
+    older = [message for message in active_results[:-2] if message is not latest_error]
+    total = 0
+    for message in older:
+        content = str(message.get("content") or "")
+        if not content.startswith(_RESULT_RECEIPT):
+            tokens = TokenCounter.count_tokens(content)
+            if tokens >= min_tokens:
+                total += tokens
+            if total >= output_budget:
+                return older
+    return []
+
+
+def _host_result_status(content: str) -> str:
+    # Read the fixed host header only; stdout can contain lookalike markers.
+    lines = content[:512].split("\n", 3)
+    if lines and lines[0] == HOST_MESSAGE_MARKER:
+        lines = lines[1:]
+    if len(lines) > 1 and lines[0].endswith(_HOST_RESULT_MARKER):
+        status = lines[1].removeprefix("HOST_STATUS: ")
+        if lines[1] != status and status in {"success", "error"}:
+            return status
+    return ""
+
+
 def _excerpt(value: str, max_chars: int) -> str:
     compact = " ".join(value.split())
     if len(compact) <= max_chars:
@@ -198,10 +247,13 @@ def compact_consumed_tool_results(
         receipt = {"tool": tool_name, "sha256": digest,
             "artifact_id": "art_" + "0" * 32,
             "recover": (
-                "Original output retained by host; re-run targeted shell read if needed"
+                "Original output retained by host"
                 if shell_wire
                 else "artifacts.hydrate"
             )}
+        status = _host_result_status(content)
+        if status:
+            receipt["status"] = status
         if identity in seen:
             receipt["same_as"] = seen[identity]
         else:

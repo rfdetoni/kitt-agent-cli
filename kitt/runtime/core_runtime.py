@@ -3200,10 +3200,11 @@ class SafeRuntime:
     @staticmethod
     def _is_operator_state_key(key: str) -> bool:
         # Runtime bindings/configuration, autopilot verification, revision refs,
-        # review records and program checkpoints have their own authority rules.
+        # review records, goal progress and program checkpoints have their own authority rules.
         return key.startswith((
             "conversation.runtime.",
             "program-session:",
+            "goal.progress:",
             "autopilot.",
             "revision-ref:",
             "workspace.review.",

@@ -6,6 +6,7 @@ from kitt.core.turn_tool_helpers import (
     _nonretryable_host_environment_failure,
     _stuck_sequence,
     _tool_stall_fingerprint,
+    _tool_failure_error_fingerprint,
 )
 
 
@@ -67,6 +68,26 @@ class HostEnvironmentBlockerTests(unittest.TestCase):
             instruction = _tool_feedback_suffix(0, 1, operation)
             self.assertIn("A requested write still requires confirmed host mutation", instruction)
             self.assertIn("requires confirmed host mutation", instruction)
+
+    def test_maven_failure_digest_uses_actual_diagnostic_and_command_scope(self):
+        import json
+
+        def fingerprint(script, diagnostic, *, cwd=".", network=False, merge=False):
+            return _tool_failure_error_fingerprint(
+                "kitt_runtime", {"operation": "process.run", "arguments": {
+                    "argv": ["sh", "-c", script], "cwd": cwd, "network": network,
+                }},
+                error="Sandbox command failed; examine returncode and stderr",
+                output=json.dumps({"stdout" if merge else "stderr": diagnostic}),
+            )
+
+        missing = "[ERROR] Could not resolve dependency example:a:4.1.2"
+        same = fingerprint("mvn -q compile", missing)
+        self.assertEqual(same, fingerprint("mvn compile -DskipTests 2>&1", "[INFO] scanning\n" + missing, merge=True))
+        self.assertNotEqual(same, fingerprint("mvn -q compile", missing.replace("4.1.2", "4.1.3")))
+        self.assertNotEqual(same, fingerprint("mvn -q compile", missing, cwd="module"))
+        self.assertNotEqual(same, fingerprint("mvn -q compile", missing, network=True))
+        self.assertIsNone(fingerprint("mvn -q compile", ""))
 
     def test_other_failures_can_be_replanned_or_retried(self):
         self.assertFalse(_nonretryable_host_environment_failure(

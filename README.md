@@ -1,6 +1,6 @@
 # K.I.T.T. Agent CLI
 
-Versão **2.5.3**. Documentação de instalação, arquitetura, configuração e uso. Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico de versões e [integrações opcionais](docs/OPTIONAL_AGENT_ECOSYSTEM.md) para ferramentas externas.
+Versão **2.5.4**. Documentação de instalação, arquitetura, configuração e uso. Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico de versões e [integrações opcionais](docs/OPTIONAL_AGENT_ECOSYSTEM.md) para ferramentas externas.
 
 O runtime lean usa um contrato fixo, receipts recuperáveis e skills sob demanda.
 No benchmark local determinístico, o input estimado caiu de 114.250 para 23.554

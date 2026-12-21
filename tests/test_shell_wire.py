@@ -72,7 +72,7 @@ def shell_execution(monkeypatch):
     monkeypatch.setattr(PolicyEngine, "__init__", autonomous_policy)
 
 
-def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read data.txt.", completion_check=None):
+def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read data.txt.", completion_check=None, command=None):
     from kitt.history.service import HistoryService
 
     history = HistoryService(str(root), db=ledger.db, persistence_enabled=False) if ledger is not None else None
@@ -96,7 +96,8 @@ def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read 
             install_agent_engineering(processor, processor.registry)
         if completion_check is not None:
             processor._host_completion_check = completion_check
-        return list(processor.run_turn(TurnCommand(conversation_id, prompt, turn_id="fixture-turn", no_history=True)))
+        run_command = command or TurnCommand(conversation_id, prompt, turn_id="fixture-turn", no_history=True)
+        return list(processor.run_turn(run_command))
     finally:
         processor.close()
         processor.registry.close()
@@ -492,3 +493,33 @@ def test_identical_read_with_stderr_merge_stops_before_round_budget(tmp_path, sh
     assert len(client.requests) == 3
     assert any(isinstance(e, TurnBlocked) and "repeated unchanged host outcomes" in e.reason
                for e in events)
+
+
+def test_contract_shell_stops_after_the_first_unchanged_probe_in_a_new_turn(tmp_path, shell_execution):
+    from kitt.core.progress_tracker import CROSS_TURN_STALL_REASON, CrossTurnProgress
+    from kitt.core.turn_events import TurnBlocked
+
+    (tmp_path / "data.txt").write_text("original\n")
+    probe = ShellResponse("find . -name data.txt 2>/dev/null; cat data.txt 2>&1")
+    finish = ShellResponse('final_response "Done."')
+    history = CrossTurnProgress()
+    cmd = TurnCommand("conv", "Locate data.txt", no_history=True, progress_history=history)
+    first = Client([probe, probe, finish])
+    events = run_turn(tmp_path, first, command=cmd)
+    assert len(first.requests) == 3
+    assert not any(isinstance(event, TurnBlocked) for event in events)
+
+    previous = CrossTurnProgress(history.snapshot())
+    second = Client([probe, finish])
+    cmd = TurnCommand("conv", "Continue locating data.txt", no_history=True, progress_history=previous)
+    events = run_turn(tmp_path, second, command=cmd)
+    assert len(second.requests) == 1
+    assert any(isinstance(event, ToolCompleted) and event.success for event in events)
+    assert any(isinstance(event, TurnBlocked) and event.reason == CROSS_TURN_STALL_REASON for event in events)
+
+    (tmp_path / "data.txt").write_text("new evidence\n")
+    fresh = Client([probe, finish])
+    cmd = TurnCommand("conv", "Inspect the updated data.txt", no_history=True, progress_history=previous)
+    events = run_turn(tmp_path, fresh, command=cmd)
+    assert len(fresh.requests) == 2
+    assert not any(isinstance(event, TurnBlocked) for event in events)

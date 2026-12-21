@@ -167,6 +167,14 @@ the root, home itself and symlink components are rejected. The directory is owne
 by the current user and hardened to 0700. This is an operator environment setting,
 not a workspace instruction or a sandbox substitute.
 
+In stateless tool loops, older consumed tool payloads are replaced in batches
+by recoverable receipts as their token mass grows, even before the advertised
+model window approaches saturation. This keeps repeated logs from crowding out
+task context on smaller models. The early pass leaves the two latest consumed
+results and the latest host-reported failure intact. A receipt is used only
+after the redacted original has been stored and the replacement saves tokens.
+This does not call a model and does not change reverse-proxy history.
+
 Automatic history compaction now folds consumed increments after the existing
 compaction prefix. Earlier summary entries remain verbatim until at least two
 summaries dominate the eligible raw increment; only then may they form a higher
@@ -209,6 +217,13 @@ passed vs `0/4` for `"shell"` due to post-write read loops hitting the 6-call bu
   excluído do índice do agente; adicione `.kitt-maven-cache/` ao `.gitignore`
   local do projeto para não versionar dependências. O wrapper ainda pode
   precisar da distribuição Maven previamente provisionada.
+- A verificação automática de compilação e testes Maven usa o mesmo cache,
+  executa em modo offline e exige um sandbox forte com escrita no workspace.
+  Se o worker, o JDK ou as dependências não estiverem disponíveis, a
+  verificação informa o bloqueio. Não troca a versão do projeto nem executa
+  diretamente no host como fallback. Quando o Docker está disponível, a
+  verificação usa o mesmo worker preferido dos builds interativos; uma imagem
+  ausente precisa ser preparada pelo operador, pois a verificação não a baixa.
 - Sem rede, o build precisa de um cache preparado. Preencha-o por uma execução
   de Maven com rede autorizada e use depois o mesmo cache em modo offline.
   O CLI não modifica `~/.m2`, não lê credenciais de `settings.xml` para

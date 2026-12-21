@@ -292,26 +292,35 @@ def _is_safe_readonly_segment(tokens: list[str]) -> bool:
 
 
 def is_readonly_shell_script(script: str, *, for_progress: bool = False) -> bool:
-    """Recognize read-only scripts; cosmetic stderr merges count only for progress."""
+    """Recognize read-only scripts; cosmetic output redirects count only for progress."""
+    return _readonly_shell_tokens(script, for_progress=for_progress) is not None
+
+
+def readonly_shell_progress_key(script: str) -> tuple[str, ...] | None:
+    """Reuse the classifier's tokens without collapsing spaces inside arguments."""
+    return _readonly_shell_tokens(script, for_progress=True)
+
+
+def _readonly_shell_tokens(script: str, *, for_progress: bool) -> tuple[str, ...] | None:
     if not isinstance(script, str) or not script.strip() or len(script) > 8192 or "\x00" in script:
-        return False
+        return None
     try:
         lex = shlex.shlex(script, posix=True, punctuation_chars=True)
         lex.whitespace = " \t\r"
         lex.whitespace_split = False
         tokens = list(lex)
     except ValueError:
-        return False
+        return None
     if not tokens:
-        return False
+        return None
 
     if for_progress:
-        # shlex emits three tokens for the exact descriptor merge 2>&1.
-        # Do not relax the classifier used for workspace/evidence policy.
+        # These output redirects convey no workspace progress. Do not relax
+        # the classifier used for workspace/evidence policy.
         filtered = []
         index = 0
         while index < len(tokens):
-            if tokens[index:index + 3] == ["2", ">&", "1"]:
+            if tokens[index:index + 3] in (["2", ">&", "1"], ["2", ">", "/dev/null"]):
                 index += 3
             else:
                 filtered.append(tokens[index])
@@ -322,20 +331,20 @@ def is_readonly_shell_script(script: str, *, for_progress: bool = False) -> bool
     current: list[str] = []
     for tok in tokens:
         if "$(" in tok or "`" in tok:
-            return False
+            return None
         if tok in {";", "&&", "||", "|", "\n"}:
             if current:
                 segments.append(current)
                 current = []
             elif tok in {"&&", "||", "|"}:
-                return False
+                return None
             continue
         if tok in {"(", ")", "{", "}"} or (tok and tok[0] in "&<>"):
-            return False
+            return None
         current.append(tok)
     if current:
         segments.append(current)
-    return bool(segments) and all(_is_safe_readonly_segment(seg) for seg in segments)
+    return tuple(tokens) if segments and all(_is_safe_readonly_segment(seg) for seg in segments) else None
 
 
 _VALIDATION_COMMAND_RE = re.compile(
