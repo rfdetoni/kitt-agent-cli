@@ -45,3 +45,23 @@ def test_piped_maven_compile_is_not_successful_validation():
     ledger.complete(ToolCompleted(tool_name="kitt_runtime", success=True,
                                   output="BUILD SUCCESS", call_id="direct"))
     assert ledger.validation_succeeded
+
+
+def test_maven_flags_and_trailing_shell_commands_cannot_claim_a_pass():
+    for argv in (
+        ["sh", "-c", "mvn -B -q test; echo 'complete'"],
+        ["sh", "-c", "mvn -q test || true"],
+        ["sh", "-c", "mvn -B test # detail\necho 'complete'"],
+        ["mvn", "-B", "--fail-never", "test"],
+    ):
+        ledger = _ProgressAwareExecutionLedger()
+        args = {"operation": "process.run", "arguments": {"argv": argv}}
+        ledger.start(ToolStarted(tool_name="kitt_runtime", args=args, call_id="build"))
+        ledger.complete(ToolCompleted(tool_name="kitt_runtime", success=True,
+                                      output="wrapper returned zero", call_id="build"))
+        assert not ledger.validation_succeeded
+    ledger = _ProgressAwareExecutionLedger()
+    args["arguments"]["argv"] = ["mvn", "-B", "-DskipTests", "compile"]
+    ledger.start(ToolStarted(tool_name="kitt_runtime", args=args, call_id="compile"))
+    ledger.complete(ToolCompleted(tool_name="kitt_runtime", success=True, call_id="compile"))
+    assert ledger.validation_succeeded

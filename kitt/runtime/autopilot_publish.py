@@ -16,6 +16,8 @@ import stat
 import subprocess
 from urllib import error, request
 
+from kitt.domain.maven import MAVEN_CACHE_DIR
+
 
 MAX_FILES = 5000
 MAX_BYTES = 64 * 1024 * 1024
@@ -23,7 +25,7 @@ MAX_CHANGES = 100
 EXCLUDED = {
     ".git", ".kitt", ".venv", "venv", "node_modules", "dist",
     "build", "target", ".gradle", ".next", "__pycache__", ".pytest_cache",
-    ".ssh", ".aws", ".kube", ".gnupg", ".config", ".m2",
+    ".ssh", ".aws", ".kube", ".gnupg", ".config", ".m2", MAVEN_CACHE_DIR,
 }
 SOURCE_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 SHA_RE = re.compile(r"[0-9a-f]{40}")

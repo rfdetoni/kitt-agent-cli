@@ -480,3 +480,15 @@ def test_shell_completion_validation_retries_inside_same_turn_without_emitting_r
     assert "AssertionError: expected 5" in str(client.requests[2][0])
     assert "Premature." not in "".join(event.delta for event in events if isinstance(event, TextDelta))
     assert isinstance(events[-1], TurnCompleted)
+
+
+def test_identical_read_with_stderr_merge_stops_before_round_budget(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnBlocked
+
+    (tmp_path / "data.txt").write_text("abc")
+    command = "find . -name data.txt 2>&1; echo '==='; find . -name data.txt -ls 2>&1"
+    client = Client([ShellResponse(command)] * 12)
+    events = run_turn(tmp_path, client, prompt="Locate the data file in the workspace.")
+    assert len(client.requests) == 3
+    assert any(isinstance(e, TurnBlocked) and "repeated unchanged host outcomes" in e.reason
+               for e in events)

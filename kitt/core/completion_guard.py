@@ -19,8 +19,8 @@ from typing import Any, Iterator
 
 from kitt.context_filter.fallback import is_workspace_creation_request
 from kitt.core.turn_events import ModelSelected, ToolCompleted, ToolStarted, TurnBlocked, TurnFailed
-from kitt.core.turn_tool_helpers import _goal_contract_uses_outer_verification, _shell_script_from_args
-from kitt.domain.shell_facade import shell_has_pipeline
+from kitt.core.turn_tool_helpers import _goal_contract_uses_outer_verification
+from kitt.domain.shell_facade import is_validation_process, validation_status_is_ambiguous
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
 from kitt.prompts import host_message
 
@@ -94,19 +94,6 @@ _DEFERRED_IMPLEMENTATION_RE = re.compile(
     r"\b(?:implementar|gerar|criar|escrever|montar)\b"
     r")",
     re.IGNORECASE | re.DOTALL,
-)
-_VALIDATION_COMMAND_RE = re.compile(
-    r"(?:^|\s)(?:"
-    r"(?:\./)?mvnw?\s+(?:compile|test|verify|package)|"
-    r"(?:\./)?gradlew?\s+(?:test|check|build)|"
-    r"npm\s+(?:test|run\s+(?:test|build|check|lint))|"
-    r"pnpm\s+(?:test|run\s+(?:test|build|check|lint)|build)|"
-    r"yarn\s+(?:test|build|lint)|"
-    r"(?:npx\s+)?ng\s+(?:test|build)|"
-    r"pytest(?:\s|$)|python(?:3)?\s+-m\s+pytest|"
-    r"go\s+test(?:\s|$)|cargo\s+(?:test|check|build)|dotnet\s+(?:test|build)"
-    r")",
-    re.IGNORECASE,
 )
 _VALIDATION_CD_SCOPE_RE = re.compile(
     r"(?:^|(?:&&|;|\|\|)\s*)cd\s+(?:\./)?(?P<scope>[A-Za-z0-9_.@-]+)(?:/[^\s;&|]*)?\s*(?:&&|;)",
@@ -312,11 +299,11 @@ class _ProgressAwareExecutionLedger:
         if _is_mutation_call(event.tool_name, event.args):
             self.pending_mutations[event.call_id] = signature
         if _is_validation_call(event.tool_name, event.args):
-            script = _shell_script_from_args(event.args)
+            argv, _ = _command_tokens(event.args)
             self.pending_validations[event.call_id] = (
                 signature,
                 _validation_scope(event.args),
-                bool(script and shell_has_pipeline(script)),
+                validation_status_is_ambiguous(argv),
             )
 
         exploration_signature = _exploration_signature(event.tool_name, event.args)
@@ -691,8 +678,8 @@ def _is_validation_call(tool_name: str, args: Any) -> bool:
         return False
     if tool_name not in {"kitt_runtime", "run_command", "process.run"}:
         return False
-    _, raw = _command_tokens(args)
-    return bool(raw and _VALIDATION_COMMAND_RE.search(raw.strip()))
+    argv, _ = _command_tokens(args)
+    return is_validation_process(argv)
 
 
 def _tool_signature(tool_name: str, args: Any) -> str:

@@ -15,6 +15,9 @@ import tempfile
 import time
 from typing import Literal, Sequence
 
+from kitt.domain.maven import with_workspace_repository, workspace_maven_script
+from kitt.domain.shell_facade import shell_command_script
+
 
 SandboxProfile = Literal[
     "read-only",
@@ -778,6 +781,16 @@ class ExecutionSandbox:
                 reason="explicit-full-access",
             )
 
+        # Preserve the user's argv for policy checks; only add a workspace
+        # cache inside writable, isolated workers. No host settings are imported.
+        def sandbox_argv(root: Path) -> Sequence[str]:
+            if target not in {"workspace-write", "workspace-write+network"}:
+                return argv
+            script = shell_command_script(argv)
+            if script is not None:
+                return [*argv[:2], workspace_maven_script(script, root)]
+            return with_workspace_repository(argv, root)
+
         isolated_task = (
             self.root.parent.name == ".autopilot-tasks"
             and re.fullmatch(r"[0-9a-f]{32}", self.root.name) is not None
@@ -790,17 +803,17 @@ class ExecutionSandbox:
                         "Compose broker transaction must live under /workspace/.autopilot-tasks"
                     )
                 return self._broker_plan(
-                    broker, target, argv, cwd_path, timeout_seconds,
+                    broker, target, sandbox_argv(Path("/workspace")), cwd_path, timeout_seconds,
                 )
             docker = self._probe_docker()
             if docker is not None:
-                return self._docker_plan(docker[0], docker[1], target, argv, cwd_path)
+                return self._docker_plan(docker[0], docker[1], target, sandbox_argv(Path("/workspace")), cwd_path)
             raise SandboxUnavailable(
                 "Isolated transactions require Docker or a trusted Compose broker"
             )
         if broker is not None:
             return self._broker_plan(
-                broker, target, argv, cwd_path, timeout_seconds,
+                broker, target, sandbox_argv(Path("/workspace")), cwd_path, timeout_seconds,
             )
 
         # Development commands use their fixed Docker toolchain even when
@@ -811,18 +824,18 @@ class ExecutionSandbox:
             self._select_toolchain_image(docker[1], argv, cwd_path) != docker[1]
             or bool(os.environ.get("KITT_AUTOPILOT_IMAGE"))
         ):
-            return self._docker_plan(docker[0], docker[1], target, argv, cwd_path)
+            return self._docker_plan(docker[0], docker[1], target, sandbox_argv(Path("/workspace")), cwd_path)
 
         bwrap = self._probe_bwrap(network_isolated=target == "workspace-write")
         if bwrap is not None:
             return self._bwrap_plan(
-                bwrap[0], target, argv, cwd_path,
+                bwrap[0], target, sandbox_argv(self.root), cwd_path,
                 autonomous_git_write=autonomous_git_write,
             )
 
         docker = docker if docker is not None else self._probe_docker()
         if docker is not None:
-            return self._docker_plan(docker[0], docker[1], target, argv, cwd_path)
+            return self._docker_plan(docker[0], docker[1], target, sandbox_argv(Path("/workspace")), cwd_path)
 
         if require_strong:
             raise SandboxUnavailable(

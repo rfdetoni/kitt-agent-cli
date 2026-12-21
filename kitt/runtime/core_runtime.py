@@ -1101,9 +1101,33 @@ class SafeRuntime:
             notify = getattr(self.registry, "note_process_workspace_change", None)
             if notify is not None:
                 notify(argv)
+        from kitt.domain.maven import is_maven_validation, maven_environment_blocker
+        from kitt.domain.shell_facade import (
+            is_validation_process, shell_command_script, validation_status_is_ambiguous,
+        )
+
         success = result.returncode == 0 and not result.timed_out and not result.cancelled
         error = None if success else "Sandbox command failed; examine returncode and stderr"
         metadata = {}
+        if success and is_validation_process(argv) and validation_status_is_ambiguous(argv):
+            # Report the real shell return code separately. It is not proof
+            # that Maven/pytest/etc. succeeded inside a compound command.
+            success = False
+            metadata = {"failure_kind": "VALIDATION_STATUS_UNCONFIRMED",
+                        "retry_same_command": False}
+            error = (
+                "The shell exited with code 0, but this command can mask build/test failures. "
+                "Run the validation command alone to record its actual exit status."
+            )
+        if not success and is_maven_validation(argv, shell_command_script(argv)):
+            blocker = maven_environment_blocker(
+                f"{result.stdout or ''}\n{result.stderr or ''}",
+                network_isolated=bool(getattr(result, "sandbox_network_isolated", False)),
+            )
+            if blocker is not None:
+                kind, hint = blocker
+                metadata.update(failure_kind=kind, retry_same_command=False)
+                error = f"{error}. {hint}"
         command = argv[0].rsplit("/", 1)[-1].lower()
         stderr = str(result.stderr or "").casefold()
         if not success and command in {"docker", "podman"}:

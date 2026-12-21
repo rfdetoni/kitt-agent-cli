@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kitt.domain.maven import workspace_maven_script
 from kitt.domain.redaction import redact
 from kitt.security.authority_snapshot import (
     capture_authority_snapshot,
@@ -158,7 +159,14 @@ class ManagedProcessManager:
             # A fresh name prevents normal shell variables from colliding with
             # the status value while keeping shell state in the parent process.
             status_var = "_kitt_" + token
-            command = ("eval " + shlex.quote(argv[2]) + "; " + status_var + "=$?; "
+            script = argv[2]
+            if session.plan.strong and sandbox_profile in {"workspace-write", "workspace-write+network"}:
+                cache_root = (
+                    Path("/workspace") if session.plan.backend in {"docker", "broker"}
+                    else session.plan.host_cwd
+                )
+                script = workspace_maven_script(script, cache_root)
+            command = ("eval " + shlex.quote(script) + "; " + status_var + "=$?; "
                        + "command printf '\\036KITT_" + token + ":%s\\037' \"$" + status_var + "\" >&8; "
                        + "command printf '\\036KITT_" + token + "\\037' >&9; unset " + status_var + "\n")
             self._validate_control(session, security_context)

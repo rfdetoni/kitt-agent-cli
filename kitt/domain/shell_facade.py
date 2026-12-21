@@ -5,7 +5,9 @@ import json
 import re
 import shlex
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
+
+from kitt.domain.maven import is_maven_validation
 
 from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES
 
@@ -61,7 +63,8 @@ def shell_contract() -> str:
         "Repository evidence is selected automatically; use its paths and ranges to verify source before edits. Inferred call relationships are hints. "
         "Batch small related reads into one shell script (use targeted sed -n A,Bp ranges for larger files), "
         "then apply focused edits and verify in as few shell actions as possible. "
-        "Run validation commands directly: output pipelines can hide failure status. "
+        "Run build/test commands alone: output pipelines can hide failure status. For Maven, use a standalone "
+        "mvn or ./mvnw command so the sandbox can supply a writable workspace cache. "
         "Inspect failures and change the approach before retrying. "
         'When finished, return {"type":"final","content":"summary"}. '
         'Escape newlines and quotes in JSON strings.'
@@ -288,8 +291,8 @@ def _is_safe_readonly_segment(tokens: list[str]) -> bool:
     return True
 
 
-def is_readonly_shell_script(script: str) -> bool:
-    """Conservatively return True only when ``script`` is provably read-only."""
+def is_readonly_shell_script(script: str, *, for_progress: bool = False) -> bool:
+    """Recognize read-only scripts; cosmetic stderr merges count only for progress."""
     if not isinstance(script, str) or not script.strip() or len(script) > 8192 or "\x00" in script:
         return False
     try:
@@ -301,6 +304,19 @@ def is_readonly_shell_script(script: str) -> bool:
         return False
     if not tokens:
         return False
+
+    if for_progress:
+        # shlex emits three tokens for the exact descriptor merge 2>&1.
+        # Do not relax the classifier used for workspace/evidence policy.
+        filtered = []
+        index = 0
+        while index < len(tokens):
+            if tokens[index:index + 3] == ["2", ">&", "1"]:
+                index += 3
+            else:
+                filtered.append(tokens[index])
+                index += 1
+        tokens = filtered
 
     segments: list[list[str]] = []
     current: list[str] = []
@@ -320,3 +336,85 @@ def is_readonly_shell_script(script: str) -> bool:
     if current:
         segments.append(current)
     return bool(segments) and all(_is_safe_readonly_segment(seg) for seg in segments)
+
+
+_VALIDATION_COMMAND_RE = re.compile(
+    r"(?:^|\s)(?:"
+    r"(?:\./)?gradlew?\s+(?:test|check|build)|"
+    r"npm\s+(?:test|run\s+(?:test|build|check|lint))|"
+    r"pnpm\s+(?:test|run\s+(?:test|build|check|lint)|build)|"
+    r"yarn\s+(?:test|build|lint)|"
+    r"(?:npx\s+)?ng\s+(?:test|build)|"
+    r"pytest(?:\s|$)|python(?:3)?\s+-m\s+pytest|"
+    r"go\s+test(?:\s|$)|cargo\s+(?:test|check|build)|dotnet\s+(?:test|build)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def shell_command_script(argv: Sequence[str]) -> str | None:
+    if (
+        len(argv) == 3
+        and argv[0].replace("\\", "/").rsplit("/", 1)[-1] in {"sh", "bash", "dash", "zsh"}
+        and argv[1] in {"-c", "-lc"}
+    ):
+        return argv[2]
+    return None
+
+
+def _validation_executable(argv: Sequence[str]) -> bool:
+    if not argv:
+        return False
+    head = argv[0].replace("\\", "/").rsplit("/", 1)[-1]
+    return is_maven_validation(argv) or bool(
+        _VALIDATION_COMMAND_RE.match(" ".join([head, *argv[1:]]))
+    )
+
+
+def is_validation_process(argv: Sequence[str]) -> bool:
+    script = shell_command_script(argv)
+    if script is None:
+        return _validation_executable(argv)
+    try:
+        lexer = shlex.shlex(script.strip(), posix=True, punctuation_chars=True)
+        lexer.whitespace = " \t\r"
+        lexer.wordchars += "=+@%,"
+        lexer.whitespace_split = False
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    if any(token in {"<<", "<<-", "<<<"} for token in tokens):
+        # Here-doc bodies are data, not evidence of an executed test.
+        return False
+    segment: list[str] = []
+    for token in [*tokens, ";"]:
+        if token in {"\n", ";", ";;", "&&", "||", "&", "|", "(", ")", "{", "}"}:
+            if _validation_executable(segment):
+                return True
+            segment = []
+        elif segment or (token not in {"!", "command", "exec", "time"} and not _ENV_ASSIGN_RE.match(token)):
+            segment.append(token)
+    return False
+
+
+def validation_status_is_ambiguous(argv: Sequence[str]) -> bool:
+    """Reject shell statuses that can mask a failed build/test, not only pipes."""
+    script = shell_command_script(argv)
+    if script is None:
+        return is_maven_validation(argv) and any(arg in {"-fn", "--fail-never"} for arg in argv)
+    try:
+        lexer = shlex.shlex(script.strip(), posix=True, punctuation_chars=True)
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = False
+        tokens = list(lexer)
+    except ValueError:
+        return True
+    if any(char in script.strip() for char in ("\n", "\r", "`", "$(")):
+        return True
+    for index, token in enumerate(tokens):
+        if token in {";", ";;", "|", "||", "&", "(", ")", "{", "}", "!", "if", "for", "while",
+                     "until", "case", "trap", "eval", "return", "exit", "-fn", "--fail-never"}:
+            return True
+        if token == "\n" and (index == 0 or tokens[index - 1] != "&&"):
+            return True
+    return False

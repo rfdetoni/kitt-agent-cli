@@ -1117,7 +1117,8 @@ class TurnToolLoopMixin:
             )
             emit_stall_redirect = False
             if (
-                effective_agent_route in {"agent-loop", "code-generation", "code-edit", "validate-diff"}
+                (shell_action is not None
+                 or effective_agent_route in {"agent-loop", "code-generation", "code-edit", "validate-diff"})
                 and not tool_result.requires_approval
             ):
                 fingerprint = _tool_stall_fingerprint(
@@ -1352,7 +1353,7 @@ class TurnToolLoopMixin:
                 _invalidate_seen_reads(seen_reads, touched_paths)
             elif shell_action is not None and operation == "process.run":
                 script = _shell_script_from_args(tool_args)
-                if script is not None and is_readonly_shell_script(script) and tool_result.success:
+                if script is not None and is_readonly_shell_script(script, for_progress=True) and tool_result.success:
                     output_str = _dedup_shell_read_output(
                         script, output_str, max(1, model_rounds), seen_shell_reads,
                     )

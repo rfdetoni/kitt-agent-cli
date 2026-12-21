@@ -311,7 +311,7 @@ def _is_environment_discovery(operation: str, tool_args: object) -> bool:
     if operation != "process.run" or not isinstance(tool_args, dict):
         return False
     script = _shell_script_from_args(tool_args)
-    if script is not None and is_readonly_shell_script(script):
+    if script is not None and is_readonly_shell_script(script, for_progress=True):
         return True
     args = tool_args.get("arguments")
     argv = args.get("argv") if isinstance(args, dict) else None
@@ -487,7 +487,7 @@ def _dedup_shell_read_output(
     seen_shell_reads: dict | None,
 ) -> str:
     """Replace repeated identical read-only shell outputs within the same turn."""
-    if seen_shell_reads is None or len(output_str) <= 300 or not is_readonly_shell_script(script):
+    if seen_shell_reads is None or len(output_str) <= 300 or not is_readonly_shell_script(script, for_progress=True):
         return output_str
     key = " ".join(script.split())
     digest = hashlib.sha256(_normalize_volatile_ids(output_str).encode("utf-8", errors="replace")).hexdigest()
@@ -509,7 +509,7 @@ def _observational_fingerprint(
     operation = _runtime_operation_name(tool_name, tool_args)
     if operation == "process.run":
         script = _shell_script_from_args(tool_args)
-        if script is not None and is_readonly_shell_script(script):
+        if script is not None and is_readonly_shell_script(script, for_progress=True):
             raw = "process.run.ro\0" + " ".join(script.split()) + "\0" + _normalize_volatile_ids(str(output or ""))
             return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
         return None

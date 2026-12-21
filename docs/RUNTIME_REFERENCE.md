@@ -196,3 +196,23 @@ dialect (`kitt-shell/v1`) documented in `docs/SHELL_FACADE.md`, retaining identi
 Unsupported providers fail closed. In live `Qwen4-35B-A3B-abliterated-UD-IQ2_XS`
 A/B trials (`2026-12-15`), `"json"` remains the promoted default (`4/4` tasks
 passed vs `0/4` for `"shell"` due to post-write read loops hitting the 6-call budget).
+
+
+## Verificação de builds no sandbox
+
+- Execute comandos de build/teste isoladamente. Um comando composto como
+  `mvn test; echo pronto` ou `mvn test | tail -20` pode devolver o código do
+  último comando. Esse resultado não conta como verificação bem-sucedida.
+- Um comando Maven isolado (`mvn` ou `./mvnw`) em um sandbox forte e gravável
+  recebe por padrão o repositório `.kitt-maven-cache/repository` no workspace.
+  Um `-Dmaven.repo.local=...` explícito continua sendo respeitado. O cache é
+  excluído do índice do agente; adicione `.kitt-maven-cache/` ao `.gitignore`
+  local do projeto para não versionar dependências. O wrapper ainda pode
+  precisar da distribuição Maven previamente provisionada.
+- Sem rede, o build precisa de um cache preparado. Preencha-o por uma execução
+  de Maven com rede autorizada e use depois o mesmo cache em modo offline.
+  O CLI não modifica `~/.m2`, não lê credenciais de `settings.xml` para
+  preencher o cache e não libera a rede sozinho.
+- Leituras repetidas, inclusive scripts de inspeção com `2>&1`, são
+  interrompidas quando não produzem evidência nova. Redirecionar stderr não
+  altera nenhuma autorização nem as regras de isolamento do sandbox.
