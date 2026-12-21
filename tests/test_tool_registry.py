@@ -290,7 +290,9 @@ class TestToolRegistry(unittest.TestCase):
         )
 
         self.assertFalse(res.success)
-        self.assertIn("inside the workspace", res.error)
+        self.assertFalse(res.requires_approval)
+        self.assertEqual(res.metadata.get("failure_kind"), "WORKSPACE_SCOPE_REQUIRED")
+        self.assertIn("outside the active workspace", res.error)
 
     def test_read_file_tool(self):
         f = self.root_path / "sample.py"
