@@ -5,6 +5,7 @@ import concurrent.futures
 import functools
 import os
 import re
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Optional
 
@@ -71,6 +72,7 @@ class KittUIApp:
         self.application = None
         self.bridge = None
         self._animation_task = None
+        self._window_title: str | None = None
         self._blocking_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="kitt-ui-blocking")
         self._shutdown = False
         self.palette_index = 0
@@ -205,6 +207,14 @@ class KittUIApp:
     def _before_render(self, app) -> None:
         size = app.output.get_size()
         self.state.width, self.state.height = size.columns, size.rows
+        title = "K.I.T.T."
+        if self.state.pending_approvals:
+            title += " | Aprovação pendente"
+        if title != self._window_title:
+            # The output backend handles terminals that do not support title changes.
+            with suppress(OSError):
+                app.output.set_title(title)
+            self._window_title = title
 
     def _accept_prompt(self, buffer) -> bool:
         text = buffer.text
@@ -449,6 +459,10 @@ class KittUIApp:
     async def shutdown(self) -> None:
         if self._shutdown: return
         self._shutdown = self.state.shutting_down = True
+        if self.application is not None and self._window_title is not None:
+            with suppress(OSError):
+                self.application.output.clear_title()
+                self.application.output.flush()
         if self._animation_task:
             self._animation_task.cancel()
             await asyncio.gather(self._animation_task, return_exceptions=True)

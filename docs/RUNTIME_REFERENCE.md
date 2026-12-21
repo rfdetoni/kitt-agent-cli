@@ -284,8 +284,12 @@ outros tipos de mudança, selecione explicitamente o workspace apropriado.
 Uma solicitação válida abre um popup e sinaliza a pendência na barra superior.
 A ação fica pausada sem prazo automático. O popup permanece até o KITT confirmar
 a decisão; Esc e Ctrl+C não descartam a solicitação. Use `y` para permitir,
-`n` para negar, ou escolha uma ação com Tab/setas e confirme com Enter. Sem
-pendências, a barra superior exibe apenas `K.I.T.T.`.
+`n` para negar, ou escolha uma ação com Tab/setas e confirme com Enter.
+
+No terminal interativo, o título da janela (ao lado dos botões de minimizar,
+maximizar e fechar) é `K.I.T.T.`. Enquanto há uma solicitação, o título inclui
+`Aprovação pendente`. O emulador pode ignorar a mudança de título; o popup e o
+alerta dentro do KITT continuam visíveis nesse caso.
 
 Um erro de escopo de pasta não é uma solicitação de aprovação. O popup não
 libera diretórios ou amplia o acesso do sandbox.

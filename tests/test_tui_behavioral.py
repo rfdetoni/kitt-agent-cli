@@ -246,15 +246,25 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(ui.state.active_overlay, "permission")
 
     async def test_terminal_keeps_alert_and_popup_until_explicit_decision(self):
+        from io import StringIO
+
+        from prompt_toolkit.data_structures import Size
+        from prompt_toolkit.output.vt100 import Vt100_Output
+
         async def until(predicate):
             async with asyncio.timeout(2):
                 while not predicate():
                     await asyncio.sleep(0.01)
 
+        terminal = StringIO()
+        output = Vt100_Output(terminal, lambda: Size(rows=40, columns=80), term="xterm", enable_cpr=False)
+        default_title = "\x1b]2;K.I.T.T.\x07"
+        pending_title = "\x1b]2;K.I.T.T. | Aprovação pendente\x07"
         with create_pipe_input() as pipe:
-            ui = KittUIApp(self.runtime, "tui", input=pipe, output=DummyOutput(), no_animation=True)
+            ui = KittUIApp(self.runtime, "tui", input=pipe, output=output, no_animation=True)
             app = ui.build_application()
-            ui.resolve_approval = AsyncMock()
+            daemon = SimpleNamespace(approval_action=AsyncMock(return_value={"status": "ok"}), close=AsyncMock())
+            ui.bridge._daemon_bridge = daemon
 
             def top_line():
                 screen = app.renderer.last_rendered_screen
@@ -264,7 +274,7 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
 
             task = asyncio.create_task(app.run_async())
             try:
-                await until(lambda: top_line() == "K.I.T.T.")
+                await until(lambda: top_line() == "K.I.T.T." and default_title in terminal.getvalue())
                 request = ApprovalRequired(
                     approval_request_id="request-first", conversation_id="conv",
                     tool_name="external_file_write", args={"path": "/outside/note.txt"},
@@ -273,6 +283,7 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
                 ui._on_event(request)
                 await until(lambda: "Aprovação pendente (1)" in top_line())
                 self.assertEqual(len(ui.state.pending_approvals), 1)
+                self.assertEqual(terminal.getvalue().count(pending_title), 1)
                 self.assertEqual(ui.state.active_overlay, "permission")
                 self.assertIn("/outside/note.txt", ui._permission_text())
                 self.assertNotIn("Allow-all", ui._permission_text())
@@ -283,15 +294,20 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.05)
                 self.assertEqual(ui.state.active_overlay, "permission")
                 self.assertIn("Aprovação pendente (1)", top_line())
-                ui.resolve_approval.assert_not_awaited()
+                self.assertEqual(terminal.getvalue().count(pending_title), 1)
+                daemon.approval_action.assert_not_awaited()
 
                 pipe.send_text("y")
-                await until(lambda: ui.resolve_approval.await_count > 0)
-                ui.resolve_approval.assert_awaited_once_with("once")
+                await until(lambda: terminal.getvalue().count(default_title) == 2)
+                self.assertEqual(top_line(), "K.I.T.T.")
+                self.assertIsNone(ui.state.pending_approval)
+                self.assertNotEqual(ui.state.active_overlay, "permission")
+                daemon.approval_action.assert_awaited_once_with("request-first", True)
             finally:
                 ui.request_exit()
                 await asyncio.wait_for(task, 2)
                 await ui.shutdown()
+            self.assertIn("\x1b]2;\x07", terminal.getvalue())
 
     @unittest.skipUnless(
         os.name == "posix" and hasattr(os, "O_NOFOLLOW") and os.geteuid() != 0,
