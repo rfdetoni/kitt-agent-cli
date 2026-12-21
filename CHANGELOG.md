@@ -1,5 +1,10 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.5.7 — native terminal title
+
+- Set the actual terminal window title to K.I.T.T. in supported emulators.
+- Add a pending-approval notice to the window title until the decision is confirmed.
+
 ## 2.5.6 — persistent terminal approvals
 
 - Keep the approval popup open without an automatic timeout while a decision is pending, including while the runtime confirms it.
