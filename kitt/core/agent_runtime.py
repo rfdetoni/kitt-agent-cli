@@ -10,7 +10,8 @@ import json
 import threading
 import time
 from dataclasses import fields, is_dataclass
-from typing import Any
+from functools import cached_property
+from typing import TYPE_CHECKING, Any
 
 from kitt.domain.tool_effects import FILE_MUTATIONS, is_file_mutation
 from kitt.core.execution_budget import ExecutionBudgetExceeded, ExecutionBudgetLedger
@@ -30,6 +31,9 @@ from kitt.security.capabilities import CAP_PROCESS_RUN
 from kitt.validation.orchestrator import VerificationOrchestrator
 from kitt.validation.process_diagnostics import diagnostic_read_scope
 from kitt_protocol import ExecutionBudget
+
+if TYPE_CHECKING:
+    from kitt.router.evidence import RouteEvidenceStore, RoutingTrial
 
 TERMINAL = {"COMPLETED", "FAILED", "BLOCKED", "CANCELLED"}
 _TOOL_EXEC_STATE = threading.local()
@@ -472,13 +476,6 @@ class DurableTurnJournal:
 
     def __init__(self, processor):
         self.processor = processor
-        from kitt.router.evidence import RouteEvidenceStore, RoutingTrial
-
-        self.routing_evidence = RouteEvidenceStore(
-            getattr(processor, "root_path", getattr(getattr(processor, "registry", None), "root_path", ".")),
-            enabled=bool(getattr(processor.config, "persistence_enabled", True)
-                         and getattr(processor.config, "history_enabled", True)),
-        )
         self.routing_trials: dict[tuple[str, str], RoutingTrial] = {}
         self.episode_ids: dict[str, str] = {}
         self.memory_sessions: set[str] = set()
@@ -499,6 +496,17 @@ class DurableTurnJournal:
                 getattr(getattr(processor, "registry", None), "goal_service", None),
             )
             self.invariants = RuntimeInvariantService(self.db)
+
+    @cached_property
+    def routing_evidence(self) -> RouteEvidenceStore:
+        from kitt.router.evidence import RouteEvidenceStore
+
+        processor = self.processor
+        return RouteEvidenceStore(
+            getattr(processor, "root_path", getattr(getattr(processor, "registry", None), "root_path", ".")),
+            enabled=bool(getattr(processor.config, "persistence_enabled", True)
+                         and getattr(processor.config, "history_enabled", True)),
+        )
 
     def turn_record(self, turn_id: str) -> dict[str, Any] | None:
         """Return the persisted turn row used by native TurnProcessor lifecycle hooks."""

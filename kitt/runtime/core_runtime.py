@@ -33,7 +33,6 @@ from kitt.runtime.progressive import apply_progressive_search_view
 from kitt.runtime.recipe_runtime import ReadOnlyRecipeService
 from kitt.runtime.retrieval_guard import RetrievalGuard
 from kitt.runtime.state import RuntimeStateStore
-from kitt.runtime.structural_edits import MAX_SOURCE_BYTES, checked_request, observe_symbol, plan_edit
 from kitt.runtime.workspace_review import WorkspaceReview
 from kitt.security.capabilities import (
     CAP_CONTROL_PLANE_WRITE,
@@ -2284,6 +2283,8 @@ class SafeRuntime:
                 raise PermissionError("Structural edits require a canonical, symlink-free path")
 
     def _canonicalize_repo_edit_args(self, args: dict, security_context) -> dict:
+        from kitt.runtime.structural_edits import MAX_SOURCE_BYTES, checked_request, observe_symbol
+
         engine = getattr(self.registry, "native_engine", None)
         if engine is None or security_context is None or getattr(self.registry, "policy", None) is None:
             raise PermissionError("Structural edits require a workspace principal, symbol engine and policy")
@@ -2298,6 +2299,8 @@ class SafeRuntime:
         return normalized
 
     def _op_repo_edit_symbol(self, args, turn_id, security_context):
+        from kitt.runtime.structural_edits import MAX_SOURCE_BYTES, observe_symbol, plan_edit
+
         op = "repo.edit_symbol"
         path = args["path"]
         engine = self.registry.native_engine

@@ -11,7 +11,6 @@ from kitt_protocol import MAX_TOOL_ARGUMENT_BYTES, decode_json_object
 
 from kitt.domain.tokens import TokenCounter
 from kitt.runtime.progressive import compact_model_result
-from kitt.runtime.safe_runtime import SafeRuntime
 from kitt.tools.handlers import ToolContext, ToolHandler
 from kitt.tools.handlers.system import PATCH_INTEGRITY_KEY
 
@@ -118,6 +117,10 @@ class SafeRuntimeHandler(ToolHandler):
             or safe_runtime.conversation_id != ctx.conversation_id
             or safe_runtime.workspace_id != ctx.workspace_id
         ):
+            # Tool registration only needs this broker; load the facade and
+            # its executors after admitting the first scoped runtime call.
+            from kitt.runtime.safe_runtime import SafeRuntime
+
             safe_runtime = SafeRuntime(
                 workspace_root=ctx.registry.root_path,
                 workspace_id=ctx.workspace_id,

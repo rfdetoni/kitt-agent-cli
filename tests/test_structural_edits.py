@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from dataclasses import replace
 
 import pytest
@@ -252,6 +254,35 @@ def test_gate_and_journal_failure_roll_back_without_clobbering_external_edits(
     assert not rejected.success and "rollback refused" in rejected.error
     assert path.read_text() == original + "# external update\n"
     assert not registry.applier.tracker.history
+
+
+def test_runtime_handler_defers_facade_and_structural_engine_until_needed(tmp_path):
+    probe = """
+import sys
+from kitt.security.context import ExecutionSecurityContext
+from kitt.tools.registry import ToolRegistry
+
+registry = ToolRegistry(sys.argv[1])
+try:
+    assert "kitt.runtime.safe_runtime" not in sys.modules
+    assert "kitt.runtime.core_runtime" not in sys.modules
+    ctx = ExecutionSecurityContext.create_user_context(
+        workspace_id="ws", conversation_id="conv", turn_id="turn", capabilities=set(),
+    )
+    result = registry.execute_tool(
+        "kitt_runtime", {"operation": "runtime.capabilities", "arguments": {}},
+        workspace_id="ws", conversation_id="conv", turn_id="turn", security_context=ctx,
+    )
+    assert result.success, result.error
+    assert "kitt.runtime.safe_runtime" in sys.modules
+    assert "kitt.runtime.structural_edits" not in sys.modules
+finally:
+    registry.close()
+"""
+    subprocess.run(
+        [sys.executable, "-c", probe, str(tmp_path)],
+        check=True, capture_output=True, timeout=10,
+    )
 
 
 def test_runtime_discloses_action_schema_on_request(structural_tool):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import cached_property
 import ipaddress
 import urllib.parse
 from typing import Dict, List, Optional, Set
@@ -18,7 +19,6 @@ from kitt.domain.providers import (
 )
 from kitt.adapters.providers.backends import AnthropicAdapter, GeminiAdapter, KittInferenceAdapter, LlamaCppAdapter, OllamaAdapter, OpenAIChatAdapter, OpenAICompatibleAdapter, OpenAIResponsesAdapter, KittReverseProxyAdapter, RustingStrataAdapter
 from kitt.domain.ports import ModelProvider
-from kitt.adapters.providers.backends.neuralsplice import NeuralSpliceAdapter
 
 
 class UnsupportedProviderProtocol(ValueError):
@@ -50,7 +50,6 @@ class ProviderRegistry:
             "openai-compatible": OpenAICompatibleAdapter(),
             "openai-responses": OpenAIResponsesAdapter(),
             "kitt-inference": KittInferenceAdapter(),
-            "neuralsplice": NeuralSpliceAdapter(),
             "kitt-reverse-proxy": KittReverseProxyAdapter(),
             "anthropic-messages": AnthropicAdapter(),
             "gemini-generate-content": GeminiAdapter(),
@@ -58,11 +57,17 @@ class ProviderRegistry:
 
     @property
     def supported_protocols(self) -> tuple[str, ...]:
-        return tuple(sorted(self._adapters_by_protocol))
+        return tuple(sorted((*self._adapters_by_protocol, "neuralsplice")))
+
+    @cached_property
+    def _neuralsplice_adapter(self) -> ModelProvider:
+        from kitt.adapters.providers.backends.neuralsplice import NeuralSpliceAdapter
+
+        return NeuralSpliceAdapter()
 
     def _normalize_protocol(self, protocol: str) -> str:
         value = (protocol or "").strip().lower()
-        if value not in self._adapters_by_protocol:
+        if value != "neuralsplice" and value not in self._adapters_by_protocol:
             supported = ", ".join(self.supported_protocols)
             raise UnsupportedProviderProtocol(
                 f"Unsupported provider protocol '{protocol}'. Supported protocols: {supported}"
@@ -121,6 +126,8 @@ class ProviderRegistry:
 
     def get_adapter_for_protocol(self, protocol: str) -> ModelProvider:
         normalized = self._normalize_protocol(protocol)
+        if normalized == "neuralsplice":
+            return self._neuralsplice_adapter
         return self._adapters_by_protocol[normalized]
 
     def get_adapter_for_provider(self, provider_id: str) -> ModelProvider:

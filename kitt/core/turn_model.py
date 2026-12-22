@@ -30,7 +30,6 @@ from kitt.adapters.providers.attachments import attach_to_first_user_message
 from kitt.adapters.providers.client import LLMClient
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.router.features import TaskFeatureExtractor
-from kitt.router.evidence import comparable_profiles, prefer_challenger, profile_key, task_cohort
 from kitt.domain.routing import RoutingDecision
 from kitt.domain.tool_protocol import TOOL_CALL_OPEN
 from kitt.domain.providers import FinalResponse, ShellResponse, ProviderProtocolError
@@ -928,6 +927,8 @@ class TurnModelMixin:
         cohort = None
         if (journal is not None and explicit_client_profile is None and self.execution_client is None
                 and getattr(self.config, "decision_mode", "auto") != "off" and advisor_name != "off"):
+            from kitt.router.evidence import comparable_profiles, prefer_challenger, profile_key, task_cohort
+
             cohort = task_cohort(cmd, features)
         routing_decision = None
         alternative = eligible_escalation(self, cmd, routed_profile, features=features, caps=caps)
