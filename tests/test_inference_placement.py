@@ -2,8 +2,15 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import io
 import json
+import struct
+from contextlib import ExitStack, contextmanager
+from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -17,6 +24,8 @@ from kitt.interface.cli.main import main as cli_main
 FP = "sha256:" + "a" * 64
 LAYOUT = "b" * 64
 PREFIX = "c" * 64
+BIN_TOKENS = [1, 2] * 500
+BIN_PREFIX = p._token_input({"tokens": BIN_TOKENS, "anchor": 3})[2]
 KEY = "x" * 32
 CAP = {"protocol": "kitt-state/1", "owner": "admin", "layout_fingerprint": LAYOUT,
        "max_state_bytes": 1024, "slots": 1, "max_prefill_tokens": 2048}
@@ -265,3 +274,200 @@ def test_placement_transport_uses_bounded_operation_timeouts_without_replay(monk
                  "/v1/kitt/state/prefill", "/v1/kitt/state/decode"):
         wire.request(peer, path)
     assert observed == [15, 120, 120, 180, 180]
+
+
+class BinaryWire(Wire):
+    def __init__(self):
+        super().__init__()
+        self.binary = {"source", "target"}
+        self.raw_body = (struct.pack("<8s64sIQI", b"KITTPC02", LAYOUT.encode("ascii"), 1, 0, len(BIN_TOKENS))
+                         + struct.pack(f"<{len(BIN_TOKENS)}I", *BIN_TOKENS) + bytes(108))
+        self.raw = self.raw_body + hashlib.sha256(self.raw_body).hexdigest().encode("ascii")
+        self.desc = {**DESC, "prefix_sha256": BIN_PREFIX, "state_bytes": len(self.raw)}
+        self.binary_cap = 16 * 1024
+        self.frame_seen = None
+        self.raw_uploaded = None
+
+    def request(self, peer, path, *, body=None, max_bytes=p._META_CAP):
+        result = super().request(peer, path, body=body, max_bytes=max_bytes)
+        if path == "/v1/oecp/capabilities" and peer.name in self.binary:
+            result = copy.deepcopy(result)
+            result["models"][0]["kitt_state_handoff"].update(
+                binary_transport=p._BINARY_PROTOCOL, max_binary_state_bytes=self.binary_cap, max_state_bytes=512)
+        if path == p._STATE_ROUTE + "descriptor" and body.get("transport") == p._BINARY_PROTOCOL:
+            return self.desc
+        return result
+
+    def export_binary(self, peer, body, metadata, count):
+        self.calls.append((peer.name, p._STATE_ROUTE + "export-binary", body))
+        assert body["prefix_sha256"] == BIN_PREFIX and count == len(BIN_TOKENS)
+        frame = self.frame(metadata)
+        return self.raw, len(frame)
+
+    def import_binary(self, peer, metadata, raw):
+        self.calls.append((peer.name, p._STATE_ROUTE + "import-binary", metadata))
+        assert raw is self.raw
+        return {**self.desc, "imported_tokens": DESC["tokens"]}, len(self.frame(metadata))
+
+    def frame(self, metadata, *, raw=None, meta=None, magic=p._BINARY_MAGIC):
+        meta = p._json_bytes(metadata) if meta is None else meta
+        return p._BINARY_HEADER.pack(magic, len(meta)) + meta + (self.raw if raw is None else raw)
+
+
+def test_binary_selected_before_state_operations_and_measured(peers):
+    wire = BinaryWire()
+    result = run(peers, wire, execute=True, prefix_sha256=BIN_PREFIX)
+    assert result["transferred"] and result["state_transport"] == p._BINARY_PROTOCOL
+    assert result["state_bytes"] == len(wire.raw)
+    assert result["estimated_relay_payload_bytes"] == result["observed_relay_payload_bytes"]
+    assert result["observed_relay_payload_mbps"] > 0
+    assert [(peer, path.rsplit("/", 1)[-1]) for peer, path, _ in wire.calls if path.startswith(p._STATE_ROUTE)] == [
+        ("source", "descriptor"), ("source", "export-binary"), ("target", "import-binary")]
+    assert next(body for _, path, body in wire.calls if path.endswith("/descriptor"))["transport"] == p._BINARY_PROTOCOL
+
+
+def test_legacy_selected_only_during_discovery_with_mixed_peers(peers):
+    wire = BinaryWire()
+    wire.binary.remove("target")
+    result = run(peers, wire, execute=True, prefix_sha256=PREFIX)
+    assert result["transferred"] and result["state_transport"] == p._JSON_PROTOCOL
+    assert all(not path.endswith("-binary") for _, path, _ in wire.calls)
+    assert "transport" not in next(body for _, path, body in wire.calls if path.endswith("/descriptor"))
+
+
+def test_malformed_binary_advertisement_cannot_trigger_legacy_retry(peers):
+    wire = BinaryWire()
+    wire.binary_cap = True
+    with pytest.raises(p.PlacementError, match="invalid transfer bound"):
+        run(peers, wire, execute=True, prefix_sha256=BIN_PREFIX)
+    assert not any(path.startswith(p._STATE_ROUTE) for _, path, _ in wire.calls)
+
+
+@pytest.mark.parametrize("operation", ["export", "import"])
+def test_binary_transport_failure_is_not_replayed(peers, operation):
+    wire = BinaryWire()
+    failure = Mock(side_effect=p.PlacementError("safe transport failure"))
+    setattr(wire, operation + "_binary", failure)
+    with pytest.raises(p.PlacementError, match="safe transport failure"):
+        run(peers, wire, execute=True, prefix_sha256=BIN_PREFIX)
+    assert failure.call_count == 1
+    assert not any(path in {p._STATE_ROUTE + "export", p._STATE_ROUTE + "import"} for _, path, _ in wire.calls)
+
+
+def test_slow_real_export_stops_before_target_import(peers, monkeypatch):
+    wire = BinaryWire()
+    clock = iter((100.0, 145.5, 146.0))  # replay is 50s; 10% minimum saving is gone.
+    monkeypatch.setattr(p, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    result = run(peers, wire, execute=True, prefix_sha256=BIN_PREFIX)
+    assert result["decision"] == "replay_locally" and not result["transferred"]
+    assert result["observed_export_seconds"] == 45.5
+    assert all(not path.endswith("import-binary") for _, path, _ in wire.calls)
+
+
+@pytest.mark.parametrize("case", ["wrong_length", "duplicate_length", "encoding", "chunked", "wrong_type",
+                                  "magic", "metadata", "duplicate_metadata", "corrupt", "wrong_raw_prefix",
+                                  "truncated", "trailing"])
+def test_binary_codec_rejects_invalid_frame_before_relay(case):
+    wire = BinaryWire()
+    metadata = p._binary_metadata("tiny", FP, wire.desc)
+    healthy = wire.frame(metadata)
+    raw = healthy
+    if case == "magic":
+        raw = wire.frame(metadata, magic=b"KITTSTB2")
+    elif case == "metadata":
+        raw = wire.frame({**metadata, "prefix_sha256": "d" * 64})
+    elif case == "duplicate_metadata":
+        raw = wire.frame(metadata, meta=p._json_bytes(metadata)[:-1] + b',"state_bytes":' + str(len(wire.raw)).encode() + b'}')
+    elif case == "corrupt":
+        raw = wire.frame(metadata, raw=wire.raw[:-1] + bytes([wire.raw[-1] ^ 1]))
+    elif case == "wrong_raw_prefix":
+        edited = bytes([wire.raw_body[p._CACHE_HEADER.size] ^ 1])
+        payload = wire.raw_body[:p._CACHE_HEADER.size] + edited + wire.raw_body[p._CACHE_HEADER.size + 1:]
+        raw = wire.frame(metadata, raw=payload + hashlib.sha256(payload).hexdigest().encode("ascii"))
+    elif case == "truncated":
+        raw = healthy[:-1]
+    elif case == "trailing":
+        raw = healthy + b"x"
+    resp = io.BytesIO(raw)
+    resp.headers = Message()
+    resp.headers["Content-Type"] = "text/plain" if case == "wrong_type" else p._BINARY_MEDIA
+    resp.headers["Content-Length"] = str(len(raw) if case not in {"wrong_length", "truncated", "trailing"} else len(healthy) + (5000 if case == "wrong_length" else 0))
+    if case == "duplicate_length":
+        resp.headers["Content-Length"] = str(len(raw))
+    if case == "chunked":
+        resp.headers["Transfer-Encoding"] = "chunked"
+    if case == "encoding":
+        resp.headers["Content-Encoding"] = "gzip"
+    with pytest.raises((ValueError, TypeError, UnicodeError)):
+        p._read_binary(resp, metadata, len(BIN_TOKENS))
+
+
+@contextmanager
+def binary_peer(name, wire):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            self.serve_request()
+
+        def do_POST(self):
+            self.serve_request()
+
+        def serve_request(self):
+            assert self.headers["Authorization"] == "Bearer " + KEY
+            assert not self.headers.get("Transfer-Encoding")
+            length = int(self.headers.get("Content-Length", "0"))
+            assert 0 <= length <= 16 * 1024
+            payload = self.rfile.read(length) if length else b""
+            peer = SimpleNamespace(name=name, server_id=SOURCES[name]["server_id"])
+            metadata = p._binary_metadata("tiny", FP, wire.desc)
+            if self.path == p._STATE_ROUTE + "export-binary":
+                assert name == "source" and self.headers.get("Accept") == p._BINARY_MEDIA
+                assert json.loads(payload)["prefix_sha256"] == BIN_PREFIX
+                data = wire.frame(metadata)
+                wire.frame_seen = data
+                mime = p._BINARY_MEDIA
+            elif self.path == p._STATE_ROUTE + "import-binary":
+                assert name == "target" and self.headers.get("Content-Type") == p._BINARY_MEDIA
+                wire.raw_uploaded = payload
+                data = p._json_bytes({**wire.desc, "imported_tokens": DESC["tokens"]})
+                mime = "application/json"
+            else:
+                data = p._json_bytes(wire.request(peer, self.path, body=json.loads(payload) if payload else None))
+                mime = "application/json"
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def test_binary_placement_cli_over_real_http(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setattr(p, "resolve_endpoint_credential", lambda *_a, **_kw: KEY)
+    trust = ProviderEndpointTrustStore()
+    registry = InferenceRegistry(trust_store=trust)
+    wire = BinaryWire()
+    with ExitStack() as stack:
+        for name in SOURCES:
+            origin = stack.enter_context(binary_peer(name, wire))
+            registry.add_server(name=name, url=origin, server_id=SOURCES[name]["server_id"],
+                                credential_ref=inference_credential_ref(origin))
+        assert cli_main(["inference", "placement", "source", "target", "--model", "tiny",
+                         "--link-mbps", "100", "--overhead-ms", "20", "--execute", "--prefix-sha256", BIN_PREFIX]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["transferred"] and KEY not in json.dumps(output)
+    assert wire.raw_uploaded == wire.frame_seen and wire.raw_uploaded.endswith(wire.raw)
+    assert output["observed_relay_payload_bytes"] == 2 * len(wire.raw_uploaded)

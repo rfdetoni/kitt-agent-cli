@@ -346,7 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
     inf_place.add_argument("--generate", type=int, default=0, help="Run native greedy raw-token decode on the selected target (1..256)")
     inf_place.add_argument("--source-prefill-tps", type=float, help="Explicit measured source tokens/s if no server sample")
     inf_place.add_argument("--target-prefill-tps", type=float, help="Explicit measured target tokens/s if no server sample")
-    inf_place.add_argument("--max-state-mib", type=int, choices=range(1, 33), default=8, help="Client transfer memory bound (MiB)")
+    inf_place.add_argument("--max-state-mib", type=int, choices=range(1, 33), default=8, help="Maximum raw state size (MiB)")
 
     inf_doc = inf_sub.add_parser("doctor", parents=[common], help="Inspect KITT Inference health, trust, and mDNS state")
     inf_doc.add_argument("--probe", action="store_true", help="Actively probe registered servers")

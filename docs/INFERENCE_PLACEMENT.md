@@ -29,18 +29,34 @@ kitt inference placement gpu-prefill gpu-decode --model MODEL \
 If the returned decision is `transfer`, repeat with `--execute
 --prefix-sha256 DIGEST` using the exact digest from the diagnostic. A changed
 prefix is refused. On a cache already resident at the source, the decision
-compares the estimated replay on the target to both serialized relay legs
-including base64 expansion, fixed overhead and a 10% margin. It does not
-export when the target is busy, unavailable, or the estimate is unknown or
-unfavourable. It never creates an implicit alternate route.
+compares target replay with both relay legs, fixed overhead and a 10% margin.
+The planner prefers raw binary `kitt-state-binary/1` only when both pinned
+servers advertise that exact protocol and its common size limit is at least
+as large as the legacy limit. Otherwise it selects the original base64 JSON
+protocol during discovery, before any state operation. There is no fallback
+or retry after a failed binary export/import.
+
+Binary estimates include the bounded frame metadata instead of base64
+expansion. The client verifies the frame, its `KITTPC02` checksum and the
+exact prefix/owner before it sends the state anywhere, using one bounded
+raw buffer and no temporary files. The server independently validates the
+layout and contents before accepting the state. It does not export when the
+target is busy, unavailable, or the estimate is unknown or unfavourable.
+After export, actual elapsed time can still cancel placement before import.
+
+Results report the selected `state_transport`, estimated relay payload,
+observed export/import time, and end-to-end relay payload goodput for a
+completed transfer. These byte counts include both legs. For binary they
+count the framed body; for legacy they count the base64 state only. They do
+not include HTTP/TLS headers or independently measure the network link.
 
 The client defaults to an 8 MiB **raw** state size cap, constrained further by
-both endpoints. An operator may explicitly request `--max-state-mib 1..32`
-when supported; base64 payloads are larger, so the server and bridge body
-limits must also accommodate the envelope. No unbounded streaming or external
-KV format is accepted. Network operation timeouts are 15 seconds for metadata,
-120 for export/import, and 180 for raw prefill/decode. Mutating requests are
-not silently retried after transport failure.
+both endpoints' server and RAM limits.
+An operator may explicitly request `--max-state-mib 1..32` on capable peers.
+Any HTTP intermediary must accept the entire frame or JSON envelope, not
+just the raw state. No unbounded streaming or external KV format is accepted. Whole
+operation deadlines are 15 seconds for metadata, 120 for export/import, and
+180 for raw prefill/decode.
 
 ## Explicit cold prefill and greedy raw-token decode
 
