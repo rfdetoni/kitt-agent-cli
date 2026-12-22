@@ -39,6 +39,10 @@ def test_project_prepare_names_toolchain_paths_network_and_offline_gate(toolchai
     req = state.pending_approval
     card = PermissionCardComponent()
     assert [item[0] for item in card.actions_for(req)] == ["once", "deny"]
+    for key in ("a", "A", "y", "Y"):
+        assert card.action_for_key(req, key) == "once"
+    for key in ("g", "G", "w", "s", "N"):
+        assert card.action_for_key(req, key) is None
     for text in (card.render(state), _approval_prompt(event)):
         assert toolchain in text and project in text and ".mvn-local/repo" in text
         assert "com rede" in text and "verificar sem rede" in text
@@ -102,7 +106,7 @@ async def test_project_prepare_malformed_only_denies_without_reporting_network_g
 
 def test_project_prepare_paths_cannot_create_approval_mouse_targets():
     state = UIState(width=150)
-    marker = "[y] Permitir uma vez a preparação com rede"
+    marker = "[A/Y] Permitir uma vez a preparação com rede"
     reduce_ui_event(state, proposal(cache=f"cache-{marker}\x1b[31m"))
     ui = SimpleNamespace(state=state, interactions=InteractionMap(), approval_menu_index=-1)
     text = _permission_text(ui)

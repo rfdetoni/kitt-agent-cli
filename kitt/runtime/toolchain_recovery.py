@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import sqlite3
 import tomllib
@@ -18,6 +19,8 @@ from kitt.runtime.state import RuntimeStateStore
 from kitt.security.capabilities import CAP_PROCESS_RUN, CAP_REPO_WRITE
 from kitt.security.path_policy import PathPolicy
 from kitt.security.workspace_fs import WorkspaceFileSystem
+
+logger = logging.getLogger(__name__)
 
 PREPARE = "project.prepare"
 _STATE_PREFIX = "project.toolchain-recovery:"
@@ -374,7 +377,10 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
         "preinstalled_toolchain_only": True,
         **({"cancellation": tokens.token(turn_id)} if tokens is not None else {}),
     }
+    logger.info("toolchain preparation started turn=%s family=%s", turn_id, gate.toolchain)
     downloaded = runner.run(args["argv"], timeout_seconds=240, sandbox_profile="workspace-write+network", **common)
+    logger.info("toolchain download finished turn=%s rc=%s timed_out=%s cancelled=%s",
+                turn_id, downloaded.returncode, downloaded.timed_out, downloaded.cancelled)
     if not _receipt(downloaded, isolated=False) or downloaded.returncode != 0:
         output = redact((downloaded.stderr or downloaded.stdout or "").strip())[-2400:]
         return fail("Approved dependency download failed. The offline check did not run. " + output)
@@ -384,6 +390,8 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
     verified = runner.run(
         args["offline_argv"], timeout_seconds=240, sandbox_profile="workspace-write", **common,
     )
+    logger.info("toolchain offline verification finished turn=%s rc=%s timed_out=%s cancelled=%s",
+                turn_id, verified.returncode, verified.timed_out, verified.cancelled)
     ok = _receipt(verified, isolated=True) and verified.returncode == 0
     raw_output = f"{verified.stderr or ''}\n{verified.stdout or ''}"
     output = redact(raw_output.strip())[-2400:]

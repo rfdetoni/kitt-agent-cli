@@ -419,6 +419,8 @@ def handle_approval_required(state: UIState, event: ApprovalRequired) -> None:
     ):
         return
     state.status_text = "APPROVAL"
+    if not state.pending_approvals:
+        state.approval_feedback = ""
     args_dict = event.args if isinstance(event.args, dict) else {}
     patch = args_dict.get("patch", "")
     affected = [args_dict.get("path")] if "path" in args_dict and args_dict.get("path") else ([args_dict.get("file")] if "file" in args_dict and args_dict.get("file") else [])

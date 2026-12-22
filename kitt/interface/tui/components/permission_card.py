@@ -9,21 +9,21 @@ from kitt.interface.tui.approval_scope import (
 
 class PermissionCardComponent:
     ACTIONS = (
-        ("once", "Permitir uma vez", "y"),
+        ("once", "Permitir uma vez", "A/Y"),
         ("always_session", "Sempre nesta sessão", "s"),
-        ("allow_all", "Allow-all neste workspace (todas as ferramentas)", "A"),
+        ("allow_all", "Allow-all neste workspace (todas as ferramentas)", "G"),
         ("always_workspace", "Sempre esta ferramenta no workspace", "w"),
         ("deny", "Negar", "n"),
         ("deny_all", "Negar todas", "N"),
     )
 
     EXTERNAL_WRITE_ACTIONS = (
-        ("once", "Permitir escrita neste arquivo a partir de agora", "y"),
+        ("once", "Permitir escrita neste arquivo a partir de agora", "A/Y"),
         ("deny", "Negar", "n"),
     )
 
     PROJECT_PREPARE_ACTIONS = (
-        ("once", "Permitir uma vez a preparação com rede", "y"),
+        ("once", "Permitir uma vez a preparação com rede", "A/Y"),
         ("deny", "Negar", "n"),
     )
 
@@ -35,6 +35,18 @@ class PermissionCardComponent:
             actions = cls.PROJECT_PREPARE_ACTIONS
             return actions if project_prepare_details(request.get("args")) else actions[1:]
         return cls.ACTIONS
+
+    @classmethod
+    def action_for_key(cls, request: dict | None, key: str) -> str | None:
+        # The same table drives the visible choices and keyboard handling.
+        # n/N intentionally distinguish deny-one from deny-all.
+        for action, _, shortcut in cls.actions_for(request):
+            if any(
+                key == part if part in {"n", "N"} else key.casefold() == part.casefold()
+                for part in shortcut.split("/")
+            ):
+                return action
+        return None
 
     def render(self, state: UIState, width: int = 88, selected_action: int = -1, *, submitting: bool = False) -> str:
         t = DEFAULT_THEME
@@ -67,9 +79,14 @@ class PermissionCardComponent:
         status = " Enviando decisão…" if submitting else " Aguardando sua decisão (sem timeout)."
         if not submitting and getattr(state, "status_text", "") == "ERROR":
             status = " Decisão não confirmada. Tente novamente."
+        if not submitting and getattr(state, "approval_feedback", ""):
+            status = " " + state.approval_feedback
         lines = [
             t.format_primary(f" APROVAÇÃO NECESSÁRIA{queue_note}"),
             status,
+            " A/Y: aprovar somente a opção exibida; n: negar." if any(
+                action == "once" for action, _, _ in self.actions_for(req)
+            ) else " n: negar.",
             f"│ Ferramenta: {tool_name:<28} │",
             f"│ Risco     : {risk_label:<28} │",
         ]

@@ -88,3 +88,8 @@ exatas exibidas na aprovação. Seletores de teste são preservados; flags que
 permitem ocultar a ausência de testes não são receitas de verificação.
 Nunca fabrique dependências: cópias/renomeações literais em caches conhecidos
 são rejeitadas; o gerenciador de pacotes permanece responsável pela integridade.
+
+No popup, `A` ou `Y` aprova somente a ação exibida, e `n` nega.
+`G` seleciona a autorização ampla somente nos popups que a oferecem;
+preparações de dependências não aceitam essa opção. Após o aceite da
+autoridade, o popup fecha enquanto a preparação e a verificação continuam.

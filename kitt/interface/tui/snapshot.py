@@ -18,7 +18,7 @@ def render_snapshot(state: UIState, width: int, height: int) -> str:
             lines.append(f"SIDEBAR: {state.large_model} | tokens {state.tokens_used}")
         lines.append("PROMPT: " + state.input_draft)
     if state.pending_approval:
-        lines += ["APPROVAL REQUIRED", f"{state.pending_approval['tool_name']} [y/n]"]
+        lines += ["APPROVAL REQUIRED", f"{state.pending_approval['tool_name']} [A/Y/n]"]
     if state.active_overlay:
         lines.append(f"OVERLAY: {state.active_overlay}")
     if state.toasts:

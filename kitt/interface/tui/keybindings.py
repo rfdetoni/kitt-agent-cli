@@ -550,9 +550,6 @@ def build_key_bindings(ui):
     def _(event):
         ui.request_exit()
 
-    @kb.add("y", filter=permission, eager=True)
-    @kb.add("Y", filter=permission, eager=True)
-    def _(event): asyncio.create_task(ui.resolve_approval("once"))
 
     @kb.add("up", filter=permission)
     @kb.add("s-tab", filter=permission)
@@ -572,25 +569,26 @@ def build_key_bindings(ui):
     def _(event):
         actions = PermissionCardComponent.actions_for(ui.state.pending_approval)
         if 0 <= ui.approval_menu_index < len(actions):
-            asyncio.create_task(ui.resolve_approval(actions[ui.approval_menu_index][0]))
+            pending = ui.state.pending_approval
+            if pending is not None:
+                asyncio.create_task(ui.resolve_approval(actions[ui.approval_menu_index][0], expected_id=pending["approval_id"]))
 
-    @kb.add("a", filter=permission, eager=True)
-    @kb.add("A", filter=permission, eager=True)
-    def _(event): asyncio.create_task(ui.resolve_approval("allow_all"))
+    # Dispatch only visible actions. A/Y always means exact approval; G is
+    # workspace-wide allow-all, and is unavailable in restricted prompts.
+    def approval_shortcut(event):
+        pending = ui.state.pending_approval
+        if not pending or getattr(ui, "_approval_in_flight", False):
+            return
+        key = event.key_sequence[-1].data
+        action = PermissionCardComponent.action_for_key(pending, key)
+        if action is None:
+            ui.state.approval_feedback = "Atalho indisponível. Escolha uma opção exibida."
+            event.app.invalidate()
+            return
+        asyncio.create_task(ui.resolve_approval(action, expected_id=pending["approval_id"]))
 
-    @kb.add("w", filter=permission, eager=True)
-    @kb.add("W", filter=permission, eager=True)
-    def _(event): asyncio.create_task(ui.resolve_approval("always_workspace"))
-
-    @kb.add("s", filter=permission, eager=True)
-    @kb.add("S", filter=permission, eager=True)
-    def _(event): asyncio.create_task(ui.resolve_approval("always_session"))
-
-    @kb.add("n", filter=permission, eager=True)
-    def _(event): asyncio.create_task(ui.resolve_approval("deny"))
-
-    @kb.add("N", filter=permission, eager=True)
-    def _(event): asyncio.create_task(ui.resolve_approval("deny_all"))
+    for key in ("a", "A", "y", "Y", "g", "G", "w", "W", "s", "S", "n", "N"):
+        kb.add(key, filter=permission, eager=True)(approval_shortcut)
 
     autonomy_cond = Condition(lambda: ui.state.active_overlay == "autonomy_control")
 

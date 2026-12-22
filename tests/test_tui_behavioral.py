@@ -184,11 +184,15 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
                 ui.open_overlay("permission", ui.permission_control)
                 pipe.send_text("A")
                 await asyncio.sleep(0.12)
-                ui.resolve_approval.assert_awaited_once_with("allow_all")
+                ui.resolve_approval.assert_awaited_once_with("once", expected_id="keyboard")
+                ui.resolve_approval.reset_mock()
+                pipe.send_text("G")
+                await asyncio.sleep(0.12)
+                ui.resolve_approval.assert_awaited_once_with("allow_all", expected_id="keyboard")
                 ui.resolve_approval.reset_mock()
                 pipe.send_text("w")
                 await asyncio.sleep(0.12)
-                ui.resolve_approval.assert_awaited_once_with("always_workspace")
+                ui.resolve_approval.assert_awaited_once_with("always_workspace", expected_id="keyboard")
                 ui.close_overlay(cancel_pending=False)
                 ui._set_autonomy_profile = AsyncMock()
                 ui.open_overlay("autonomy_control", ui.autonomy_control)
@@ -200,6 +204,53 @@ class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.12)
                 ui._set_autonomy_profile.assert_awaited_once_with("supervised")
             finally:
+                ui.request_exit()
+                await asyncio.wait_for(task, 2)
+
+    async def test_project_prepare_keyboard_a_approves_exactly_once(self):
+        with create_pipe_input() as pipe:
+            ui = KittUIApp(self.runtime, "tui", input=pipe, output=DummyOutput(), no_animation=True)
+            ui.build_application()
+            received, release = asyncio.Event(), asyncio.Event()
+
+            async def acknowledge(approval_id, allow):
+                self.assertEqual(approval_id, "prepare")
+                self.assertTrue(allow)
+                received.set()
+                await release.wait()
+                return {"status": "ok", "decision": "approved", "execution_status": "running"}
+
+            daemon = SimpleNamespace(approval_action=AsyncMock(side_effect=acknowledge),
+                                     remember_approval=AsyncMock(), close=AsyncMock())
+            ui.bridge._daemon_bridge = daemon
+            task = asyncio.create_task(ui.run_async())
+            try:
+                await asyncio.sleep(0.05)
+                ui._on_event(ApprovalRequired(
+                    approval_request_id="prepare", conversation_id="conv", tool_name="project.prepare",
+                    args={"toolchain": "maven", "project": "pom.xml", "cache": ".mvn-local/repo",
+                          "network": True, "argv": ["mvn", "dependency:go-offline"],
+                          "offline_argv": ["mvn", "-o", "test"]},
+                ))
+                self.assertIn("[A/Y]", ui._permission_text())
+                pipe.send_text("G")
+                await asyncio.sleep(0.1)
+                self.assertIn("Atalho indisponível", ui._permission_text())
+                daemon.approval_action.assert_not_awaited()
+                pipe.send_text("A")
+                await asyncio.wait_for(received.wait(), 2)
+                self.assertEqual(ui.state.active_overlay, "permission")
+                pipe.send_text("A")
+                await asyncio.sleep(0.1)
+                daemon.approval_action.assert_awaited_once_with("prepare", True)
+                release.set()
+                async with asyncio.timeout(2):
+                    while ui.state.pending_approval is not None or ui.state.active_overlay == "permission":
+                        await asyncio.sleep(0.01)
+                daemon.remember_approval.assert_not_awaited()
+                self.assertEqual(ui.state.status_text, "PROCESSING")
+            finally:
+                release.set()
                 ui.request_exit()
                 await asyncio.wait_for(task, 2)
 

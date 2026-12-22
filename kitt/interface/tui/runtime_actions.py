@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 import uuid
 from pathlib import Path
@@ -14,6 +15,8 @@ from kitt.integrations.git import read_git_branch_name
 from kitt.interface.tui.overlay_models import SessionPickerModel, TimelineModel
 from kitt.interface.tui.state import safe_text
 from kitt.interface.tui.approval_scope import PROJECT_PREPARE, is_external_write, project_prepare_details
+
+logger = logging.getLogger(__name__)
 
 def _show_result(ui, text: str) -> None:
     ui.state.route = "session"
@@ -301,6 +304,9 @@ async def resolve_approval(ui, mode: str | bool = "once", *, expected_id: str | 
     if not pending or (expected_id is not None and pending["approval_id"] != expected_id):
         return
     ui._approval_in_flight = True
+    ui.state.approval_feedback = ""
+    logger.info("approval decision requested id=%s tool=%s mode=%s",
+                pending["approval_id"], pending.get("tool_name"), mode)
     if ui.application:
         ui.application.invalidate()
     try:
@@ -310,7 +316,12 @@ async def resolve_approval(ui, mode: str | bool = "once", *, expected_id: str | 
         ui.state.status_text = "ERROR"
     finally:
         ui._approval_in_flight = False
+        logger.info("approval decision finished id=%s pending=%s status=%s",
+                    pending["approval_id"],
+                    any(item.get("approval_id") == pending["approval_id"] for item in ui.state.pending_approvals),
+                    ui.state.status_text)
         if ui.state.pending_approval is not pending:
+            ui.state.approval_feedback = ""
             ui.approval_menu_index = -1
             if ui.state.pending_approval and hasattr(ui, "permission_window"):
                 ui.permission_window.vertical_scroll = 0
@@ -421,6 +432,8 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
                     # Never reopen that request just because escalation failed.
                     ui.state.add_toast(f"Ação aprovada; allow-all não ativado: {exc}", persistent=True)
             ui.state.status_text = "PROCESSING" if allow else "SYSTEM ONLINE"
+            if pending.get("tool_name") == PROJECT_PREPARE and acknowledgment.get("execution_status") == "running":
+                ui.state.add_toast("Preparação autorizada. Baixando dependências e verificando offline.")
             if acknowledgment.get("execution_status") == "failed":
                 ui.state.add_toast(
                     str(acknowledgment.get("execution_error") or "Approved action failed"),
@@ -463,6 +476,12 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
             if grant is None:
                 raise RuntimeError("Local authority did not acknowledge approval")
             _remove_pending_approval(ui, pending["approval_id"])
+            # Local authority already issued the exact grant. Do not keep an
+            # empty approval modal open while an approved build is running.
+            if (pending.get("tool_name") == PROJECT_PREPARE and not ui.state.pending_approvals
+                    and ui.state.active_overlay == "permission"):
+                ui.close_overlay(cancel_pending=False)
+                ui.state.status_text = "PROCESSING"
             if direct_tool := pending.get("direct_tool"):
                 resume_tool, resume_args = direct_tool
                 security_context = _direct_user_security_context(
