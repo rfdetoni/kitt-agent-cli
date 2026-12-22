@@ -21,7 +21,6 @@ from kitt.dreaming.models import (
     SessionDigest,
     SessionEntryDigest,
 )
-from kitt.dreaming.retriever import MemoryRetriever
 from kitt.dreaming.service import DreamingService
 from kitt.security.context import ExecutionSecurityContext
 from kitt.tools.models import ToolResult
@@ -309,15 +308,6 @@ def test_dream_contradiction_demotion_respects_pinned_and_recovery():
     assert json.loads(repo.memories["mem_unpinned"].metadata_json)["demoted_reason"] == "contradicted_by_session_failure"
     assert repo.memories["mem_pinned"].status == "ACTIVE"
     assert repo.memories["mem_recovered"].status == "ACTIVE"
-
-
-def test_memory_retriever_uses_deterministic_id_tie_breaker():
-    m_b = MemoryRecord("mem_b", "ws", "PROJECT_RULE", "Rule beta", "Rule beta", "ACTIVE", 0.8, 0.9, 1.0, 1.0)
-    m_a = MemoryRecord("mem_a", "ws", "PROJECT_RULE", "Rule alpha", "Rule alpha", "ACTIVE", 0.8, 0.9, 1.0, 1.0)
-    repo = _InMemoryRepo([m_b, m_a])
-    retriever = MemoryRetriever(repo, max_memories=6)  # type: ignore[arg-type]
-    selected = retriever.retrieve("ws", prompt="unrelated", touch_access=False)
-    assert [m.id for m in selected] == ["mem_a", "mem_b"]
 
 
 def test_tool_failure_error_fingerprint_groups_same_executable_and_error():

@@ -26,8 +26,6 @@ Rust search engine or introducing a vector database.
 - Parser adapter version changes force reindex even when mtime/size are unchanged.
 - `RepositoryIndex.close()` waits for an active background build before closing SQLite.
 - In-memory history commit failures propagate instead of being reported as success.
-- `AgentLoop` now transitions `REPAIR -> VERIFY`, requiring a successful verification
-  before `DONE`.
 
 ## Architectural constraints preserved
 

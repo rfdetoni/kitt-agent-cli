@@ -93,16 +93,3 @@ class RoutingDecision:
     def __post_init__(self):
         if self.privacy_mode not in PRIVACY_MODES:
             raise ValueError(f"Invalid privacy mode {self.privacy_mode!r}")
-
-
-@dataclass(frozen=True)
-class ExecutionHandoff:
-    original_task: str
-    verified_facts: Tuple[str, ...]
-    selected_sources: Tuple[Dict, ...]
-    tool_results: Tuple[Dict, ...]
-    errors: Tuple[str, ...]
-    validation_results: Tuple[Dict, ...]
-    pending_actions: Tuple[str, ...]
-    input_tokens_spent: int
-    output_tokens_spent: int

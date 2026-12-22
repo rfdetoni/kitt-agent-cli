@@ -63,7 +63,7 @@ After every code implementation/edit:
 ## Context Engine Rules
 
 - `KittRuntime`, `TurnProcessor`, and `ToolRegistry` must share one `ContextEngine` and one `RepositoryIndex`.
-- Do not create `LocalFileIndexer` in hot path queries when `RepositoryIndex` is available.
+- Use the shared `RepositoryIndex`; do not build a second file index on hot paths.
 - Do not re-send whole repository, whole README, whole history, or whole memory by convenience.
 - Keep FTS/search queries escaped and bounded.
 - Keep index operations bounded by files, bytes, result count, and time.

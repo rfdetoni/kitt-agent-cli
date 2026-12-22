@@ -115,7 +115,7 @@ class OpenAIResponsesAdapter:
                 raise ProviderProtocolError(
                     "OpenAI Responses stream ended before a completion marker"
                 )
-        except socket.timeout as exc:
+        except TimeoutError as exc:
             raise ProviderTimeoutError(f"OpenAI Responses request timed out after {request.timeout_seconds}s") from exc
         except urllib.error.HTTPError as e:
             handle_http_error(e, url)

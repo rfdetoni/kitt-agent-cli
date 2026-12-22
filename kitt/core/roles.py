@@ -9,7 +9,6 @@ from kitt.security.capabilities import (
     CAP_CHILD_MESSAGE,
     CAP_MEMORY_READ,
     CAP_PROCESS_RUN,
-                CAP_CHILD_MESSAGE,
     CAP_SAFE_COMPUTE,
     CAP_REPO_READ,
     CAP_REPO_SEARCH,

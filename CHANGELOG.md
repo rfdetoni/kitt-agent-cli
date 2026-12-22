@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.7.1 — targeted runtime maintenance
+
+- Reduce bounded file-read allocations while retaining exact UTF-8 pagination and workspace safeguards.
+- Eliminate duplicate engineering validation for delegated file operations without bypassing authorization or rollback.
+- Remove shadowed and unused internal implementations and redundant prompt fields.
+- Extend static checks to catch duplicate declarations.
+
 ## 2.7.0 — verified small-model autonomy
 
 - Apply exact symbol-local edits, Python suite replacements and conservative local renames through the existing approval, guarded-write and undo flow.

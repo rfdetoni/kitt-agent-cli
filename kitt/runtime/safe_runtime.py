@@ -366,9 +366,8 @@ class SafeRuntime(_core.SafeRuntime):
         if op == "repo.list":
             return self._op_repo_list(args, security_context)
         if op == "repo.write_file":
-            result = self._op_registry_tool(
-                "repo.write_file",
-                "write_file",
+            result = self._op_file_mutation_delegate(
+                op,
                 args,
                 turn_id,
                 origin,

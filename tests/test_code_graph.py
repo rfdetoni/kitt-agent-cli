@@ -1,3 +1,5 @@
+import json
+
 from kitt.index.repository import RepositoryIndex
 from kitt.context_engine.engine import ContextEngine
 
@@ -99,7 +101,8 @@ def test_quoted_short_symbol_automatic_context(tmp_path):
         blocks = engine.get_relevant_context("Read `a`", root_dir=str(tmp_path), max_tokens=1000)
         text = blocks[0].content
         assert "def a()" in text
-        assert "not_found:symbol:Read" not in text
+        rows = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+        assert {"not_found": "symbol:Read"} not in rows
 
 
 def test_natural_language_automatically_discovers_graph_and_body(tmp_path):

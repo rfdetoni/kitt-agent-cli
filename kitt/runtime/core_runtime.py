@@ -937,8 +937,14 @@ class SafeRuntime:
             "backend.validate": lambda: self._op_backend_validate(args),
             "backend.plan": lambda: self._op_backend_plan(args),
             "backend.compile": lambda: self._op_backend_compile(args),
-            "repo.create_directory": lambda: self._op_registry_tool("repo.create_directory", "create_directory", args, turn_id, origin, security_context, grant, expected_approval_id, automatic_budget_reserved),
-            "patch.apply": lambda: self._op_registry_tool("patch.apply", "apply_patch", args, turn_id, origin, security_context, grant, expected_approval_id, automatic_budget_reserved),
+            "repo.create_directory": lambda: self._op_file_mutation_delegate(
+                op, args, turn_id, origin, security_context, grant,
+                expected_approval_id, automatic_budget_reserved,
+            ),
+            "patch.apply": lambda: self._op_file_mutation_delegate(
+                op, args, turn_id, origin, security_context, grant,
+                expected_approval_id, automatic_budget_reserved,
+            ),
             "sandbox.run": lambda: self._op_autonomous_sandbox_run(args, turn_id, security_context),
             "autopilot.checkpoint": lambda: SafeRuntimeResult(
                 True, op, data=self.autopilot_tasks.checkpoint(args, turn_id),
@@ -1662,6 +1668,18 @@ class SafeRuntime:
                     error="Safe Python worker returned invalid structured output",
                 )
         return delegated
+
+    def _op_file_mutation_delegate(
+        self, operation, args, turn_id, origin, security_context, grant,
+        expected_approval_id, automatic_budget_reserved,
+    ):
+        spec = self.operation_registry.get(operation)
+        if spec is None or not spec.resume_tool_name:
+            return SafeRuntimeResult(False, operation, error="No file mutation delegate registered")
+        return self._op_registry_tool(
+            operation, spec.resume_tool_name, args, turn_id,
+            origin, security_context, grant, expected_approval_id, automatic_budget_reserved,
+        )
 
     def _op_registry_tool(
         self,

@@ -76,7 +76,7 @@ class ACPServer:
                 and response["outcome"].get("outcome") == "selected"
                 and response["outcome"].get("optionId") == "allow-once"
             )
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        except (TimeoutError, asyncio.CancelledError):
             return False
         finally:
             self._pending_permissions.pop(request_id, None)

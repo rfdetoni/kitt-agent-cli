@@ -15,7 +15,7 @@ import uuid
 from kitt.adapters.providers.http_security import TransportCancellation, cancellation_scope, secure_urlopen
 from kitt.adapters.providers.privacy import profile_processing_is_local
 
-from typing import Callable, Dict, Generator, List, Optional, TypeAlias
+from typing import Callable, Dict, Generator, List, Optional
 
 from kitt.domain.entities import ModelProfile
 from kitt.domain.local_model import is_trusted_lan_profile
@@ -259,10 +259,10 @@ class _StreamingTraceSummary:
         }
 
 
-LLMError: TypeAlias = ProviderError
-LLMConnectionError: TypeAlias = ProviderConnectionError
-LLMTimeoutError: TypeAlias = ProviderTimeoutError
-LLMProtocolError: TypeAlias = ProviderProtocolError
+LLMError = ProviderError
+LLMConnectionError = ProviderConnectionError
+LLMTimeoutError = ProviderTimeoutError
+LLMProtocolError = ProviderProtocolError
 
 
 class LLMEmptyResponseError(LLMError):
@@ -271,17 +271,6 @@ class LLMEmptyResponseError(LLMError):
 
 class UnsupportedProviderError(LLMError):
     """Raised when a backend provider is unknown or unsupported."""
-
-
-def _with_retry(fn, max_retries: int = 3, base_delay: float = 0.5):
-    """Backward-compatible helper delegating retry behavior to RetryPolicy."""
-    policy = RetryPolicy(
-        RetryConfig(
-            max_retries=max_retries,
-            base_delay_ms=int(base_delay * 1000),
-        )
-    )
-    yield from policy.execute_with_retry(fn)
 
 
 class LLMClient:

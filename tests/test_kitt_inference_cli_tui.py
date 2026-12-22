@@ -12,8 +12,6 @@ from kitt.adapters.providers.endpoint_security import (
     inference_credential_ref,
 )
 from kitt.adapters.providers.inference_registry import InferenceRegistry
-from kitt.adapters.providers.registry import ProviderRegistry
-from kitt.adapters.providers.selection import ModelSelectionService
 from kitt.interface.cli.main import main as cli_main
 from kitt.interface.tui.command_dispatcher import _execute_command
 from kitt.interface.tui.commands import CommandRegistry
@@ -74,6 +72,10 @@ def test_cli_inference_lifecycle_and_secret_hygiene(tmp_path, monkeypatch, capsy
         use_out = json.loads(capsys.readouterr().out)
         assert use_out["ok"] is True
         assert use_out["model"] == "qwen4"
+        router = TaskRouter(root_dir=str(ws))
+        router.load_config(str(ws))
+        profile = router.config.profiles["execute"]
+        assert profile.backend == "kitt-inference" and profile.supports_tools
         router_text = (ws / ".kitt-router.json").read_text(encoding="utf-8")
         assert "super-secret-token-value" not in router_text
 
@@ -93,7 +95,7 @@ def test_cli_inference_lifecycle_and_secret_hygiene(tmp_path, monkeypatch, capsy
         srv.server_close()
 
 
-def test_model_selection_service_and_tui_inference_dispatch(tmp_path, monkeypatch):
+def test_tui_inference_lists_and_pins_server(tmp_path, monkeypatch):
     monkeypatch.setenv("KITT_HOME", str(tmp_path / "home"))
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -104,17 +106,6 @@ def test_model_selection_service_and_tui_inference_dispatch(tmp_path, monkeypatc
         ProviderAuthService().login(
             inference_credential_ref(origin).removeprefix("auth:"), "tok", method="api_key"
         )
-        # Select via ModelSelectionService on loopback HTTP
-        router = TaskRouter(root_dir=str(ws))
-        router.load_config(str(ws))
-        reg = ProviderRegistry()
-        svc = ModelSelectionService(str(ws), reg, router)
-        res = asyncio.run(svc.select("execute", "kitt-inference", "qwen4", base_url=origin))
-        assert res.success is True, res.error_message
-        prof = router.config.profiles["execute"]
-        assert prof.backend == "kitt-inference"
-        assert prof.supports_tools is True
-
         # TUI /inference command registered and dispatches cleanly
         cmd_reg = CommandRegistry()
         assert cmd_reg.find("/inference") is not None
@@ -133,10 +124,17 @@ def test_model_selection_service_and_tui_inference_dispatch(tmp_path, monkeypatc
             async def _run_blocking(self, fn, *args, **kwargs):
                 return fn(*args, **kwargs)
 
-        InferenceRegistry().add_server(name="local-inf", url=origin)
-        handled = asyncio.run(_execute_command(_FakeUI(), "/inference"))
-        assert handled is True
+        registry = InferenceRegistry()
+        registry.add_server(name="local-inf", url=origin)
+        ui = _FakeUI()
+        assert asyncio.run(_execute_command(ui, "/inference")) is True
         assert shown and "local-inf" in shown[0]
+        assert asyncio.run(_execute_command(ui, "/inference use local-inf qwen4")) is True
+        selection = registry.snapshot()
+        assert selection["selected_server"] == "local-inf"
+        assert selection["selected_model"] == "qwen4"
+        assert selection["auto_select"] is False
+        assert not state.generate_calls
     finally:
         srv.shutdown()
         srv.server_close()

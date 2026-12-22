@@ -316,7 +316,7 @@ class MCPClient:
             return await asyncio.wait_for(
                 future, timeout=timeout
             )
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise MCPTimeoutError(
                 f"MCP request '{method}' (id={request_id}) timed out "
                 f"after {timeout}s."

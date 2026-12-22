@@ -5,7 +5,7 @@ class TestSmoke(unittest.TestCase):
         import kitt.domain.entities
         import kitt.context_engine.engine
         import kitt.context_engine.parser
-        import kitt.context_engine.graph
+        import kitt.index.repository
         import kitt.context_engine.agents_reader
         import kitt.context_filter.semantic_filter
         import kitt.application.project_budget
@@ -22,7 +22,7 @@ class TestSmoke(unittest.TestCase):
         import kitt.skills.skill_manager
         import kitt.adapters.providers.client
         import kitt.tools.policy_engine
-        import kitt.tools.agent_loop
+        import kitt.core.turn_tool_loop
         import kitt.tools.build_detector
         import kitt.interface.tui.app
         import kitt.composition.runtime

@@ -5,10 +5,19 @@ from kitt.tools import registry_core as _core
 
 # Read the exact extended registry executed by SafeRuntime, not only its base.
 # Otherwise model-facing schemas silently omit supported bounded host operations.
-from kitt.runtime.operations import model_visible_operation_names
+from kitt.runtime.operations import OPERATION_SPECS, model_visible_operation_names
 
 
 ToolResult = _core.ToolResult
+
+
+# Only these host operations exclusively delegate one file mutation. The
+# concrete tool owns its lifecycle, including when the broker decodes args.
+_RUNTIME_FILE_MUTATION_DELEGATES = {
+    "repo.write_file": "write_file",
+    "patch.apply": "apply_patch",
+    "repo.create_directory": "create_directory",
+}
 
 
 def runtime_operation_names() -> tuple[str, ...]:
@@ -158,6 +167,14 @@ class ToolRegistry(_core.ToolRegistry):
         ):
             from kitt.core.agent_runtime import execute_tool_with_engineering
 
+            delegate_owns_mutation = False
+            if tool_name == "kitt_runtime" and type(self._handlers.get(tool_name)) is _core.SafeRuntimeHandler:
+                operation = str(normalized_args.get("operation") or "").strip()
+                concrete = _RUNTIME_FILE_MUTATION_DELEGATES.get(operation)
+                spec = OPERATION_SPECS.get(operation)
+                delegate_owns_mutation = (
+                    concrete is not None and spec is not None and spec.resume_tool_name == concrete
+                )
             return execute_tool_with_engineering(
                 processor,
                 self,
@@ -165,6 +182,7 @@ class ToolRegistry(_core.ToolRegistry):
                 tool_name,
                 normalized_args,
                 *positional,
+                delegate_owns_mutation=delegate_owns_mutation,
                 **kwargs,
             )
         return super().execute_tool(

@@ -213,7 +213,7 @@ class KittReverseProxyAdapter(OpenAIChatAdapter):
                                 state["arguments"] += arguments
                             if len(state["name"]) > 64 or len(state["arguments"].encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES:
                                 raise ProviderProtocolError("KITT reverse proxy tool call exceeds protocol limits")
-        except socket.timeout as exc:
+        except TimeoutError as exc:
             # The browser may already have submitted the request. Retrying this
             # logical WebChat turn can duplicate model actions.
             raise ProviderProtocolError(

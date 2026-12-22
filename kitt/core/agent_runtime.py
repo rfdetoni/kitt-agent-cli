@@ -934,6 +934,7 @@ def execute_tool_with_engineering(
     name,
     args,
     *pos,
+    delegate_owns_mutation: bool = False,
     **kwargs,
 ):
     """Apply Agent-owned execution controls around the registry's canonical executor."""
@@ -972,6 +973,9 @@ def execute_tool_with_engineering(
 
         security_context = kwargs.get("security_context")
         external_request = _external_request(registry, name, arguments)
+        # An exclusively delegating broker still admits and authorizes the
+        # request. Only the concrete executor owns the mutation lifecycle.
+        owns_file_mutation = not delegate_owns_mutation and is_file_mutation(name, arguments)
         coordinator = getattr(processor, "run_coordinator", None)
         resource_coordinator = getattr(processor, "resource_coordinator", None)
         claimed = False
@@ -1001,7 +1005,7 @@ def execute_tool_with_engineering(
                 approval_manager=registry.approval_manager,
                 sandbox_profile=sandbox_profile,
             )
-            if coordinator is not None and conv and turn:
+            if not delegate_owns_mutation and coordinator is not None and conv and turn:
                 coordinator.claim_tool(
                     conv,
                     turn,
@@ -1010,7 +1014,7 @@ def execute_tool_with_engineering(
                 )
                 claimed = True
             try:
-                if resource_coordinator is not None and conv and turn:
+                if not delegate_owns_mutation and resource_coordinator is not None and conv and turn:
                     resources = resource_coordinator.resources_for_tool(
                         name,
                         arguments,
@@ -1070,7 +1074,7 @@ def execute_tool_with_engineering(
                 and coordinator is not None
                 and conv
                 and turn
-                and is_file_mutation(name, arguments)
+                and owns_file_mutation
             ):
                 planned_paths = coordinator.mutation_paths(name, arguments)
                 if (
@@ -1106,14 +1110,17 @@ def execute_tool_with_engineering(
             result = base_execute(name, args, *pos, **kwargs)
             if plans and check_binding:
                 plans.record_check(conv, turn, check_binding, result)
-            paths = [] if external_request else _affected_paths(processor, name, arguments, result)
+            paths = (
+                [] if external_request or delegate_owns_mutation
+                else _affected_paths(processor, name, arguments, result)
+            )
             if snapshot is not None:
                 result.metadata = dict(getattr(result, "metadata", {}) or {})
                 result.metadata["workspace_snapshot_id"] = snapshot.snapshot_id
 
             if (
                 getattr(result, "success", False)
-                and is_file_mutation(name, arguments)
+                and owns_file_mutation
                 and paths
             ):
                 rollback_guard = None

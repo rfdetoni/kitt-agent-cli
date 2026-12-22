@@ -312,7 +312,7 @@ class KittInferenceAdapter:
             if isinstance(exc.reason, socket.timeout):
                 raise ProviderTimeoutError(f"KITT Inference request timed out at {origin}") from exc
             raise ProviderConnectionError(f"Could not connect to KITT Inference at {origin}: {sanitize_remote_text(str(exc.reason))}") from exc
-        except socket.timeout as exc:
+        except TimeoutError as exc:
             raise ProviderTimeoutError(f"KITT Inference request timed out at {origin}") from exc
         except json.JSONDecodeError as exc:
             raise ProviderProtocolError(f"Malformed JSON from KITT Inference at {origin}") from exc
@@ -1130,7 +1130,7 @@ class KittInferenceAdapter:
             if isinstance(exc.reason, socket.timeout):
                 raise ProviderTimeoutError(f"KITT Inference request timed out at {origin}") from exc
             raise ProviderConnectionError(f"KITT Inference connection dropped at {origin}: {sanitize_remote_text(str(exc.reason))}") from exc
-        except (socket.timeout, http.client.IncompleteRead, http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
+        except (TimeoutError, http.client.IncompleteRead, http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
             raise ProviderConnectionError(f"KITT Inference stream interrupted at {origin}: {sanitize_remote_text(str(exc))}") from exc
 
     def _emit_result(self, request: LLMRequest, result: Dict[str, Any]) -> Iterator[str]:

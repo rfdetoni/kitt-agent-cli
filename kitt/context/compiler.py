@@ -166,7 +166,7 @@ class ContextCompiler:
             for path, path_id in sorted(path_ids.items(), key=lambda item: item[1]):
                 lines.append(
                     json.dumps(
-                        {"path_id": path_id, "path": path, "legacy_alias": f"[{path_id}] {path}"},
+                        {"path_id": path_id, "path": path},
                         ensure_ascii=False,
                         separators=(",", ":"),
                     )
@@ -180,7 +180,7 @@ class ContextCompiler:
             for item in quality.missing:
                 lines.append(
                     json.dumps(
-                        {"not_found": item, "legacy": f"not_found:{item}"},
+                        {"not_found": item},
                         ensure_ascii=False,
                         separators=(",", ":"),
                     )

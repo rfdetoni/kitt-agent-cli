@@ -187,9 +187,9 @@ def test_unique_basename_resolution_in_index_retrieval_and_quality_gate():
                 rejected,
                 generation=index.index_generation(),
             )
-            assert "src/main/java/Client.java" in pack.text
-            assert "not_found:path:Client.java" not in pack.text
-            assert "not_found:path:Dup.java" in pack.text
+            rows = [json.loads(line) for line in pack.text.splitlines() if line.startswith("{")]
+            assert {"path_id": "P1", "path": "src/main/java/Client.java"} in rows
+            assert [row for row in rows if "not_found" in row] == [{"not_found": "path:Dup.java"}]
             assert ContextQualityGate.evaluate(compiled_plan, pack.atoms).missing == ("path:Dup.java",)
         finally:
             index.close()

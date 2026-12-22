@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
-from kitt.domain.tool_protocol import MAX_TOOL_ARGUMENT_BYTES
 
 import ipaddress
 import json
@@ -834,7 +833,7 @@ class OpenAIChatAdapter:
                 yield ShellResponse(content) if request.wire_format == "shell" else bridge_from_action_envelope(content)
             elif tools and content_parts:
                 yield FinalResponse("".join(content_parts))
-        except socket.timeout as exc:
+        except TimeoutError as exc:
             raise ProviderTimeoutError(f"OpenAI request timed out after {request.timeout_seconds}s") from exc
         except urllib.error.HTTPError as e:
             handle_http_error(e, url)
@@ -885,7 +884,7 @@ class OpenAIChatAdapter:
                 if not models:
                     return ModelDiscoveryResult(status=ProviderDiscoveryStatus.NO_MODELS, models=[])
                 return ModelDiscoveryResult(status=ProviderDiscoveryStatus.SUCCESS, models=models)
-        except socket.timeout:
+        except TimeoutError:
             return ModelDiscoveryResult(status=ProviderDiscoveryStatus.TIMEOUT, message="Request timed out")
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):

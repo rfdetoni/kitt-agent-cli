@@ -84,7 +84,7 @@ jobs:
             benchmarks/stream_trace_ci.json
           if-no-files-found: ignore
       - name: Static critical checks
-        run: ruff check kitt --select F401,F841,F821,E9,B904,B905,S314 --exclude "**/__init__.py"
+        run: ruff check kitt --select F401,F811,F841,F821,E9,B904,B905,S314 --exclude "**/__init__.py"
       - name: Enforce Agent ownership boundary
         shell: bash
         run: |

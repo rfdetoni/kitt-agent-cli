@@ -149,7 +149,7 @@ class OllamaEmbeddingProvider:
                 local_only=True,
             ) as response:
                 data = json.loads(response.read().decode("utf-8"))
-        except socket.timeout as exc:
+        except TimeoutError as exc:
             raise EmbeddingError(f"Ollama embedding request timed out: {exc}") from exc
         except urllib.error.HTTPError as exc:
             detail = read_error_body(exc)

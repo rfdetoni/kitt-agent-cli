@@ -5,7 +5,6 @@ All transports are fakes; no llama.cpp/GPU/network required.
 """
 from __future__ import annotations
 
-import asyncio
 import io
 import json
 from unittest.mock import MagicMock, patch
@@ -37,8 +36,6 @@ from kitt.application.token_ledger import TokenLedger
 from kitt.domain.entities import ModelProfile
 from kitt.domain.providers import (
     LLMRequest,
-    ModelDescriptor,
-    ModelDiscoveryResult,
     ProviderDiscoveryStatus,
 )
 
@@ -211,30 +208,33 @@ def test_catalog_registers_llamacpp(tmp_path):
     assert provider.base_url == "http://localhost:8080"
 
 
-def test_selection_applies_llamacpp_discovery(tmp_path):
-    from kitt.adapters.providers.registry import ProviderRegistry
-    from kitt.adapters.providers.selection import ModelSelectionService
+@pytest.mark.asyncio
+async def test_tui_model_selection_applies_llamacpp_discovery(tmp_path, monkeypatch):
+    from kitt.composition.runtime import KittRuntime
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.interface.tui.app import KittUIApp
     from kitt.router.router import TaskRouter
 
-    registry = ProviderRegistry(
-        catalog=ProviderCatalogService(cache_dir=str(tmp_path / "cache")))
-    registry.discover_runtime_models = lambda *a, **kw: ModelDiscoveryResult(
-        status=ProviderDiscoveryStatus.SUCCESS,
-        models=[ModelDescriptor(
-            provider_id="llamacpp", id="qwen", name="qwen",
-            context_window=8192, supports_json=True, supports_grammar=True)],
-    )
-    service = ModelSelectionService(
-        workspace_path=str(tmp_path), registry=registry,
-        router=TaskRouter(str(tmp_path)))
-    result = asyncio.run(service.select(
-        "execute", "llamacpp", "qwen", base_url="http://localhost:8080"))
-    assert result.success, result.error_message
-    profile = service.router.config.profiles["execute"]
-    assert profile.backend == "llamacpp" and profile.protocol == "llamacpp"
-    assert profile.context_window == 8192
-    assert profile.discovered_context_window == 8192
-    assert profile.supports_grammar and profile.supports_json
+    _transport(monkeypatch, {"/props": PROPS})
+    models = {"data": [{"id": "qwen", "meta": {"n_ctx": 32768}}]}
+    monkeypatch.setattr("kitt.adapters.providers.backends.openai_chat.secure_urlopen",
+                        lambda *_a, **_kw: _FakeResponse(json.dumps(models).encode()))
+    runtime = KittRuntime.build(tmp_path, RuntimeConfig(history_enabled=False, persistence_enabled=False))
+    try:
+        ui = KittUIApp(runtime, no_animation=True)
+        try:
+            await ui._set_model_role("principal", "qwen", "llamacpp", "http://localhost:18085")
+            router = TaskRouter(str(tmp_path))
+            router.load_config(str(tmp_path))
+            profile = router.config.profiles["execute"]
+            assert profile.backend == "llamacpp" and profile.protocol == "llamacpp"
+            assert profile.context_window == 8192
+            assert profile.discovered_context_window == 8192
+            assert profile.supports_grammar and profile.supports_json
+        finally:
+            await ui.shutdown()
+    finally:
+        await runtime.aclose()
 
 
 # --- route preference ----------------------------------------------------------

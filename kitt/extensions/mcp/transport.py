@@ -123,7 +123,7 @@ class StdioTransport:
             process.terminate()
             try:
                 await asyncio.wait_for(process.wait(), timeout=2.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 process.kill()
                 await process.wait()
         except Exception as exc:

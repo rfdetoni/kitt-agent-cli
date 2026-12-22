@@ -23,13 +23,12 @@ from kitt.interface.tui.state import UIState
 
 class TestTUIBehavioralRequirements(unittest.IsolatedAsyncioTestCase):
     async def test_provider_managed_context_renders_webchat_without_local_percentage(self):
-        from kitt.interface.tui.components.sidebar import SidebarComponent
         from kitt.interface.tui.reducer import reduce_ui_event
         from kitt.interface.tui.snapshot import render_snapshot
 
         state = UIState()
         reduce_ui_event(state, BudgetApplied(total_input_tokens=50_000, reserved_output_tokens=0, window_size=0))
-        text = SidebarComponent().render(state)
+        text = KittUIApp._sidebar_text(SimpleNamespace(state=state, explicit_files=set()))
         self.assertIn("WebChat", text)
         self.assertIn("50000 tokens estimados", text)
         self.assertNotIn("100%", text)

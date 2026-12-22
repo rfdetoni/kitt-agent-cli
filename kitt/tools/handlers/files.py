@@ -1,9 +1,11 @@
 """Race-resistant filesystem read/write/list tool handlers."""
 from __future__ import annotations
 
+import codecs
 import hashlib
 import re
-from array import array
+from bisect import bisect_right
+from itertools import islice
 from typing import Any, Dict
 
 from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
@@ -14,6 +16,89 @@ from kitt.validation.generated_content import (
     GeneratedContentError,
     prepare_generated_content,
 )
+
+
+_READ_SCAN_BYTES = 64 * 1024
+# Every separator in str.splitlines(), including CRLF as one separator.
+_UNICODE_LINE_END = re.compile(rb"\r\n|[\n\r\v\f\x1c-\x1e]|\xc2\x85|\xe2\x80[\xa8\xa9]")
+_NON_LF_LINE_ENDS = (
+    b"\v", b"\f", b"\x1c", b"\x1d", b"\x1e", b"\xc2\x85", b"\xe2\x80\xa8", b"\xe2\x80\xa9",
+)
+
+
+def _validate_utf8(raw: bytes) -> None:
+    if raw.isascii():
+        return
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    view = memoryview(raw)
+    for offset in range(0, len(raw), _READ_SCAN_BYTES):
+        end = offset + _READ_SCAN_BYTES
+        decoder.decode(view[offset:end], final=end >= len(raw))
+
+
+def _utf8_boundary(raw: bytes, offset: int) -> bool:
+    return offset == len(raw) or raw[offset] & 0xC0 != 0x80
+
+
+class _LinePositions:
+    """Sparse (byte, line) checkpoints over the verified file snapshot."""
+
+    def __init__(self, raw: bytes, *, lf_only: bool):
+        self._raw = raw
+        # CRLF needs no separate scan: its end is the LF byte's end.
+        self._lf = lf_only or (
+            (b"\r" not in raw or raw.count(b"\r") == raw.count(b"\r\n"))
+            and not any(marker in raw for marker in _NON_LF_LINE_ENDS)
+        )
+        anchors = [(0, 0)]
+        byte = line = 0
+        if self._lf:
+            for start in range(0, len(raw), _READ_SCAN_BYTES):
+                end = min(start + _READ_SCAN_BYTES, len(raw))
+                count = raw.count(b"\n", start, end)
+                if count:
+                    byte = raw.rfind(b"\n", start, end) + 1
+                    line += count
+                    anchors.append((byte, line))
+        else:
+            checkpoint = _READ_SCAN_BYTES
+            for line, match in enumerate(_UNICODE_LINE_END.finditer(raw), start=1):
+                byte = match.end()
+                if byte >= checkpoint:
+                    anchors.append((byte, line))
+                    checkpoint = byte + _READ_SCAN_BYTES
+            if byte != anchors[-1][0]:
+                anchors.append((byte, line))
+        if byte != len(raw):
+            line += 1
+            anchors.append((len(raw), line))
+        self._anchors = anchors
+        self.total = line
+
+    def byte_at(self, line: int) -> int:
+        byte, anchor = self._anchors[bisect_right(self._anchors, line, key=lambda item: item[1]) - 1]
+        if line == anchor:
+            return byte
+        if self._lf:
+            for _ in range(line - anchor):
+                byte = self._raw.index(b"\n", byte) + 1
+            return byte
+        matches = _UNICODE_LINE_END.finditer(self._raw, byte)
+        return next(islice(matches, line - anchor - 1, None)).end()
+
+    def line_at(self, byte: int) -> tuple[int, bool]:
+        start, line = self._anchors[bisect_right(self._anchors, byte, key=lambda item: item[0]) - 1]
+        if byte == start:
+            return line, True
+        if self._lf:
+            return line + self._raw.count(b"\n", start, byte), self._raw[byte - 1] == 10
+        # One byte of lookahead keeps a cursor between CR and LF on the same line.
+        for match in _UNICODE_LINE_END.finditer(self._raw, start, byte + 1):
+            if match.end() > byte:
+                break
+            start = match.end()
+            line += 1
+        return line, byte == start
 
 
 def _fs(ctx: ToolContext) -> WorkspaceFileSystem:
@@ -215,27 +300,20 @@ class ReadFileHandler:
                     "",
                     f"Binary file cannot be read as text: {relative} ({data.size} bytes).",
                 )
+            raw_bytes = data.content
             try:
-                text = data.content.decode("utf-8")
-                raw_bytes = data.content
+                _validate_utf8(raw_bytes)
             except UnicodeDecodeError:
                 if "start_byte" in args:
-                    raise
-                text = data.content.decode("utf-8", errors="replace")
-                raw_bytes = text.encode("utf-8")
+                    # Preserve the strict decoder's absolute error position.
+                    raw_bytes.decode("utf-8")
+                raw_bytes = raw_bytes.decode("utf-8", errors="replace").encode("utf-8")
                 encoding_lossy = True
-            if args.get("line_mode") == "lf":
-                offsets = array("I", [0])
-                offsets.extend(match.end() for match in re.finditer(b"\n", raw_bytes))
-                if offsets[-1] != len(raw_bytes):
-                    offsets.append(len(raw_bytes))
-            elif args.get("line_mode") is None:
-                lines = text.splitlines(keepends=True)
-                offsets = [0]
-                for line in lines: offsets.append(offsets[-1] + len(line.encode("utf-8")))
-            else:
-                raise ValueError('line_mode must be lf; omit line_mode for normal reads')
-            total_lines = len(offsets) - 1
+            line_mode = args.get("line_mode")
+            if line_mode not in (None, "lf"):
+                raise ValueError("line_mode must be lf; omit line_mode for normal reads")
+            positions = _LinePositions(raw_bytes, lf_only=line_mode == "lf")
+            total_lines = positions.total
             if "tail_lines" in args:
                 count = int(args["tail_lines"])
                 if not 0 <= count <= 5000:
@@ -248,31 +326,29 @@ class ReadFileHandler:
                     raise ValueError("limit_lines must be between 0 and 5000")
                 end_line = start_line + count - 1
             start = min(start_line - 1, total_lines)
-            start_byte = int(args.get("start_byte", offsets[start]))
-            if not 0 <= start_byte <= len(raw_bytes): raise ValueError("start_byte outside the file")
-            if not encoding_lossy:
-                raw_bytes[:start_byte].decode("utf-8")
+            start_byte = int(args["start_byte"]) if "start_byte" in args else positions.byte_at(start)
+            if not 0 <= start_byte <= len(raw_bytes):
+                raise ValueError("start_byte outside the file")
+            if not _utf8_boundary(raw_bytes, start_byte):
+                raise ValueError("start_byte must be on a UTF-8 character boundary")
             expected_hash = args.get("expected_file_hash")
             if expected_hash is not None and expected_hash != data.sha256:
                 raise ValueError("File changed since the previous page")
             if "start_byte" in args:
-                import bisect
-                start = min(bisect.bisect_right(offsets, start_byte) - 1, total_lines)
+                start, _ = positions.line_at(start_byte)
             end = min(end_line if end_line is not None else start + 200, start + 5000, total_lines)
-            selected_end = max(start_byte, offsets[end])
+            selected_end = max(start_byte, positions.byte_at(end))
             byte_budget = min(max_tokens * 4, requested_max or DEFAULT_MAX_FILE_BYTES)
             stop_byte = min(selected_end, start_byte + byte_budget)
-            while stop_byte > start_byte:
-                try:
-                    chunk = raw_bytes[start_byte:stop_byte].decode("utf-8")
-                    break
-                except UnicodeDecodeError: stop_byte -= 1
-            else: chunk = ""
+            while not _utf8_boundary(raw_bytes, stop_byte):
+                stop_byte -= 1
             if stop_byte == start_byte and stop_byte < selected_end:
                 raise ValueError("Output budget cannot fit the next UTF-8 character")
-            import bisect
-            returned_end = min(total_lines, bisect.bisect_left(offsets, stop_byte))
-            partial_line = stop_byte not in offsets
+            chunk = raw_bytes[start_byte:stop_byte]
+            output = chunk.decode("utf-8")
+            end, on_boundary = positions.line_at(stop_byte)
+            partial_line = not on_boundary
+            returned_end = end + int(partial_line)
             truncated = stop_byte < len(raw_bytes) or file_prefix_only
             next_start_line = returned_end + 1 if truncated and not partial_line else None
             raw_tokens = (selected_end - start_byte + 3) // 4
@@ -281,7 +357,7 @@ class ReadFileHandler:
             return ToolResult(False, "", f"Invalid file read: {exc}")
         meta = {
             "method": "workspace_fs", "output_family": "read",
-            "content_hash": hashlib.sha256(chunk.encode("utf-8")).hexdigest(), "hash_scope": "returned_range",
+            "content_hash": hashlib.sha256(chunk).hexdigest(), "hash_scope": "returned_range",
             "path": relative, "start_line": start + 1, "end_line": returned_end,
             "start_byte": start_byte, "next_start_byte": stop_byte if truncated else None,
             "file_size": data.size, "mtime_ns": data.mtime_ns, "full_file_hash": data.sha256,
@@ -294,7 +370,7 @@ class ReadFileHandler:
             meta["file_prefix_only"] = True
         if encoding_lossy:
             meta["encoding_lossy"] = True
-        return ToolResult(True, chunk, bytes_count=stop_byte - start_byte, truncated=truncated, metadata=meta)
+        return ToolResult(True, output, bytes_count=len(chunk), truncated=truncated, metadata=meta)
 
 
 class CreateDirectoryHandler:

@@ -180,28 +180,29 @@ def test_tui_render_contains_live_review_phase_in_hud_and_transcript():
     assert "✔" not in output
 
 
-def test_long_llm_wait_has_stage_and_real_elapsed_without_fake_progress(monkeypatch):
+def test_long_llm_wait_has_stage_and_real_elapsed_without_fake_progress():
     from kitt.interface.tui.render.core import _transcript_text, _status_text
-    from kitt.interface.tui.components.status_bar import StatusBarComponent
     import time
 
     state = UIState()
     state.init_turn_tasks("Build observatory")
     state.is_thinking = True
     reduce_ui_event(state, ContractProgress(phase="generating", attempt=1, max_attempts=3))
-    state.contract_phase_started_at = time.time() - 71
+    state.turn_started_at = time.time() - 71
     state.transcript[-1].started_at = time.time() - 71
     ui = SimpleNamespace(state=state)
     display = "".join(text for _, text in _transcript_text(ui))
     assert "71s" in display or "70s" in display
     assert "aguardando resposta do provedor" in display
-    assert "PLANNING 1/3" in _status_text(ui)
-    assert "aguardando LLM" in StatusBarComponent().render(state, width=125)
+    hud = _status_text(ui)
+    assert "PLANNING 1/3" in hud and "Gerando plano com LLM" in hud
+    assert "71s" in hud or "70s" in hud
     reduce_ui_event(state, ContractProgress(phase="checking", attempt=1, max_attempts=3))
     assert state.transcript[-2].status == "done"
     assert state.transcript[-1].status == "running"
-    assert "checagem local" in StatusBarComponent().render(state, width=125)
-    assert "aguardando LLM" not in StatusBarComponent().render(state, width=125)
+    hud = _status_text(ui)
+    assert "PLAN CHECK 1/3" in hud and "Checagem local do plano" in hud
+    assert "Gerando plano com LLM" not in hud
     reduce_ui_event(state, ContractProgress(phase="revising", attempt=1, max_attempts=3, issues=2))
     assert state.transcript[-2].status == "done"
     assert next(block for block in state.transcript if block.metadata.get("contract_phase")).status == "done"

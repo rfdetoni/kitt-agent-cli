@@ -403,12 +403,6 @@ class RepositoryIndex:
             "schema_version": meta.get("schema_version", ""),
         }
 
-    def _file_hash(self, path: Path) -> str:
-        rel_path = str(path.relative_to(self.root_path))
-        return self.workspace_fs.read(
-            rel_path, max_bytes=self.max_file_bytes
-        ).sha256
-
     def bootstrap_then_background(self, paths: List[str] | None = None, *, verify_paths=()) -> Dict[str, Any]:
         """Index explicit/recent paths now and schedule full indexing in background."""
         paths = list(dict.fromkeys(paths or []))
