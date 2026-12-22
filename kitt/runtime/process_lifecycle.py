@@ -110,7 +110,7 @@ class ManagedProcessManager:
                   cwd=None, timeout_seconds=120, sandbox_profile="workspace-write",
                   require_strong_sandbox=False, cancellation=None,
                   autonomous_git_write=False, prefer_docker_toolchain=False,
-                  ephemeral_maven_settings=False):
+                  ephemeral_maven_settings=False, preinstalled_toolchain_only=False):
         """Run one approved script in a conversation-bound managed shell."""
         if len(argv) != 3 or argv[:2] != ["sh", "-c"]:
             raise ValueError("persistent shell requires sh -c and one script")
@@ -142,6 +142,7 @@ class ManagedProcessManager:
                                   autonomous_git_write=autonomous_git_write,
                                   prefer_docker_toolchain=prefer_docker_toolchain,
                                   ephemeral_maven_settings=ephemeral_maven_settings,
+                                  preinstalled_toolchain_only=preinstalled_toolchain_only,
                                   private_shell=True)
                 process_id = info["process_id"]
                 session = self._get(process_id)
@@ -432,6 +433,7 @@ class ManagedProcessManager:
         autonomous_git_write: bool = False,
         prefer_docker_toolchain: bool = False,
         ephemeral_maven_settings: bool = False,
+        preinstalled_toolchain_only: bool = False,
         private_shell: bool = False,
     ) -> dict[str, Any]:
         if self._closed:
@@ -448,6 +450,7 @@ class ManagedProcessManager:
             autonomous_git_write=autonomous_git_write,
             prefer_docker_toolchain=prefer_docker_toolchain,
             **({"ephemeral_maven_settings": True} if ephemeral_maven_settings else {}),
+            **({"preinstalled_toolchain_only": True} if preinstalled_toolchain_only else {}),
         )
         authority = self._authority(
             security_context,

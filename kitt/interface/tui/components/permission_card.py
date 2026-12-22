@@ -2,7 +2,9 @@ from textwrap import wrap
 
 from kitt.interface.tui.theme import DEFAULT_THEME
 from kitt.interface.tui.state import UIState
-from kitt.interface.tui.approval_scope import external_write_path, is_external_write
+from kitt.interface.tui.approval_scope import (
+    PROJECT_PREPARE, external_write_path, is_external_write, project_prepare_details,
+)
 
 
 class PermissionCardComponent:
@@ -20,10 +22,18 @@ class PermissionCardComponent:
         ("deny", "Negar", "n"),
     )
 
+    PROJECT_PREPARE_ACTIONS = (
+        ("once", "Permitir uma vez a preparação com rede", "y"),
+        ("deny", "Negar", "n"),
+    )
+
     @classmethod
     def actions_for(cls, request: dict | None):
         if request and is_external_write(request.get("tool_name")):
             return cls.EXTERNAL_WRITE_ACTIONS
+        if request and request.get("tool_name") == PROJECT_PREPARE:
+            actions = cls.PROJECT_PREPARE_ACTIONS
+            return actions if project_prepare_details(request.get("args")) else actions[1:]
         return cls.ACTIONS
 
     def render(self, state: UIState, width: int = 88, selected_action: int = -1, *, submitting: bool = False) -> str:
@@ -42,8 +52,11 @@ class PermissionCardComponent:
         diff_preview = req.get("diff_preview", "")
         # Risk classification
         external_write = is_external_write(tool_name)
+        project_prepare = tool_name == PROJECT_PREPARE
         if external_write:
             risk_label = "Escrita fora do workspace"
+        elif project_prepare:
+            risk_label = "Download de dependências com rede"
         elif tool_name in ("apply_patch", "write_file", "delete_file", "replace_file_content", "patch.apply"):
             risk_label = "Modificação de arquivos no workspace"
         elif tool_name in ("run_command", "bash", "execute_command", "process.run"):
@@ -63,9 +76,13 @@ class PermissionCardComponent:
         if external_write:
             lines.append("│ Autorização permanente para este arquivo, no workspace atual:")
             lines.extend(f"│ {part}" for part in wrap(external_write_path(args), max(12, width - 4)))
+        elif project_prepare:
+            details = project_prepare_details(args)
+            for detail in details or ("Dados da preparação incompletos. A ação só pode ser negada.",):
+                lines.extend(f"│ {part}" for part in wrap(detail, max(12, width - 4)))
         elif affected_paths:
             lines.append(f"│ Arquivos  : {', '.join(affected_paths)[:60]:<60} │")
-        if not external_write:
+        if not external_write and not project_prepare:
             if diff_preview:
                 lines.append(t.format_muted("│ ---- diff prévio ----"))
                 for dl in diff_preview.splitlines()[:60]:

@@ -17,6 +17,11 @@ def concrete_approval_action(metadata, tool_name, tool_args):
     if not isinstance(payload, dict):
         payload = tool_args
     elif (
+        tool_name in {"kitt_runtime", "run_command"}
+        and action == "project.prepare" and metadata.get("operation") == "project.prepare"
+    ):
+        return action, payload, "kitt_runtime", {"operation": "project.prepare", "arguments": dict(payload)}
+    elif (
         tool_name == "kitt_runtime"
         and tool_args.get("operation") == "repo.edit_symbol"
         and metadata.get("operation") == "repo.edit_symbol"

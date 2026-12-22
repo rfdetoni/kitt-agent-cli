@@ -341,7 +341,7 @@ class SafeRuntime(_core.SafeRuntime):
                 },
                 "format": AGENT_WIRE_FORMAT,
                 "host_tool": "kitt_runtime",
-                "operations": sorted(OPERATION_SPECS),
+                "operations": sorted(name for name in OPERATION_SPECS if name != "project.prepare"),
                 "disclosed": disclosed,
                 "authorization": "Capability presence is informational; every execution still requires host policy, path scope and any approval or sandbox checks.",
                 "features": ["repo.batch_read", "repo.ref.create", "repo.ref.read",

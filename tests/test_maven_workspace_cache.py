@@ -57,7 +57,7 @@ def test_direct_maven_cache_is_inside_existing_writable_workspace(
             assert (workspace / MAVEN_CACHE_DIR / "repository").is_dir()
         else:
             assert plan.argv[-4:] == ["mvn", f"-Dmaven.repo.local={target / MAVEN_CACHE_DIR / 'repository'}", "-o", "test"]
-            assert not (workspace / MAVEN_CACHE_DIR).exists()
+            assert (workspace / MAVEN_CACHE_DIR / "repository").is_dir()
         assert ro.argv[-3:] == ["mvn", "-o", "test"]
     finally:
         sandbox.cleanup(plan)

@@ -1,8 +1,9 @@
-"""Present external-file write approval without granting wider authority."""
+"""Present narrow approval actions without exposing their internal binding data."""
 from __future__ import annotations
 
 from kitt.security.workspace_scope import EXTERNAL_WRITE
 
+PROJECT_PREPARE = "project.prepare"
 
 def is_external_write(tool_name: object) -> bool:
     return tool_name == EXTERNAL_WRITE
@@ -13,3 +14,26 @@ def external_write_path(args: object) -> str:
     if not isinstance(path, str) or not path:
         return "(unknown path)"
     return repr(path)
+
+
+def project_prepare_details(args: object) -> tuple[str, ...]:
+    """Display the concrete host proposal, never a generic tool or raw approval payload."""
+    if not isinstance(args, dict) or args.get("network") is not True:
+        return ()
+    toolchain, project, cache = args.get("toolchain"), args.get("project"), args.get("cache")
+    if not all(isinstance(value, str) and value.strip() for value in (toolchain, project, cache)):
+        return ()
+    argv, offline_argv = args.get("argv"), args.get("offline_argv")
+    if not all(isinstance(values, list) and values
+               and all(isinstance(value, str) and value.strip() for value in values)
+               for values in (argv, offline_argv)):
+        return ()
+    # repr quotes whitespace and escapes terminal control characters in paths.
+    return (
+        f"Ferramenta de build: {toolchain!r}",
+        f"Projeto relativo ao workspace: {project!r}",
+        f"Cache local: {cache!r}",
+        *(("O npm pode recriar node_modules no workspace.",) if toolchain == "npm" else ()),
+        "Preparar dependências com rede: " + " ".join(map(repr, argv)),
+        "Se a preparação passar, verificar sem rede: " + " ".join(map(repr, offline_argv)),
+    )

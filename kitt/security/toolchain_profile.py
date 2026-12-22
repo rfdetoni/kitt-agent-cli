@@ -1,4 +1,4 @@
-"""Workspace-local defaults for toolchains in a writable Bubblewrap worker."""
+"""Workspace-local defaults for toolchains in writable isolated workers."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ import json
 import os
 import re
 import stat
-from pathlib import Path
-from typing import Sequence
+from collections.abc import Sequence
+from pathlib import Path, PurePath, PurePosixPath
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element, SubElement, tostring
 
@@ -17,6 +17,12 @@ from kitt.security.control_plane import PRIVATE_TOOLCHAIN_CONFIG, PRIVATE_TOOLCH
 from kitt.security.workspace_fs import WorkspaceFileSystem
 
 TOOLCHAIN_CACHE_DIR = ".kitt-toolchain-cache"
+CONTAINER_HOME_ENV = {
+    "HOME": "/home/kitt",
+    "MAVEN_CONFIG": "/home/kitt/.m2",
+    "GRADLE_USER_HOME": "/home/kitt/.gradle",
+    "CARGO_HOME": "/home/kitt/.cargo",
+}
 _SETTINGS_PATH = f"{PRIVATE_TOOLCHAIN_DIRECTORY}/maven/settings.xml"
 _EMPTY_SETTINGS = b"<settings/>\n"
 _MAX_CONFIG = 8192
@@ -31,14 +37,18 @@ _PROJECT_MARKERS = {
     "gradle": ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradlew"),
     "npm": ("package.json",),
     "cargo": ("Cargo.toml",),
+    "python": ("pyproject.toml", "requirements.txt", "uv.lock"),
+    "go": ("go.mod", "go.sum"),
 }
-_TOOL_PATTERN = re.compile(
-    r"(?:^|[;/\s&|])(?P<name>mvnw?|gradlew?|npm|npx|cargo|rustc)\b"
-)
 _TOOL_FAMILIES = {
     "mvn": "maven", "mvnw": "maven", "gradle": "gradle", "gradlew": "gradle",
     "npm": "npm", "npx": "npm", "cargo": "cargo", "rustc": "cargo",
+    "python": "python", "python3": "python", "pip": "python", "pip3": "python",
+    "uv": "python", "uvx": "python", "go": "go", "dotnet": "dotnet", "nuget": "dotnet",
 }
+_TOOL_PATTERN = re.compile(r"(?:^|[;/\s&|])(?P<name>" + "|".join(_TOOL_FAMILIES) + r")\b")
+_DOTNET_SUFFIXES = (".sln", ".slnx", ".csproj", ".fsproj", ".vbproj")
+_MAX_PROJECT_ENTRIES = 128
 _SCRUB_ENV = frozenset({
     "MAVEN_BASEDIR", "MAVEN_ARGS", "MAVEN_OPTS", "MAVEN_DEBUG_OPTS", "MAVEN_CONFIG",
     "MAVEN_USER_HOME", "MAVEN_SKIP_RC", "MAVEN_PROJECTBASEDIR", "GRADLE_USER_HOME",
@@ -46,8 +56,10 @@ _SCRUB_ENV = frozenset({
     "CARGO_HOME", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
     "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
     "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "RUSTUP_HOME",
+    "VIRTUAL_ENV", "GOMODCACHE", "GOCACHE", "GOENV", "GOPATH", "GOTOOLCHAIN",
+    "DOTNET_CLI_HOME",
 })
-_SCRUB_PREFIXES = ("NPM_CONFIG_", "CARGO_REGISTRY_", "CARGO_REGISTRIES_")
+_SCRUB_PREFIXES = ("NPM_CONFIG_", "CARGO_REGISTRY_", "CARGO_REGISTRIES_", "PIP_", "UV_", "NUGET_")
 
 
 def sanitize_toolchain_environment(env: dict[str, str]) -> None:
@@ -57,12 +69,16 @@ def sanitize_toolchain_environment(env: dict[str, str]) -> None:
             del env[name]
 
 
-def detect_toolchains(root: Path, cwd: Path, argv: Sequence[str] = ()) -> tuple[str, ...]:
+def _command_toolchains(argv: Sequence[str]) -> set[str]:
     from kitt.domain.shell_facade import shell_command_script
 
     script = shell_command_script(argv)
     arguments = script[:8192] if script else argv[0] if argv else ""
-    found = {_TOOL_FAMILIES[match["name"]] for match in _TOOL_PATTERN.finditer(arguments)}
+    return {_TOOL_FAMILIES[match["name"]] for match in _TOOL_PATTERN.finditer(arguments)}
+
+
+def detect_toolchains(root: Path, cwd: Path, argv: Sequence[str] = ()) -> tuple[str, ...]:
+    found = _command_toolchains(argv)
     directories = [root]
     if cwd.is_relative_to(root):
         for directory in (cwd, *cwd.parents[:16]):
@@ -75,7 +91,24 @@ def detect_toolchains(root: Path, cwd: Path, argv: Sequence[str] = ()) -> tuple[
             for place in directories for marker in names
         ):
             found.add(family)
+    if "dotnet" not in found and any(_has_dotnet_manifest(place) for place in directories):
+        found.add("dotnet")
     return tuple(sorted(found))
+
+
+def _has_dotnet_manifest(directory: Path) -> bool:
+    try:
+        with os.scandir(directory) as entries:
+            found = False
+            for index, entry in enumerate(entries):
+                if index >= _MAX_PROJECT_ENTRIES:
+                    # Do not let iteration order decide in an oversized directory.
+                    return False
+                if not found and entry.name.lower().endswith(_DOTNET_SUFFIXES):
+                    found = entry.is_file(follow_symlinks=False)
+            return found
+    except OSError:
+        return False
 
 
 def _configuration(fs: WorkspaceFileSystem) -> bytes:
@@ -171,6 +204,87 @@ def _prepare_maven_settings(root: Path, scratch: Path, *, ephemeral: bool = Fals
     return staged
 
 
+def _workspace_cache_environment(
+    root: Path, guest_root: PurePath, toolchains: tuple[str, ...], *, network_isolated: bool,
+) -> dict[str, str]:
+    env: dict[str, str] = {}
+    cache = guest_root / TOOLCHAIN_CACHE_DIR
+    cache_families = [name for name in toolchains if name != "maven"]
+    if cache_families:
+        fs = WorkspaceFileSystem(root)
+        children = {"python": ("uv", "pip"), "go": ("modules", "build"), "dotnet": ("packages", "http")}
+        for name in cache_families:
+            directories = tuple(f"{name}/{child}" for child in children[name]) if name in children else (name,)
+            for rel in directories:
+                fs.create_directory(f"{TOOLCHAIN_CACHE_DIR}/{rel}", parents=True, exist_ok=True)
+    if "gradle" in toolchains:
+        env["GRADLE_USER_HOME"] = str(cache / "gradle")
+    if "npm" in toolchains:
+        env.update(npm_config_cache=str(cache / "npm"), npm_config_userconfig="/dev/null",
+                   npm_config_globalconfig="/dev/null", npm_config_color="false")
+    if "cargo" in toolchains:
+        env.update(CARGO_HOME=str(cache / "cargo"), CARGO_TERM_COLOR="never")
+    if "python" in toolchains:
+        python = cache / "python"
+        env.update(UV_CACHE_DIR=str(python / "uv"), UV_PYTHON_DOWNLOADS="never",
+                   PIP_CACHE_DIR=str(python / "pip"), PIP_CONFIG_FILE="/dev/null",
+                   PIP_DISABLE_PIP_VERSION_CHECK="1")
+    if "go" in toolchains:
+        go = cache / "go"
+        env.update(GOMODCACHE=str(go / "modules"), GOCACHE=str(go / "build"),
+                   GOENV="off", GOTOOLCHAIN="local")
+    if "dotnet" in toolchains:
+        dotnet = cache / "dotnet"
+        env.update(NUGET_PACKAGES=str(dotnet / "packages"), NUGET_HTTP_CACHE_PATH=str(dotnet / "http"),
+                   DOTNET_CLI_TELEMETRY_OPTOUT="1")
+    if network_isolated:
+        for family, name, value in (
+            ("cargo", "CARGO_NET_OFFLINE", "true"), ("npm", "npm_config_offline", "true"),
+            ("python", "UV_OFFLINE", "true"), ("python", "PIP_NO_INDEX", "1"),
+            ("go", "GOPROXY", "off"),
+        ):
+            if family in toolchains:
+                env[name] = value
+    return env
+
+
+def container_toolchain_environment(
+    root: Path, cwd: Path, argv: Sequence[str], *, writable: bool, network_isolated: bool,
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Return fixed env overrides on the existing /workspace bind, never a host-home mount."""
+    if not writable:
+        return {}, ()
+    # A retained shell cannot state its future commands. Use the same project
+    # signals as the image selector, but do not create caches for ordinary git
+    # and inspection commands merely because the project has build manifests.
+    families = (detect_toolchains(root, cwd) if tuple(argv) == ("sh",)
+                else tuple(sorted(_command_toolchains(argv))))
+    guest_root = PurePosixPath("/workspace")
+    env = _workspace_cache_environment(root, guest_root, families, network_isolated=network_isolated)
+    if "maven" in families:
+        fs = WorkspaceFileSystem(root)
+        for member in ("repository", "wrapper-home"):
+            fs.create_directory(f"{MAVEN_CACHE_DIR}/{member}", parents=True, exist_ok=True)
+        repo = guest_root / MAVEN_CACHE_DIR / "repository"
+        flags = ["-B", "-ntp"]
+        if network_isolated:
+            flags.append("-o")
+        if tuple(argv) != ("sh",) and not has_repository_override(argv):
+            flags.append(f"-Dmaven.repo.local={repo}")
+        env.update(
+            MAVEN_ARGS=" ".join(flags),
+            MAVEN_OPTS=f"-Duser.home=/home/kitt -Dmaven.repo.local={repo} -Dstyle.color=never -Djansi.force=false",
+            MAVEN_SKIP_RC="1",
+            MAVEN_USER_HOME=str(guest_root / MAVEN_CACHE_DIR / "wrapper-home"),
+        )
+    return env, families
+
+
+def container_env_arguments(values: dict[str, str]) -> list[str]:
+    """Docker run and exec take the same explicit env argument syntax."""
+    return [part for name, value in values.items() for part in ("--env", f"{name}={value}")]
+
+
 def bubblewrap_toolchain_profile(
     root: Path, scratch: Path, argv: Sequence[str], toolchains: tuple[str, ...], *,
     network_isolated: bool, ephemeral_maven_settings: bool = False,
@@ -183,19 +297,7 @@ def bubblewrap_toolchain_profile(
         "XDG_CACHE_HOME": f"{_GUEST_HOME}/cache",
         "XDG_DATA_HOME": f"{_GUEST_HOME}/data",
     }
-    cache = root / TOOLCHAIN_CACHE_DIR
-    cache_families = [name for name in toolchains if name != "maven"]
-    if cache_families:
-        fs = WorkspaceFileSystem(root)
-        for name in cache_families:
-            fs.create_directory(f"{TOOLCHAIN_CACHE_DIR}/{name}", parents=True, exist_ok=True)
-    if "gradle" in toolchains:
-        env["GRADLE_USER_HOME"] = str(cache / "gradle")
-    if "npm" in toolchains:
-        env.update(npm_config_cache=str(cache / "npm"), npm_config_userconfig="/dev/null",
-                   npm_config_globalconfig="/dev/null", npm_config_color="false")
-    if "cargo" in toolchains:
-        env.update(CARGO_HOME=str(cache / "cargo"), CARGO_TERM_COLOR="never")
+    env.update(_workspace_cache_environment(root, root, toolchains, network_isolated=network_isolated))
     if "maven" in toolchains:
         staged = _prepare_maven_settings(root, scratch, ephemeral=ephemeral_maven_settings)
         arguments += ["--ro-bind", str(staged), GUEST_MAVEN_SETTINGS,

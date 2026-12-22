@@ -3,7 +3,10 @@
 import unittest
 
 from kitt.core.turn_tool_helpers import (
+    _blocked_environment_reason,
+    _canonical_tool_args,
     _nonretryable_host_environment_failure,
+    _remember_environment_blocker,
     _stuck_sequence,
     _tool_stall_fingerprint,
     _tool_failure_error_fingerprint,
@@ -11,6 +14,36 @@ from kitt.core.turn_tool_helpers import (
 
 
 class HostEnvironmentBlockerTests(unittest.TestCase):
+    def test_equivalent_offline_cli_flags_cannot_retry_a_toolchain_blocker(self):
+        def action(argv, **scope):
+            args = {"operation": "process.run", "arguments": {"argv": argv, "cwd": ".", **scope}}
+            return args, _canonical_tool_args({"name": "kitt_runtime", "arguments": args})
+
+        first, exact = action(["sh", "-c", "mvn test -q"], shell_session=True)
+        blocked = {}
+        metadata = {"failure_kind": "MAVEN_DEPENDENCIES_UNAVAILABLE", "retry_same_command": False}
+        _remember_environment_blocker(blocked, "kitt_runtime", first, exact, "Missing dependency", metadata)
+        for command in ("mvn test -o -q", "mvn --offline test --quiet"):
+            retry, key = action(["sh", "-c", command], shell_session=True)
+            self.assertEqual(_blocked_environment_reason(blocked, "kitt_runtime", retry, key), "Missing dependency")
+        for retry, key in (
+            action(["sh", "-c", "mvn compile -q"], shell_session=True),
+            action(["sh", "-c", "mvn test -q"], cwd="module", shell_session=True),
+            action(["sh", "-c", "mvn test -q"], network=True, shell_session=True),
+            action(["sh", "-c", "mvn test -q"], shell_session=False),
+        ):
+            self.assertIsNone(_blocked_environment_reason(blocked, "kitt_runtime", retry, key))
+
+    def test_unclassified_failures_only_block_exact_command(self):
+        first = {"argv": ["cargo", "test"]}
+        retry = {"argv": ["cargo", "test", "--quiet"]}
+        exact = _canonical_tool_args({"name": "run_command", "arguments": first})
+        other = _canonical_tool_args({"name": "run_command", "arguments": retry})
+        blocked = {}
+        _remember_environment_blocker(blocked, "run_command", first, exact, "Other host failure", {})
+        self.assertEqual(_blocked_environment_reason(blocked, "run_command", first, exact), "Other host failure")
+        self.assertIsNone(_blocked_environment_reason(blocked, "run_command", retry, other))
+
     def test_missing_bubblewrap_blocks_unchanged_process_retry(self):
         error = (
             "ERROR: Command sandbox unavailable: Strong sandbox profile "

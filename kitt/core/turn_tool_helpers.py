@@ -360,6 +360,55 @@ def _nonretryable_host_environment_failure(tool_name: str, tool_args: object, er
     return "command sandbox unavailable" in detail and "bubblewrap" in detail
 
 
+def _environment_tool_identity(tool_name: str, tool_args: object) -> str | None:
+    """Only normalize literal toolchain actions, retaining execution scope."""
+    operation = _runtime_operation_name(tool_name, tool_args)
+    if operation not in {"process.run", "sandbox.run", "run_command"} or not isinstance(tool_args, dict):
+        return None
+    args = tool_args.get("arguments") if tool_name == "kitt_runtime" else tool_args
+    if (
+        not isinstance(args, dict)
+        or args.get("network", False) is not False
+        or not isinstance(args.get("argv"), (list, tuple))
+    ):
+        return None
+    from kitt.domain.toolchain_recovery import environment_retry_identity
+
+    normalized = environment_retry_identity(args["argv"])
+    if normalized is None:
+        return None
+    # Keep all other execution options, including network and retained-shell
+    # scope. Never use this identity for policy denial or mutation journaling.
+    return "env:" + _canonical_tool_args({
+        "operation": operation,
+        "arguments": {**args, "argv": normalized},
+    })
+
+
+def _blocked_environment_reason(blocked: dict[str, str], tool_name: str, tool_args: object, exact: str) -> str | None:
+    if exact in blocked:
+        return blocked[exact]
+    if not blocked:
+        return None
+    identity = _environment_tool_identity(tool_name, tool_args)
+    return blocked.get(identity) if identity is not None else None
+
+
+def _remember_environment_blocker(
+    blocked: dict[str, str], tool_name: str, tool_args: object, exact: str, error: object, metadata: dict,
+) -> None:
+    blocked[exact] = str(error)
+    kind = metadata.get("failure_kind")
+    if not isinstance(kind, str) or not (
+        kind.endswith(("_DEPENDENCIES_UNAVAILABLE", "_EXECUTABLE_UNAVAILABLE"))
+        or kind in {"TOOLCHAIN_OFFLINE_RESOLUTION_UNAVAILABLE", "TOOLCHAIN_CACHE_INCOMPLETE"}
+    ):
+        return
+    identity = _environment_tool_identity(tool_name, tool_args)
+    if identity is not None:
+        blocked[identity] = str(error)
+
+
 def _tool_stall_fingerprint(
     tool_name: str, tool_args: object, *, success: bool, output: object, error: object
 ) -> str | None:

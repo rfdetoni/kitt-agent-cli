@@ -1837,8 +1837,9 @@ class TurnProcessor(
                     edit_result=edit_result,
                 )
             else:
+                prepared = pa.tool_name == "kitt_runtime" and pa.normalized_args.get("operation") == "project.prepare"
                 yield TurnCompleted(
-                    response=f"[{pa.tool_name} applied successfully]",
+                    response=str(res.output) if prepared else f"[{pa.tool_name} applied successfully]",
                     edit_result=None,
                 )
         elif res is not None:

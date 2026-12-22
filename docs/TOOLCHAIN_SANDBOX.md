@@ -1,4 +1,4 @@
-# Builds com cache isolado no Bubblewrap
+# Builds com cache isolado
 
 Em um workspace Maven, Bubblewrap inicia o processo com `MAVEN_ARGS` sanitizado,
 inclusive quando o comando contém `cd … && mvn …` ou roda em um shell persistente.
@@ -27,9 +27,17 @@ explicitamente aprovada no mesmo workspace. O KITT não habilita rede por conta
 própria. Se o cache não estiver preparado, a falha aparece como bloqueio de
 ambiente, não como build concluído.
 
-Gradle, npm e Cargo usam os respectivos subdiretórios de
-`.kitt-toolchain-cache/` no workspace. O KITT não cria montagens graváveis
-fora da raiz do projeto. Adicione ao `.gitignore` local:
+Bubblewrap, Docker direto e o broker Docker/Compose usam os mesmos caches
+dentro da pasta de trabalho. Maven usa `.kitt-maven-cache/`; Gradle, npm, Cargo,
+uv/pip, Go e NuGet usam subdiretórios próprios de `.kitt-toolchain-cache/`.
+A rede autorizada pode abastecer esses diretórios para uma execução offline
+posterior no mesmo workspace. A configuração Maven com mirrors do operador
+acima é do Bubblewrap; os containers não montam o HOME nem settings do host.
+Executores de leitura não criam caches no workspace. O KITT não altera o
+`PATH`, não instala os executáveis ausentes e não muda a `.venv` padrão do uv.
+Use um worker com a ferramenta e a versão de runtime já instaladas. Caches
+não são um substituto para um lockfile ou uma verificação real.
+Adicione ao `.gitignore` local:
 
 ```gitignore
 .kitt-maven-cache/
@@ -46,3 +54,27 @@ vez por turno, quando a falha ocorreu **antes** de iniciar qualquer subprocesso
 e há orçamento. Se o comando já iniciou, texto em stdout/stderr nunca serve
 para autorizar sua repetição: plugins e scripts podem escrever as mesmas
 mensagens. O erro nomeado e a saída sanitizada continuam disponíveis.
+
+## Recuperação de dependências e executáveis
+
+Uma falha de ambiente isolado não é uma falha de testes do projeto. O Agent
+classifica o status real do processo, impede o replay equivalente de um comando
+bloqueado e procura uma receita de preparação conhecida, sem confiar em texto
+emitido por um build como autorização.
+
+Para um comando literal e projeto elegível, o popup de autorização apresenta o
+toolchain, o manifesto, o cache e os dois comandos exatos: a preparação com rede
+e a verificação offline. A aprovação vale apenas uma vez. A preparação usa um
+worker já disponível, sem download implícito de imagens ou runtimes. Se os
+manifestos mudarem, o plano anterior não pode ser executado. A verificação
+offline só ocorre após uma preparação bem-sucedida; sua saída e status reais
+dizem se o projeto passou.
+
+As receitas seguras têm escopo limitado: Maven (cache padrão ou
+`.mvn-local/repo`), npm com lock (sem scripts de instalação), Cargo com
+`Cargo.lock` e uv com `uv.lock` e wheels disponíveis, sem instalar Python.
+Nenhuma receita altera globalmente o sistema ou libera a rede para o modelo.
+Onde não houver receita compatível, o KITT reporta o pré-requisito ausente em vez
+de repetir a tentativa, baixar executáveis arbitrários ou reclassificar o erro
+como defeito de código. A autorização de preparação exige terminal interativo;
+transporte não interativo não concede essa capacidade.

@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import replace
+from unittest.mock import patch
+
+import pytest
+
+from kitt.composition.runtime import KittRuntime
+from kitt.core.execution_request import ExecutionRequest
+from kitt.core.runtime_config import RuntimeConfig
+from kitt.core.turn_command import TurnCommand
+from kitt.core.turn_events import ApprovalRequired, TurnCompleted, TurnFailed
+from kitt.domain.entities import ModelProfile
+from kitt.runtime.operations import model_visible_operation_names
+from kitt.security.capabilities import CAP_PROCESS_RUN, CAP_REPO_READ, CAP_REPO_WRITE
+from kitt.security.context import ExecutionSecurityContext
+from kitt.tools.process_runner import ProcessResult
+
+
+_BAD_MAVEN = (
+    "[ERROR] Could not resolve dependencies: org.springframework.boot:"
+    "spring-boot-starter-web:jar:4.1.2 has not been downloaded before in offline mode"
+)
+_MAVEN_ARG = "-Dmaven.repo.local=.mvn-local/repo"
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    (tmp_path / "pom.xml").write_text("<project><modelVersion>4.0.0</modelVersion></project>")
+    cache = tmp_path / ".mvn-local/repo/org/springframework/boot/spring-boot-starter-web/4.1.2"
+    cache.mkdir(parents=True)
+    (cache / "spring-boot-starter-web-4.1.2.pom").write_text("<project/>")
+    (cache / "spring-boot-starter-web-4.1.2.jar.sha1").write_text("placeholder")
+    jar = cache / "spring-boot-starter-web-4.1.2.jar"
+    runtime = KittRuntime.build(
+        str(tmp_path), RuntimeConfig(history_enabled=True, persistence_enabled=True),
+    )
+    try:
+        runtime.policy.autonomy = runtime.autonomy_store.set_preset("allow-all")
+        conv = runtime.history.new_conversation("toolchain recovery")["id"]
+        sec = ExecutionSecurityContext.create_user_context(
+            workspace_id=runtime.workspace_id, conversation_id=conv, turn_id="recover",
+            capabilities={CAP_REPO_READ, CAP_REPO_WRITE, CAP_PROCESS_RUN},
+        )
+        with runtime.database.get_connection() as connection:
+            connection.execute(
+                "INSERT INTO turns(id,conversation_id,ordinal,state,mode,started_at) "
+                "VALUES(?,?,1,'RUNNING','auto',?)",
+                (sec.turn_id, conv, time.time()),
+            )
+        calls = []
+        monkeypatch.setattr(runtime.registry.process_runner.sandbox, "is_strong_available", lambda _profile: True)
+
+        def worker(argv, **options):
+            calls.append((tuple(argv), options))
+            assert options["require_strong_sandbox"]
+            online = options["sandbox_profile"] == "workspace-write+network"
+            offline = options["sandbox_profile"] == "workspace-write"
+            assert online or offline
+            if online:
+                assert options["preinstalled_toolchain_only"]
+                assert argv[-1].endswith(":3.8.1:go-offline") and "test" not in argv
+                jar.write_bytes(b"fixture jar")
+            return ProcessResult(
+                list(argv), 0 if online or jar.exists() else 1, "",
+                "" if online or jar.exists() else _BAD_MAVEN, 1,
+                sandbox_profile=options["sandbox_profile"], sandbox_backend="bubblewrap",
+                sandbox_strong=True, sandbox_network_isolated=offline,
+            )
+
+        monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
+        yield runtime, sec, calls, jar
+    finally:
+        runtime.close()
+
+
+def _call(runtime, sec, raw, *, operation="sandbox.run", grant=None, approval_id=None):
+    args = {"operation": operation, "arguments": raw}
+    return runtime.registry.execute_tool(
+        "kitt_runtime", args, turn_id=sec.turn_id, conversation_id=sec.conversation_id,
+        workspace_id=sec.workspace_id, security_context=sec, grant=grant, expected_approval_id=approval_id,
+    )
+
+
+def _from_model(runtime, sec, *, name="kitt_runtime"):
+    raw = {"argv": ["sh", "-c", f"./mvnw test {_MAVEN_ARG} -q"], "shell_session": True}
+    args = raw if name == "run_command" else {"operation": "process.run", "arguments": raw}
+    cmd = TurnCommand(
+        conversation_id=sec.conversation_id, prompt="run project tests",
+        mode="auto", turn_id=sec.turn_id, security_context=sec,
+    )
+    request = ExecutionRequest(
+        system_prompt="Use the registered host tool.",
+        messages=[{"role": "user", "content": cmd.prompt}],
+        enabled_tools=[name], agent_route="agent-loop",
+    )
+    response = json.dumps({
+        "action": "use_tool", "tool": name, "tool_input": args,
+        "content": None, "reasoning_summary": "run the existing validation", "loop": None,
+    })
+    with patch.object(runtime.processor, "_stream_execution_response", return_value=iter([(response, None)])) as llm:
+        events = list(runtime.processor._execute_tool_loop_core(
+            cmd, request, ModelProfile(backend="openai", model="fixture"), None, runtime.workspace_id, sec,
+        ))
+        llm.assert_called_once()
+    approvals = [event for event, _, _ in events if isinstance(event, ApprovalRequired)]
+    assert len(approvals) == 1, events
+    return approvals[0]
+
+
+@pytest.mark.parametrize("resolution", ["approved", "denied", "stale"])
+def test_pending_maven_download_is_single_use_then_offline_without_llm(workspace, tmp_path, resolution):
+    runtime, sec, calls, jar = workspace
+    approval = _from_model(runtime, sec)
+    assert approval.tool_name == "project.prepare"
+    assert approval.args["toolchain"] == "maven" and approval.args["project"] == "pom.xml"
+    assert approval.args["cache"] == ".mvn-local/repo" and approval.args["network"] is True
+    assert calls[0][0] == ("mvn", "-o", "-q", _MAVEN_ARG, "test")  # no wrapper installed
+    assert len(calls) == 1 and not jar.exists()
+    persisted = runtime.history.repo.get_valid_pending_action(f"pa_{sec.turn_id}", runtime.workspace_id)
+    assert persisted.normalized_args == {"operation": "project.prepare", "arguments": approval.args}
+    retry = _call(runtime, sec, {"argv": ["mvn", "test", _MAVEN_ARG, "-q", "-o"]})
+    assert not retry.success and not retry.requires_approval
+    assert retry.metadata["retry_same_command"] is False
+    forged = _call(runtime, sec, approval.args, operation="project.prepare")
+    assert not forged.success and len(calls) == 1
+    grant = None
+    if resolution == "denied":
+        runtime.approval.deny(approval.approval_request_id)
+    else:
+        if resolution == "stale":
+            (tmp_path / "pom.xml").write_text("<project><!-- changed --></project>")
+        grant = runtime.approval.issue_grant(
+            sec.turn_id, sec.conversation_id, sec.workspace_id, approval.action_hash,
+            approval_id=approval.approval_request_id,
+        )
+        assert grant is not None
+    with patch.object(runtime.processor, "_stream_execution_response", side_effect=AssertionError("no model call on resume")):
+        events = list(runtime.processor.continue_turn(sec.turn_id, grant))
+
+    if resolution != "approved":
+        assert any(isinstance(event, TurnFailed) for event in events)
+        assert len(calls) == 1 and not jar.exists()
+        return
+
+    assert any(isinstance(event, TurnCompleted) and "offline check passed" in event.response for event in events), events
+    assert len(calls) == 3 and jar.is_file()
+    assert [row[1]["sandbox_profile"] for row in calls] == [
+        "workspace-write", "workspace-write+network", "workspace-write",
+    ]
+    assert calls[0][0] == calls[2][0]
+    assert runtime.approval.is_nonce_used(grant.nonce)
+    assert not _call(
+        runtime, sec, approval.args, operation="project.prepare", grant=grant,
+        approval_id=approval.approval_request_id,
+    ).success and len(calls) == 3
+
+
+def test_direct_run_command_offers_same_bound_project_preparation(workspace):
+    runtime, sec, calls, _ = workspace
+    result = runtime.registry.execute_tool(
+        "run_command", {"argv": ["mvn", "test", _MAVEN_ARG]},
+        conversation_id=sec.conversation_id, workspace_id=sec.workspace_id,
+        turn_id=sec.turn_id, security_context=sec,
+    )
+    assert result.requires_approval and result.metadata["approval_action"] == "project.prepare"
+    assert len(calls) == 1 and calls[0][1]["sandbox_profile"] == "workspace-write"
+
+
+def test_host_preparation_never_visible_as_a_model_operation(monkeypatch):
+    monkeypatch.setenv("KITT_PROJECT_TOOL_WIRE", "1")
+    assert "project.test" in model_visible_operation_names()
+    assert "project.prepare" not in model_visible_operation_names()
+
+
+def test_real_cache_change_unblocks_offline_gate_in_following_turn(workspace):
+    runtime, sec, calls, jar = workspace
+    result = _call(runtime, sec, {"argv": ["mvn", "test", _MAVEN_ARG]})
+    assert result.requires_approval and len(calls) == 1
+    later = replace(sec, turn_id="later")
+    retry = _call(runtime, later, {"argv": ["mvn", "-o", _MAVEN_ARG, "--quiet", "test"]})
+    assert not retry.success and not retry.requires_approval and len(calls) == 1
+    jar.write_bytes(b"operator provisioned missing artifact")
+    result = _call(runtime, later, {"argv": ["mvn", "test", _MAVEN_ARG, "-o"]})
+    assert result.success and not result.requires_approval and len(calls) == 2
+    assert all(row[1]["sandbox_profile"] == "workspace-write" for row in calls)
+
+
+def test_unknown_missing_executable_returns_nonretryable_without_network(workspace, monkeypatch):
+    runtime, sec, calls, _ = workspace
+
+    def unavailable(argv, **options):
+        calls.append((tuple(argv), options))
+        return ProcessResult(
+            list(argv), 127, "", "sh: 1: eval: ./missing-tool: not found", 1,
+            sandbox_profile=options["sandbox_profile"], sandbox_backend="bubblewrap",
+            sandbox_strong=True, sandbox_network_isolated=True,
+        )
+
+    monkeypatch.setattr(runtime.registry.process_runner, "run", unavailable)
+    result = _call(runtime, sec, {"argv": ["./missing-tool", "test"]})
+    assert not result.success and not result.requires_approval
+    assert result.metadata["failure_kind"] == "TOOLCHAIN_EXECUTABLE_UNAVAILABLE"
+    assert result.metadata["retry_same_command"] is False
+    assert len(calls) == 1 and calls[0][1]["sandbox_profile"] == "workspace-write"

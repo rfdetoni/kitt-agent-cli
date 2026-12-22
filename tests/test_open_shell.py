@@ -194,7 +194,7 @@ def test_shell_turn_dispatches_script(tmp_path, shell_execution):
     assert any("HELLO" in message["content"] for message in client.requests[1][0])
 
 
-def test_shell_state_survives_multiple_turns(tmp_path, shell_execution):
+def test_shell_state_survives_multiple_turns(tmp_path, shell_execution, monkeypatch):
     from kitt.composition.turn import build_turn_processor
     from kitt.core.runtime_config import RuntimeConfig
     from kitt.core.turn_command import TurnCommand
@@ -213,6 +213,16 @@ def test_shell_state_survives_multiple_turns(tmp_path, shell_execution):
                                     config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"))
     processor.registry.process_manager = ManagedProcessManager(
         processor.registry.process_runner, processor.registry, workspace_id=processor.workspace_id)
+    sandbox = processor.registry.process_runner.sandbox
+    plan = sandbox.plan
+    shell_launches = []
+
+    def record_plan(argv, cwd, **kwargs):
+        if argv == ["sh"]:
+            shell_launches.append(kwargs.get("preinstalled_toolchain_only"))
+        return plan(argv, cwd, **kwargs)
+
+    monkeypatch.setattr(sandbox, "plan", record_plan)
     try:
         for profile in processor.router.config.profiles.values():
             profile.wire_format = "shell"
@@ -221,6 +231,7 @@ def test_shell_state_survives_multiple_turns(tmp_path, shell_execution):
         list(processor.run_turn(TurnCommand("conv", "Create a file using shell.", turn_id="t1", no_history=True)))
         list(processor.run_turn(TurnCommand("conv", "Create a file using shell.", turn_id="t2", no_history=True)))
         assert (tmp_path / "sub" / "state.txt").read_text() == "hello"
+        assert shell_launches == [True]  # one retained worker, with no implicit image pull
     finally:
         processor.close()
         processor.registry.close()

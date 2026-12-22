@@ -441,6 +441,33 @@ class SafeRuntime:
                     ),
                 )
 
+        if op == "project.prepare":
+            from kitt.runtime.toolchain_recovery import prepare
+
+            try:
+                prepared = prepare(
+                    self, args, turn_id, origin, security_context, approval_grant, expected_approval_id,
+                )
+            except (ValueError, OSError, RuntimeError) as exc:
+                prepared = SafeRuntimeResult(
+                    False, op, error=str(exc),
+                    metadata={"failure_kind": "TOOLCHAIN_WORKER_UNAVAILABLE", "retry_same_command": False},
+                )
+            return self._result(start, prepared)
+
+        recovery_gate = None
+        if op in {"sandbox.run", "project.build", "project.test"}:
+            from kitt.runtime.toolchain_recovery import blocked, candidate, effective_args
+
+            if self.autopilot_worktree.current() is None:
+                recovery_gate = candidate(self, args, security_context)
+            if recovery_gate is not None:
+                cached_failure = blocked(self, recovery_gate, op)
+                if cached_failure is not None:
+                    return self._result(start, cached_failure)
+                if approval_grant is None:
+                    args = effective_args(args, recovery_gate)
+
         if op == "computer.run":
             try:
                 self._computer_preflight(args, security_context, capabilities)
@@ -808,13 +835,17 @@ class SafeRuntime:
                 )
                 metadata["project_verification"] = {
                     "source": "registered_project_gate", "step": project_step.name,
-                    "argv": list(project_step.argv),
+                    "argv": list(args["argv"]),
                     "state": "OUTCOME_SUPPORTED" if verified else ("EXERCISED" if observed else "UNOBSERVED"),
                 }
                 result.metadata = metadata
                 if result.success and not verified:
                     result.success = False
                     result.error = "Project verification lacks an isolated process receipt"
+            if recovery_gate is not None and not result.requires_approval:
+                from kitt.runtime.toolchain_recovery import offer
+
+                result = offer(self, recovery_gate, result, turn_id)
             if op == "repo.search":
                 result = apply_progressive_search_view(
                     result,
@@ -1154,7 +1185,8 @@ class SafeRuntime:
     ) -> SafeRuntimeResult:
         """Execute model-selected commands ONLY through the trusted sandbox broker."""
         from kitt.core.execution_budget import ExecutionBudgetExceeded
-        from kitt.domain.maven import is_maven_validation, maven_environment_blocker, sandbox_home_cache_blocker
+        from kitt.domain.maven import sandbox_home_cache_blocker
+        from kitt.domain.toolchain_recovery import classify_toolchain_failure
         from kitt.security.execution_sandbox import SandboxUnavailable
         from kitt.security.toolchain_profile import MavenSettingsPreparationDenied
 
@@ -1205,6 +1237,8 @@ class SafeRuntime:
                 "require_strong_sandbox": True,
                 "autonomous_git_write": True,
                 "prefer_docker_toolchain": True,
+                # Offline validation never performs an implicit image pull.
+                "preinstalled_toolchain_only": not args.get("network", False),
             }
             tokens = getattr(self.registry, "cancellation_registry", None)
             if tokens is not None and turn_id:
@@ -1262,7 +1296,7 @@ class SafeRuntime:
             if notify is not None:
                 notify(argv)
         from kitt.domain.shell_facade import (
-            is_validation_process, shell_command_script, validation_status_is_ambiguous,
+            is_validation_process, validation_status_is_ambiguous,
         )
 
         success = result.returncode == 0 and not result.timed_out and not result.cancelled
@@ -1281,13 +1315,10 @@ class SafeRuntime:
         if not success and result.returncode != 0:
             raw_output = f"{result.stdout or ''}\n{result.stderr or ''}"
             host_home = str(getattr(getattr(runner, "sandbox", None), "home", ""))
-            if is_maven_validation(argv, shell_command_script(argv)):
-                blocker = maven_environment_blocker(
-                    raw_output, network_isolated=bool(getattr(result, "sandbox_network_isolated", False)),
-                    home=host_home,
-                )
-            else:
-                blocker = sandbox_home_cache_blocker(raw_output, home=host_home)
+            blocker = classify_toolchain_failure(
+                argv, raw_output, network_isolated=bool(getattr(result, "sandbox_network_isolated", False)),
+                home=host_home, returncode=result.returncode,
+            ) or sandbox_home_cache_blocker(raw_output, home=host_home)
             if blocker is not None:
                 kind, hint = blocker
                 metadata.update(failure_kind=kind, remediation_hint=hint, retry_same_command=False)
@@ -1364,6 +1395,15 @@ class SafeRuntime:
             metadata["compiler_diagnostics"] = diagnostics
         if playbook_retry is not None:
             metadata["playbook_retry"] = playbook_retry
+        metadata.update(
+            returncode=result.returncode, timed_out=result.timed_out, cancelled=result.cancelled,
+            sandbox={
+                "profile": getattr(result, "sandbox_profile", ""),
+                "backend": getattr(result, "sandbox_backend", ""),
+                "strong": getattr(result, "sandbox_strong", False),
+                "network_isolated": getattr(result, "sandbox_network_isolated", False),
+            },
+        )
         if reason := getattr(result, "sandbox_reason", ""):
             metadata["sandbox_selection"] = {"backend": result.sandbox_backend, "reason": reason}
         return SafeRuntimeResult(
@@ -1781,7 +1821,7 @@ class SafeRuntime:
 
         return SafeRuntimeResult(
             success=tool_result.success,
-            operation=operation,
+            operation="project.prepare" if requires_approval and approval_action == "project.prepare" else operation,
             data=tool_result.output,
             error=error,
             context_handles=handles,
@@ -3366,6 +3406,7 @@ class SafeRuntime:
             "program-session:",
             "goal.progress:",
             "goal.rescue:",
+            "project.toolchain-recovery:",
             "autopilot.",
             "revision-ref:",
             "workspace.review.",

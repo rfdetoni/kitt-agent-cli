@@ -17,7 +17,9 @@ from kitt.core.turn_events import (
     TurnCompleted,
     TurnFailed,
 )
-from kitt.interface.tui.approval_scope import external_write_path, is_external_write
+from kitt.interface.tui.approval_scope import (
+    PROJECT_PREPARE, external_write_path, is_external_write, project_prepare_details,
+)
 from kitt.interface.tui.commands import CommandRegistry
 from kitt.interface.tui.state import format_user_error
 
@@ -28,7 +30,22 @@ def _approval_prompt(event: ApprovalRequired) -> str:
             "\nExternal file write: " + external_write_path(event.args) +
             "\nAllow future writes to this exact file from this workspace? (y/N): "
         )
+    if event.tool_name == PROJECT_PREPARE:
+        details = project_prepare_details(event.args)
+        if not details:
+            return "\nDados da preparação incompletos; solicitação negada.\n"
+        return "\n" + "\n".join(details) + "\nPermitir rede somente nesta preparação? (y/N): "
     return f"\nApproval required: {event.tool_name} [{event.action_hash[:8]}] (y/N): "
+
+
+async def _read_approval(event: ApprovalRequired, write, readline, *, terminal: bool) -> bool:
+    if event.tool_name == PROJECT_PREPARE and not terminal:
+        write("\nPreparação com rede negada. Abra um terminal interativo para autorizar uma vez.\n")
+        return False
+    write(_approval_prompt(event))
+    if event.tool_name == PROJECT_PREPARE and not project_prepare_details(event.args):
+        return False
+    return (await asyncio.to_thread(readline)).strip().lower() in {"y", "yes"}
 
 
 def _format_plain_error(raw_error: object) -> str:
@@ -90,7 +107,7 @@ def _contract_progress_text(event: ContractProgress) -> str:
     return f"\n[contract] {phase} {event.attempt}/{event.max_attempts}\n" if phase else ""
 
 
-async def _run_daemon_turn(runtime, prompt: str, write, *, readline=None) -> bool:
+async def _run_daemon_turn(runtime, prompt: str, write, *, readline=None, terminal: bool = False) -> bool:
     """Run one turn through the daemon and return True when it failed/blocked."""
     from kitt.interface.tui.event_bridge import TurnEventBridge
 
@@ -129,11 +146,9 @@ async def _run_daemon_turn(runtime, prompt: str, write, *, readline=None) -> boo
                     await bridge.resolve_approval(event.approval_request_id, False)
                     failed = True
                 else:
-                    write(_approval_prompt(event))
-                    answer = (await asyncio.to_thread(readline)).strip().lower()
                     await bridge.resolve_approval(
                         event.approval_request_id,
-                        answer in {"y", "yes"},
+                        await _read_approval(event, write, readline, terminal=terminal),
                     )
             elif isinstance(event, TurnCompleted):
                 full_response = _write_final_response(write, full_response, event.response)
@@ -327,12 +342,14 @@ class PlainLineUI:
         )
 
     async def run_turn(self, prompt: str) -> None:
+        terminal = all(getattr(stream, "isatty", lambda: False)() for stream in (self.input, self.output))
         if _daemon_authoritative(self.runtime):
             await _run_daemon_turn(
                 self.runtime,
                 prompt,
                 self._write,
                 readline=self.input.readline,
+                terminal=terminal,
             )
             self._write("\n")
             return
@@ -359,9 +376,7 @@ class PlainLineUI:
             elif isinstance(event, ToolStarted):
                 self._write(f"\n[Tool: {event.tool_name}]\n")
             elif isinstance(event, ApprovalRequired):
-                self._write(_approval_prompt(event))
-                answer = (await asyncio.to_thread(self.input.readline)).strip().lower()
-                if answer in {"y", "yes"}:
+                if await _read_approval(event, self._write, self.input.readline, terminal=terminal):
                     grant = self.runtime.approval.issue_grant(
                         event.turn_id,
                         conversation["id"],

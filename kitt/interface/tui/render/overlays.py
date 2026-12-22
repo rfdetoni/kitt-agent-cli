@@ -48,19 +48,21 @@ def _permission_text(ui):
     pending = ui.state.pending_approval
     if pending is None:
         return text
-    for index, (action, label, shortcut) in enumerate(PermissionCardComponent.actions_for(pending)):
+    actions = PermissionCardComponent.actions_for(pending)
+    for index, (action, label, shortcut) in enumerate(actions):
         marker = f"[{shortcut}] {label}"
-        for row, line in enumerate(lines):
-            if marker in line:
-                ui.interactions.add_text(
-                    "permission",
-                    row,
-                    line,
-                    marker,
-                    "permission.action",
-                    (index, action, pending["approval_id"]),
-                )
-                break
+        # Only menu rows can be clickable. Workspace paths and previews may
+        # contain the same text without representing a real approval button.
+        row = len(lines) - len(actions) + index
+        if row >= 0 and lines[row].endswith(marker):
+            ui.interactions.add_text(
+                "permission",
+                row,
+                lines[row],
+                marker,
+                "permission.action",
+                (index, action, pending["approval_id"]),
+            )
     return text
 
 

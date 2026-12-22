@@ -9,20 +9,29 @@ import hashlib
 import json
 import os
 import re
-from pathlib import Path, PurePosixPath
 import socket
 import socketserver
 import subprocess
 import sys
 import threading
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from kitt.security.execution_sandbox import ExecutionSandbox, _TOOLCHAIN_IMAGES
-from kitt.tools.process_runner import ProcessRunner
-
 from kitt.security.broker_client import (
-    EXEC_PREINSTALLED, MAX_MESSAGE, MAX_OUTPUT, PROFILES, SOCKET_ENV, send,
+    EXEC_PREINSTALLED,
+    MAX_MESSAGE,
+    MAX_OUTPUT,
+    PROFILES,
+    SOCKET_ENV,
+    send,
 )
+from kitt.security.execution_sandbox import _TOOLCHAIN_IMAGES, ExecutionSandbox
+from kitt.security.toolchain_profile import (
+    CONTAINER_HOME_ENV,
+    container_env_arguments,
+    container_toolchain_environment,
+)
+from kitt.tools.process_runner import ProcessRunner
 
 
 def _check_command(command: Any) -> list[str]:
@@ -173,10 +182,7 @@ class DockerBroker:
             "--network", "bridge" if profile == "workspace-write+network" else "none",
             "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
             "--tmpfs", "/home/kitt:rw,nosuid,nodev,size=1g,mode=1777",
-            "--env", "HOME=/home/kitt",
-            "--env", "MAVEN_CONFIG=/home/kitt/.m2",
-            "--env", "GRADLE_USER_HOME=/home/kitt/.gradle",
-            "--env", "CARGO_HOME=/home/kitt/.cargo",
+            *container_env_arguments(CONTAINER_HOME_ENV),
             "--user", f"{st.st_uid}:{st.st_gid}",
             "--mount", (
                 f"type=bind,src={source_path},dst=/workspace"
@@ -219,10 +225,19 @@ class DockerBroker:
             name = self._worker(
                 image, profile, task_subdir, preinstalled_toolchain_only=preinstalled_toolchain_only,
             )
+            # Plan after worker authority has been checked. Existing Docker
+            # workers do not need rebuilding: only this exec uses the env.
+            try:
+                tool_env, _ = container_toolchain_environment(
+                    task_root, task_root / cwd, argv, writable=profile != "read-only",
+                    network_isolated=profile != "workspace-write+network",
+                )
+            except (OSError, ValueError) as exc:
+                raise RuntimeError("Cannot prepare the workspace-local broker toolchain cache") from exc
             # The model supplies argv and relative cwd, never Docker arguments.
             command = [
                 self.docker, "exec", "-w", str(PurePosixPath("/workspace") / cwd),
-                name, *argv,
+                *container_env_arguments(tool_env), name, *argv,
             ]
             result = self.runner.run(
                 command, cwd=self.root, timeout_seconds=raw_timeout,

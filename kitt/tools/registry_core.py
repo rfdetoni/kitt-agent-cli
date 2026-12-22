@@ -1064,7 +1064,7 @@ class ToolRegistry:
         # let the nested ToolRegistry invocation perform the authoritative
         # validate-and-consume exactly once.
         delegated_runtime_grant = False
-        structural_runtime_grant = False
+        direct_runtime_grant = False
         if grant is not None and tool_name == "kitt_runtime":
             runtime_operation = str(args.get("operation") or "")
             runtime_args = args.get("arguments")
@@ -1077,9 +1077,9 @@ class ToolRegistry:
                     if runtime_spec is not None
                     else None
                 )
-                if runtime_spec is not None and runtime_operation == "repo.edit_symbol":
-                    # This host action is not delegated to a raw write. Its
-                    # runtime executor consumes the exact write-policy grant.
+                if runtime_spec is not None and runtime_operation in {"repo.edit_symbol", "project.prepare"}:
+                    # These host executors consume their exact action-bound
+                    # grants themselves; do not route them to a raw tool.
                     delegated_tool = runtime_spec.policy_tool_action
                 if delegated_tool:
                     delegated_hash = self.policy.generate_action_hash(
@@ -1097,7 +1097,7 @@ class ToolRegistry:
                             or grant.approval_id == expected_approval_id
                         )
                     )
-                    structural_runtime_grant = delegated_runtime_grant and runtime_operation == "repo.edit_symbol"
+                    direct_runtime_grant = delegated_runtime_grant and runtime_operation in {"repo.edit_symbol", "project.prepare"}
                     if not delegated_runtime_grant:
                         return ToolResult(
                             False,
@@ -1300,7 +1300,7 @@ class ToolRegistry:
         try:
             self._validate_goal_fence(
                 security_context,
-                allow_waiting_approval=approval_validated or structural_runtime_grant,
+                allow_waiting_approval=approval_validated or direct_runtime_grant,
             )
         except PermissionError as exc:
             return ToolResult(False, "", str(exc))

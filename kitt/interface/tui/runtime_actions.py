@@ -13,7 +13,7 @@ from kitt.interface.tui.event_bridge import TurnEventBridge
 from kitt.integrations.git import read_git_branch_name
 from kitt.interface.tui.overlay_models import SessionPickerModel, TimelineModel
 from kitt.interface.tui.state import safe_text
-from kitt.interface.tui.approval_scope import is_external_write
+from kitt.interface.tui.approval_scope import PROJECT_PREPARE, is_external_write, project_prepare_details
 
 def _show_result(ui, text: str) -> None:
     ui.state.route = "session"
@@ -346,6 +346,13 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
     pending = ui.state.pending_approval
     if not pending:
         return
+    if pending.get("tool_name") == PROJECT_PREPARE:
+        if mode not in {"once", "deny", True, False}:
+            ui.state.add_toast("Escolha permitir a preparação uma vez ou negar.")
+            return
+        if (mode is True or mode == "once") and not project_prepare_details(pending.get("args")):
+            ui.state.add_toast("Dados da preparação incompletos. A ação só pode ser negada.")
+            return
     if is_external_write(pending.get("tool_name")) and mode not in {
         "once", "deny", "deny_all", True, False,
     }:

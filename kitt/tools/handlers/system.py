@@ -263,6 +263,17 @@ class RunCommandHandler:
             return ToolResult(False, "", "process.run timeout_seconds must be an integer.")
         timeout_seconds = max(PROCESS_MIN_TIMEOUT_SECONDS, min(timeout_seconds, PROCESS_MAX_TIMEOUT_SECONDS))
 
+        from kitt.runtime.toolchain_recovery import blocked, candidate, context_for_tool, effective_args, offer
+
+        recovery = context_for_tool(ctx)
+        gate = candidate(recovery, args, ctx.security_context) if recovery is not None else None
+        if gate is not None:
+            if cached := blocked(recovery, gate, "run_command"):
+                return ToolResult(False, "", cached.error, metadata=cached.metadata)
+            if ctx.approval_grant is None:
+                effective = effective_args(args, gate)
+                argv, cwd, shell_session = effective["argv"], effective["cwd"], False
+
         try:
             sandbox_profile = (
                 "workspace-write+network"
@@ -349,16 +360,29 @@ class RunCommandHandler:
         else:
             command_error = None
         if not result.timed_out and not result.cancelled and result.returncode:
-            from kitt.domain.maven import invokes_maven, maven_environment_blocker
-            if invokes_maven(argv):
-                blocker = maven_environment_blocker(
-                    f"{result.stdout or ''}\n{result.stderr or ''}",
-                    network_isolated=result.sandbox_network_isolated,
-                )
-                if blocker:
-                    kind, hint = blocker
-                    metadata.update(failure_kind=kind, remediation_hint=hint, retry_same_command=False)
-                    command_error += ". " + hint
+            from kitt.domain.toolchain_recovery import classify_toolchain_failure
+
+            blocker = classify_toolchain_failure(
+                argv, f"{result.stderr or ''}\n{result.stdout or ''}",
+                network_isolated=result.sandbox_network_isolated, returncode=result.returncode,
+            )
+            if blocker:
+                kind, hint = blocker
+                metadata.update(failure_kind=kind, remediation_hint=hint, retry_same_command=False)
+                command_error += ". " + hint
+        if gate is not None and command_error:
+            from kitt.runtime.models import SafeRuntimeResult
+
+            proposed = offer(recovery, gate, SafeRuntimeResult(
+                False, "run_command", data={"stdout": result.stdout, "stderr": result.stderr},
+                error=command_error, metadata=metadata,
+            ), ctx.turn_id)
+            if proposed.requires_approval:
+                return ToolResult(False, "", proposed.error, requires_approval=True, metadata={
+                    "operation": proposed.operation, "approval_action": proposed.approval_action,
+                    "approval_payload": proposed.approval_payload, "required_capability": proposed.required_capability,
+                    **proposed.metadata,
+                })
         return ToolResult(
             success=(
                 result.returncode == 0

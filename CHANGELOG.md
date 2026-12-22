@@ -1,5 +1,10 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.7.2 — governed toolchain recovery
+
+- Recover known dependency-cache and toolchain blockers without asking the model to repeat unchanged commands.
+- Bind network-enabled preparation to the exact approved project and resume the original offline gate.
+
 ## 2.7.1 — targeted runtime maintenance
 
 - Reduce bounded file-read allocations while retaining exact UTF-8 pagination and workspace safeguards.

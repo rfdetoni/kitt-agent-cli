@@ -79,6 +79,8 @@ from kitt.core.turn_tool_helpers import (
     _shell_script_from_args,
     _is_environment_discovery,
     _nonretryable_host_environment_failure,
+    _blocked_environment_reason,
+    _remember_environment_blocker,
     _tool_failure_error_fingerprint,
     _tool_stall_fingerprint,
     _cross_turn_stalled,
@@ -890,14 +892,17 @@ class TurnToolLoopMixin:
                     pending_shell_observation = None
                 yield TurnBlocked(reason="Host policy already denied this exact tool action."), None, None
                 return
-            if denied_identity in blocked_environment_calls:
+            environment_reason = _blocked_environment_reason(
+                blocked_environment_calls, tool_name, tool_args, denied_identity,
+            )
+            if environment_reason is not None:
                 if pending_shell_observation is not None and getattr(self, "event_ledger", None) is not None:
                     self.event_ledger.append_event(cmd.conversation_id, "ShellActionMapped", pending_shell_observation,
                                                    turn_id=cmd.turn_id, source="host.shell-parser")
                     pending_shell_observation = None
                 yield TurnBlocked(
                     reason="Repeated host operation cannot run in the current sandbox: "
-                    + blocked_environment_calls[denied_identity]
+                    + environment_reason
                 ), None, None
                 return
             if denied_identity in blocked_repeated_failures:
@@ -1371,7 +1376,10 @@ class TurnToolLoopMixin:
                 )
             )
             if environment_blocked:
-                blocked_environment_calls[denied_identity] = str(tool_result.error)
+                _remember_environment_blocker(
+                    blocked_environment_calls, tool_name, tool_args, denied_identity,
+                    tool_result.error, tool_result.metadata or {},
+                )
             needs_workspace = (
                 not tool_result.success
                 and (tool_result.metadata or {}).get("failure_kind") == WORKSPACE_SCOPE_REQUIRED
@@ -1696,16 +1704,19 @@ class TurnToolLoopMixin:
             _canonical_tool_args({"name": name, "arguments": args})
             for name, args in calls
         ]
-        for identity in identities:
+        for (name, args), identity in zip(calls, identities, strict=True):
             if identity in denied_calls:
                 yield TurnBlocked(
                     reason="Host policy already denied this exact tool action."
                 ), None, None
                 return "return"
-            if identity in blocked_environment_calls:
+            environment_reason = _blocked_environment_reason(
+                blocked_environment_calls, name, args, identity,
+            )
+            if environment_reason is not None:
                 yield TurnBlocked(
                     reason="Repeated host operation cannot run in the current sandbox: "
-                    + blocked_environment_calls[identity]
+                    + environment_reason
                 ), None, None
                 return "return"
 
@@ -1929,7 +1940,10 @@ class TurnToolLoopMixin:
                 )
             )
             if environment_blocked:
-                blocked_environment_calls[identity] = str(tool_result.error)
+                _remember_environment_blocker(
+                    blocked_environment_calls, name, args, identity,
+                    tool_result.error, tool_result.metadata or {},
+                )
             touched_paths = self._paths_from_tool(name, args, tool_result)
             if touched_paths and hasattr(self, "working_set"):
                 if not self.turn_guard.begin(cmd.turn_id):

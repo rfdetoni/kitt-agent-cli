@@ -36,6 +36,8 @@ __pycache__/
 auth.json
 .kitt-profile.json
 .kitt/
+.kitt-maven-cache/
+.kitt-toolchain-cache/
 reports/
 GEMINI.md
 CLAUDE.md

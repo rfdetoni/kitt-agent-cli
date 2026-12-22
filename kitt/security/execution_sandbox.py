@@ -2,28 +2,33 @@
 from __future__ import annotations
 
 import ctypes
-from dataclasses import dataclass, field
+import json
 import os
-from pathlib import Path
 import platform
 import re
-import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Literal, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
 
 from kitt.domain.maven import with_workspace_repository, workspace_maven_script
 from kitt.domain.shell_facade import shell_command_script
 from kitt.security.broker_client import EXEC_PREINSTALLED
 from kitt.security.control_plane import PRIVATE_TOOLCHAIN_CONFIG, PRIVATE_TOOLCHAIN_DIRECTORY
 from kitt.security.toolchain_profile import (
-    MavenSettingsPreparationDenied, bubblewrap_toolchain_profile, detect_toolchains,
+    CONTAINER_HOME_ENV,
+    MavenSettingsPreparationDenied,
+    bubblewrap_toolchain_profile,
+    container_env_arguments,
+    container_toolchain_environment,
+    detect_toolchains,
 )
 from kitt.security.workspace_fs import WorkspaceFileSystem
-
 
 SandboxProfile = Literal[
     "read-only",
@@ -397,10 +402,10 @@ class ExecutionSandbox:
         if tuple(argv) == ("sh",):
             # The retained shell carries no initial script argv. Reuse
             # unambiguous workspace manifests, not tool input, for its worker.
-            families = detect_toolchains(cwd, cwd)
-            if len(families) == 1:
-                key = {"maven": "java", "gradle": "gradle", "npm": "node", "cargo": "rust"}[families[0]]
-                return _TOOLCHAIN_IMAGES[key]
+            image_keys = {"maven": "java", "gradle": "gradle", "npm": "node", "cargo": "rust"}
+            candidates = [image_keys[family] for family in detect_toolchains(cwd, cwd) if family in image_keys]
+            if len(candidates) == 1:
+                return _TOOLCHAIN_IMAGES[candidates[0]]
         executable = Path(argv[0]).name.lower() if argv else ""
         if executable.startswith("mvnw"):
             executable = "mvn"
@@ -486,6 +491,12 @@ class ExecutionSandbox:
             )
         network_isolated = profile != "workspace-write+network"
         writable = profile != "read-only"
+        try:
+            tool_env, toolchains = container_toolchain_environment(
+                self.root, cwd, argv, writable=writable, network_isolated=network_isolated,
+            )
+        except (OSError, ValueError) as exc:
+            raise SandboxUnavailable("Cannot prepare the workspace-local Docker toolchain cache") from exc
         wrapped = [
             docker, "run", "--rm", "--init", "--pull=never",
             "--network", "none" if network_isolated else "bridge",
@@ -494,10 +505,7 @@ class ExecutionSandbox:
             "--memory=4g", "--cpus=2",
             "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
             "--tmpfs", "/home/kitt:rw,nosuid,nodev,size=1g,mode=1777",
-            "--env", "HOME=/home/kitt",
-            "--env", "MAVEN_CONFIG=/home/kitt/.m2",
-            "--env", "GRADLE_USER_HOME=/home/kitt/.gradle",
-            "--env", "CARGO_HOME=/home/kitt/.cargo",
+            *container_env_arguments({**CONTAINER_HOME_ENV, **tool_env}),
             "--user", f"{os.getuid()}:{os.getgid()}",
             "--mount", (
                 f"type=bind,src={self.root},dst=/workspace"
@@ -513,6 +521,7 @@ class ExecutionSandbox:
             argv=wrapped, profile=profile, backend="docker", strong=True,
             network_isolated=network_isolated, host_cwd=self.root,
             reason=f"local-docker-container;workspace-scoped;image={selected_image}",
+            toolchains=toolchains,
         )
 
     def backend_for(self, profile: SandboxProfile) -> str | None:

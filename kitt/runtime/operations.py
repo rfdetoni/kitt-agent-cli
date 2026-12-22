@@ -195,6 +195,10 @@ BASE_OPERATION_REGISTRY = RuntimeOperationRegistry(
             sandbox_profile="workspace-write",
         ),
         "project.probe_env": RuntimeOperationSpec("project.probe_env", CAP_REPO_READ),
+        # Resumed by the host from a checked dependency-blocker receipt only.
+        "project.prepare": RuntimeOperationSpec(
+            "project.prepare", CAP_PROCESS_RUN, "project.prepare", sensitive=True,
+        ),
         "project.build": RuntimeOperationSpec(
             "project.build", CAP_PROCESS_RUN, "run_command", sensitive=True,
             resume_tool_name="run_command", risk_cost=3, sandbox_profile="workspace-write",
@@ -395,4 +399,7 @@ def project_tool_wire_enabled() -> bool:
 
 def model_visible_operation_names() -> tuple[str, ...]:
     allow_project = project_tool_wire_enabled()
-    return tuple(sorted(name for name in OPERATION_SPECS if allow_project or name not in _PROJECT_OPERATIONS))
+    return tuple(sorted(
+        name for name in OPERATION_SPECS
+        if name != "project.prepare" and (allow_project or name not in _PROJECT_OPERATIONS)
+    ))

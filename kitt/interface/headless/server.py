@@ -46,6 +46,17 @@ class ACPServer:
 
     async def _request_permission(self, session_id: str, event: ApprovalRequired) -> bool:
         """The client only expresses intent. KITT still issues an exact host grant."""
+        if event.tool_name == "project.prepare":
+            # ACP clients may auto-select even an allow-once option. They do
+            # not attest that a person saw this specific network request.
+            await self._notification(session_id, {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": (
+                    "A preparação de dependências com rede exige aprovação explícita. "
+                    "Abra o KITT em um terminal interativo e repita a verificação."
+                )},
+            })
+            return False
         self._permission_seq += 1
         request_id = f"kitt_permission_{self._permission_seq}"
         future = asyncio.get_running_loop().create_future()
