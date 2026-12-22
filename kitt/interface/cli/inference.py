@@ -188,7 +188,7 @@ def _probe_candidate(
 def handle_inference_command(args: argparse.Namespace) -> int:
     action = getattr(args, "inference_action", None)
     if not action:
-        print("Usage: kitt inference {discover|add|list|test|models|use|doctor|remove}", file=sys.stderr)
+        print("Usage: kitt inference {discover|add|list|test|models|use|placement|doctor|remove}", file=sys.stderr)
         return 2
 
     registry = InferenceRegistry()
@@ -196,6 +196,35 @@ def handle_inference_command(args: argparse.Namespace) -> int:
     trust_store = ProviderEndpointTrustStore()
     adapter = KittInferenceAdapter()
     json_out = bool(getattr(args, "json_output", False))
+
+    if action == "placement":
+        from kitt.adapters.providers.inference_placement import PlacementError, place_prefix
+
+        try:
+            tokens = None
+            if args.tokens_stdin:
+                try:
+                    raw = sys.stdin.read(128 * 1024 + 1)
+                    if len(raw) > 128 * 1024:
+                        raise ValueError
+                    tokens = json.loads(raw)
+                except (ValueError, UnicodeError):
+                    raise PlacementError("Invalid or oversized token input") from None
+            result = place_prefix(
+                registry=registry, trust=trust_store, auth=auth_service,
+                source=args.source, target=args.target, model=args.model,
+                workspace=getattr(args, "root", ".") or ".",
+                link_mbps=args.link_mbps, overhead_ms=args.overhead_ms,
+                execute=args.execute, prefix_sha256=args.prefix_sha256,
+                token_request=tokens, prefill=args.prefill, generate=args.generate,
+                max_state_bytes=args.max_state_mib * 1024 * 1024,
+                source_prefill_tps=args.source_prefill_tps, target_prefill_tps=args.target_prefill_tps,
+            )
+            _emit_json({"ok": True, **result})
+            return 0
+        except PlacementError as exc:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
 
     if action == "discover":
         result = discover_kitt_inference_servers(timeout=float(getattr(args, "timeout", 4.0)))
