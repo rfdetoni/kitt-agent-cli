@@ -4,7 +4,7 @@
 
 - A/Y approves the displayed request; G selects explicit workspace-wide Allow-all only where available.
 - Keyboard and mouse share the same action table. Unavailable keys produce feedback inside the pending modal, without granting hidden permissions.
-- Close the modal after exact approval is acknowledged; log the decision lifecycle without its private payload.
+- Close the modal after exact approval is acknowledged; log the decision lifecycle without its private payload. Keep the approved inner operation cancellable until completion.
 
 ## 2.7.3 — preserve dependency integrity and validation receipts
 

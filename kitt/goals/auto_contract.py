@@ -417,30 +417,44 @@ def resolve_goal_approval(runtime, grant) -> GoalApprovalResolution:
     if not goal_id:
         return GoalApprovalResolution(False)
 
-    response = ""
-    affected_paths: list[str] = []
-    error = ""
-    success = False
-    for event in runtime.processor.continue_turn(grant.turn_id, grant):
-        if isinstance(event, EditApplied):
-            affected_paths.extend(
-                [*event.applied_files, *event.created_files]
-            )
-        elif isinstance(event, TurnCompleted):
-            response = event.response
-            edit_result = getattr(event, "edit_result", None)
-            if edit_result is not None and getattr(edit_result, "success", False):
+    state = _outer_state(runtime, grant.conversation_id)
+    active_key = goal_active_turn_key(goal_id)
+    if not state.set(
+        active_key, {"turn_id": grant.turn_id}, ttl_seconds=_AUTO_CONTRACT_TTL_SECONDS,
+        expected_value=None,
+    ):
+        return GoalApprovalResolution(True, goal_id, False, "Goal already has an active operation")
+    try:
+        current = runtime.goals.get_scoped(goal_id, grant.conversation_id)
+        if current is None or current.state != "WAITING_APPROVAL":
+            return GoalApprovalResolution(True, goal_id, False, "Goal approval is no longer pending")
+        response = ""
+        affected_paths: list[str] = []
+        error = ""
+        success = False
+        for event in runtime.processor.continue_turn(grant.turn_id, grant):
+            if isinstance(event, EditApplied):
                 affected_paths.extend(
-                    list(getattr(edit_result, "applied_files", None) or [])
-                    + list(getattr(edit_result, "created_files", None) or [])
+                    [*event.applied_files, *event.created_files]
                 )
-            success = True
-        elif isinstance(event, TurnBlocked):
-            error = event.reason
-        elif isinstance(event, TurnFailed):
-            error = event.error
-        elif isinstance(event, TurnCancelled):
-            error = event.reason
+            elif isinstance(event, TurnCompleted):
+                response = event.response
+                edit_result = getattr(event, "edit_result", None)
+                if edit_result is not None and getattr(edit_result, "success", False):
+                    affected_paths.extend(
+                        list(getattr(edit_result, "applied_files", None) or [])
+                        + list(getattr(edit_result, "created_files", None) or [])
+                    )
+                success = True
+            elif isinstance(event, TurnBlocked):
+                error = event.reason
+            elif isinstance(event, TurnFailed):
+                error = event.error
+            elif isinstance(event, TurnCancelled):
+                error = event.reason
+
+    finally:
+        state.delete(active_key)
 
     if not success:
         runtime.goals.block_waiting_contract(
@@ -455,7 +469,6 @@ def resolve_goal_approval(runtime, grant) -> GoalApprovalResolution:
             error or "Approved contract action failed.",
         )
 
-    state = _outer_state(runtime, grant.conversation_id)
     state.set(
         goal_resume_key(goal_id),
         {

@@ -320,3 +320,36 @@ async def test_plain_ui_resumes_contract_through_its_owner(model_goal, tmp_path,
     assert "contract resumed" in output.getvalue()
     assert "Error:" not in output.getvalue()
     assert (tmp_path / "executed.txt").read_text() == "once\n"
+
+
+def test_cancel_can_reach_approved_inner_turn_after_popup_closed(model_goal, monkeypatch):
+    from kitt.core.turn_events import TurnCancelled
+    from kitt.goals.auto_contract import cancel_automatic_contract, goal_active_turn_key
+    from kitt.runtime.state import RuntimeStateStore
+
+    runtime, goal, security = model_goal
+    events = model_process_call(runtime, security, command_args())
+    approval = next(event for event in events if isinstance(event, ApprovalRequired))
+    with runtime.database.get_connection() as connection:
+        connection.execute(
+            "UPDATE goals SET state='WAITING_APPROVAL',lease_id=NULL,lease_owner_id=NULL,"
+            "lease_expires_at=NULL WHERE id=?", (goal.id,),
+        )
+    grant = runtime.approval.issue_grant(
+        security.turn_id, security.conversation_id, security.workspace_id,
+        approval.action_hash, approval_id=approval.approval_request_id,
+    )
+    state = RuntimeStateStore(runtime.database, runtime.workspace_id, security.conversation_id)
+    state.set("auto-contract:outer", {"goal_id": goal.id})
+
+    def cancel_while_executing(turn_id, _grant):
+        assert state.get(goal_active_turn_key(goal.id)) == {"turn_id": turn_id}
+        assert cancel_automatic_contract(runtime, security.conversation_id, "outer", "user cancelled")
+        assert runtime.processor.cancellation_registry.is_cancelled(turn_id)
+        yield TurnCancelled(reason="user cancelled")
+
+    monkeypatch.setattr(runtime.processor, "continue_turn", cancel_while_executing)
+    result = resolve_goal_approval(runtime, grant)
+    assert not result.success
+    assert state.get(goal_active_turn_key(goal.id)) is None
+    assert runtime.goals.get(goal.id).state == "CANCELLED"
