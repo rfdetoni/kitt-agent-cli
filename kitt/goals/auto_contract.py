@@ -104,11 +104,16 @@ def _approval_event(runtime, goal_id: str, conversation_id: str):
     if found is None:
         return None
     request, action, security = found
+    from kitt.core.tool_approval import approval_display_arguments
+
+    # The request records the policy action; PendingAction.tool_name is
+    # merely the executable replay tool (e.g. kitt_runtime).
+    tool_name = request.tool_name or action.tool_name
     return ApprovalRequired(
         turn_id=request.turn_id,
         conversation_id=request.conversation_id,
-        tool_name=action.tool_name,
-        args=dict(action.normalized_args),
+        tool_name=tool_name,
+        args=approval_display_arguments(tool_name, action.normalized_args, request.normalized_args_hash),
         action_hash=request.normalized_args_hash,
         approval_request_id=request.approval_id,
         workspace_id=request.workspace_id,
@@ -301,7 +306,9 @@ def iter_automatic_contract(runtime, command: TurnCommand) -> Iterator[TurnEvent
 
         last_signature = None
         emitted_approvals: set[str] = set()
-        deadline = time.monotonic() + max(60.0, float(goal.max_wall_seconds) + 30.0)
+        observed_at = time.monotonic()
+        deadline = observed_at + max(60.0, float(goal.max_wall_seconds) + 30.0)
+        was_waiting = False
 
         while True:
             cancellation.raise_if_cancelled()
@@ -329,7 +336,12 @@ def iter_automatic_contract(runtime, command: TurnCommand) -> Iterator[TurnEvent
                 )
                 last_signature = signature
 
-            if current_goal.state == "WAITING_APPROVAL":
+            now = time.monotonic()
+            waiting = current_goal.state == "WAITING_APPROVAL"
+            if waiting or was_waiting:
+                deadline += now - observed_at
+            observed_at, was_waiting = now, waiting
+            if waiting:
                 approval = _approval_event(
                     runtime,
                     goal.id,
@@ -359,7 +371,7 @@ def iter_automatic_contract(runtime, command: TurnCommand) -> Iterator[TurnEvent
                     conversation_id=command.conversation_id,
                 )
                 return
-            if time.monotonic() >= deadline:
+            if not waiting and time.monotonic() >= deadline:
                 yield TurnFailed(
                     error=f"Automatic contract exceeded its wall-clock observation window: {goal.id}",
                     turn_id=command.turn_id,

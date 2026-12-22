@@ -1500,6 +1500,20 @@ class GoalContractTests(unittest.TestCase):
         self.assertEqual(current.status, "PENDING")
         self.assertEqual(current.attempts, 2)
 
+    def test_human_approval_wait_does_not_exhaust_execution_wall_budget(self):
+        goal = self._contract()
+        now = time.time()
+        with self.db.get_connection() as connection:
+            connection.execute(
+                "UPDATE goals SET state='WAITING_APPROVAL',started_at=?,updated_at=?,"
+                "max_wall_seconds=60,lease_id=NULL WHERE id=?",
+                (now - 3600 - 15, now - 3600, goal.id),
+            )
+        resumed = self.goals.resume_after_approval(goal.id, conversation_id="conv")
+        assert resumed.state == "ACTIVE"
+        assert 14 <= time.time() - resumed.started_at < 17
+        assert resumed.max_wall_seconds == 60
+
     def test_denied_contract_approval_blocks_current_item(self):
         goal = self._contract()
         with self.db.get_connection() as connection:

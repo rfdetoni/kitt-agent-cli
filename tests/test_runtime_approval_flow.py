@@ -412,3 +412,96 @@ def test_approved_preparation_resumes_only_real_code_failure(model_goal, tmp_pat
         assert runtime.goals.get(goal.id).state == "FAILED"
     assert runtime.approval.is_nonce_used(grant.nonce)
     assert len(calls) == (2 if offline_result == "download_failure" else 3)
+
+
+@pytest.mark.asyncio
+async def test_automatic_contract_popup_preparation_resumes_while_observer_runs(model_goal, tmp_path, monkeypatch):
+    """Reproduce the installed TUI path, including real persisted GOAL approval."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from kitt.goals.auto_contract import _approval_event, goal_resume_key
+    from kitt.interface.tui.components.permission_card import PermissionCardComponent
+    from kitt.interface.tui.event_bridge import TurnEventBridge
+    from kitt.interface.tui.reducer import reduce_ui_event
+    from kitt.interface.tui.runtime_actions import resolve_approval
+    from kitt.interface.tui.state import UIState
+    from kitt.runtime.state import RuntimeStateStore
+
+    runtime, goal, security = model_goal
+    runtime.config = replace(runtime.config, daemon_enabled=False)
+    runtime.policy.autonomy = runtime.autonomy_store.set_preset("allow-all")
+    security = replace(security, capabilities=security.capabilities | {CAP_REPO_WRITE})
+    (tmp_path / "pom.xml").write_text("<project><modelVersion>4.0.0</modelVersion></project>")
+    monkeypatch.setattr(runtime.registry.process_runner.sandbox, "is_strong_available", lambda _p: True)
+    calls = []
+    online_started, release_online, stop_observer = threading.Event(), threading.Event(), threading.Event()
+
+    def worker(argv, **options):
+        calls.append((tuple(argv), options["sandbox_profile"]))
+        online = options["sandbox_profile"] == "workspace-write+network"
+        if online:
+            online_started.set()
+            assert release_online.wait(5)
+        missing = "[FATAL] Non-resolvable parent POM: x:y:pom:1 not downloaded in offline mode"
+        return ProcessResult(
+            list(argv), 1 if len(calls) == 1 else 0, "", missing if len(calls) == 1 else "", 1,
+            sandbox_profile=options["sandbox_profile"], sandbox_backend="bubblewrap",
+            sandbox_strong=True, sandbox_network_isolated=not online,
+        )
+
+    monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
+    raw = {"argv": ["sh", "-c", "./mvnw test -q 2>&1 | tail -20"], "shell_session": True}
+    inner = next(e for e in model_process_call(runtime, security, raw) if isinstance(e, ApprovalRequired))
+    with runtime.database.get_connection() as connection:
+        connection.execute("UPDATE goals SET state='WAITING_APPROVAL',lease_id=NULL,lease_owner_id=NULL,"
+                           "lease_expires_at=NULL WHERE id=?", (goal.id,))
+
+    outer = _approval_event(runtime, goal.id, security.conversation_id)
+    assert (outer.tool_name, outer.args, outer.action_hash) == (inner.tool_name, inner.args, inner.action_hash)
+    state = UIState(active_overlay="permission")
+    def observe(*_args):
+        yield outer
+        # The single foreground worker is occupied until approved work returns.
+        while not stop_observer.wait(0.01):
+            if runtime.goals.get(goal.id).state != "WAITING_APPROVAL":
+                yield TurnCompleted(response="resumed")
+                return
+
+    def close_overlay(**_kwargs):
+        state.active_overlay = None
+
+    bridge = TurnEventBridge(runtime, lambda event: reduce_ui_event(state, event), lambda: None)
+    ui = SimpleNamespace(state=state, runtime=runtime, bridge=bridge, application=None,
+                         close_overlay=close_overlay)
+    task = None
+    try:
+        with patch("kitt.goals.auto_contract.iter_automatic_contract", side_effect=observe):
+            await bridge.start("run tests", security.conversation_id)
+            for _ in range(100):
+                if state.pending_approval:
+                    break
+                await asyncio.sleep(0.01)
+            assert state.pending_approval
+            assert PermissionCardComponent.action_for_key(state.pending_approval, "G") is None
+            await resolve_approval(ui, "allow_all")
+            assert state.pending_approval and len(calls) == 1
+            assert PermissionCardComponent.action_for_key(state.pending_approval, "A") == "once"
+            task = asyncio.create_task(resolve_approval(ui, "once"))
+            assert await asyncio.to_thread(online_started.wait, 2), "approval queued behind observer"
+            assert state.pending_approval is None and state.active_overlay is None
+            assert not bridge._producer_future.done()
+            release_online.set()
+            await asyncio.wait_for(task, 3)
+            await asyncio.wait_for(bridge._consumer, 3)
+        assert [profile for _, profile in calls] == ["workspace-write", "workspace-write+network", "workspace-write"]
+        assert calls[0][0] == calls[2][0]
+        assert runtime.goals.get(goal.id).state == "ACTIVE"
+        receipt = RuntimeStateStore(runtime.database, runtime.workspace_id, security.conversation_id).get(goal_resume_key(goal.id))
+        assert receipt is not None and receipt["validation_failed"] is False
+    finally:
+        stop_observer.set()
+        release_online.set()
+        if task is not None and not task.done():
+            await asyncio.wait_for(task, 6)
+        await bridge.shutdown()

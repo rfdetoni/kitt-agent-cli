@@ -325,13 +325,11 @@ class TurnEventBridge:
 
         goal_id = goal_id_for_pending_turn(self.runtime, turn_id)
         if goal_id:
-            loop = asyncio.get_running_loop()
-            resolution = await loop.run_in_executor(
-                self._executor,
-                resolve_goal_approval,
-                self.runtime,
-                grant,
-            )
+            # The foreground producer owns the single turn worker while it
+            # observes WAITING_APPROVAL. Queueing the decision there deadlocks
+            # until the observer times out. The exact grant is already issued;
+            # resume it on an independent worker, like the daemon does.
+            resolution = await asyncio.to_thread(resolve_goal_approval, self.runtime, grant)
             if not resolution.success:
                 raise RuntimeError(
                     resolution.error or "Approved contract action failed"

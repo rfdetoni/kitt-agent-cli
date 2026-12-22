@@ -507,6 +507,8 @@ def test_contract_shell_stops_after_the_first_unchanged_probe_in_a_new_turn(tmp_
     first = Client([probe, probe, finish])
     events = run_turn(tmp_path, first, command=cmd)
     assert len(first.requests) == 3
+    assert "[KITT UNCHANGED OBSERVATION]" in str(first.requests[2][0])
+    assert "perform the pending edit or validation" in str(first.requests[2][0])
     assert not any(isinstance(event, TurnBlocked) for event in events)
 
     previous = CrossTurnProgress(history.snapshot())

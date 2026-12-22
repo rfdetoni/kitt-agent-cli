@@ -380,11 +380,14 @@ class ContractStore:
             item = self.current(goal_id, conn)
             if item is None or item.status != "PENDING":
                 return None
+            # The execution budget clock stops while a human decision is
+            # pending (including the separately bounded approved operation).
             conn.execute(
                 """UPDATE goals
-                   SET state='ACTIVE',last_error=NULL,next_run_at=?,updated_at=?
+                   SET state='ACTIVE',last_error=NULL,next_run_at=?,
+                       started_at=started_at+MAX(0,?-updated_at),updated_at=?
                    WHERE id=?""",
-                (now, now, goal_id),
+                (now, now, now, goal_id),
             )
             return item
 

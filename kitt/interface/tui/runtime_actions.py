@@ -482,6 +482,7 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
                     and ui.state.active_overlay == "permission"):
                 ui.close_overlay(cancel_pending=False)
                 ui.state.status_text = "PROCESSING"
+                ui.state.add_toast("Preparação autorizada. Baixando dependências e verificando offline.")
             if direct_tool := pending.get("direct_tool"):
                 resume_tool, resume_args = direct_tool
                 security_context = _direct_user_security_context(
@@ -515,6 +516,7 @@ async def _resolve_approval_once(ui, mode: str | bool = "once") -> None:
                 await _set_autonomy_profile(ui, "autonomous", notify=False)
                 ui.state.add_toast("Allow-all ativo neste workspace.")
         except Exception as exc:
+            logger.warning("Approved local operation failed id=%s: %s", pending["approval_id"], exc)
             ui.state.add_toast(f"Approval failed: {exc}", persistent=True)
             ui.state.status_text = "ERROR"
     else:

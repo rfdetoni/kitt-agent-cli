@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.7.6 — unblock local contract approvals
+
+- Reconstruct GOAL approval events using the authenticated action and its bound payload, not the generic runtime replay envelope. Dependency preparation only offers exact one-use approval.
+- Resume an approved GOAL action independently from the foreground contract observer, avoiding a single-worker deadlock; acknowledge and close the exact popup before preparation runs.
+- Pause the observation deadline and contract execution clock while a human decision is pending; keep offline validation and exact-action grants unchanged.
+- Redirect repeated unchanged observations toward the pending edit or validation before the stall guard trips.
+
 ## 2.7.5 — resume budgeted work and recover compound validation
 
 - Recognize a literal executable probe before the same validator and preserve benign Maven Surefire report options and selected tests; reject arbitrary shell chains.

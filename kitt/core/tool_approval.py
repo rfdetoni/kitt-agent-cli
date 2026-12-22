@@ -35,6 +35,21 @@ def concrete_approval_action(metadata, tool_name, tool_args):
     return action, payload, resume_tool, resume_args
 
 
+
+def approval_display_arguments(tool_name: str, resume_args: dict, action_hash: str) -> dict:
+    """Recover the exact approved payload, not the runtime replay envelope."""
+    from kitt.tools.policy_engine import PolicyEngine
+
+    if not isinstance(resume_args, dict):
+        return {}
+    candidates = (resume_args, resume_args.get("arguments"))
+    for candidate in candidates:
+        if isinstance(candidate, dict) and PolicyEngine.generate_action_hash(tool_name, candidate) == action_hash:
+            return dict(candidate)
+    # Do not present an unbound network proposal. Other legacy approvals
+    # retain their original preview; the grant still validates the hash.
+    return {} if tool_name == "project.prepare" else dict(resume_args)
+
 def _preconditions(root_path, tool_name, args, metadata):
     if tool_name == "kitt_runtime" and args.get("operation") == "repo.edit_symbol":
         payload = args.get("arguments")

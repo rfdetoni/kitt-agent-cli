@@ -1198,6 +1198,7 @@ class TurnToolLoopMixin:
                 metadata=browser_trace_result if browser_trace_result is not None else tool_result.metadata,
             )
             emit_stall_redirect = False
+            emit_read_redirect = False
             stall_reason = ""
             if (
                 (shell_action is not None
@@ -1248,6 +1249,10 @@ class TurnToolLoopMixin:
                         _stuck_sequence(recent_action_outcomes) or _stuck_sequence(recent_failure_errors)
                     ):
                         stall_reason = _TURN_STALL_REASON
+                    if tool_result.success and recent_action_outcomes.count(fingerprint) >= 2:
+                        # Give small models a concrete next action before the
+                        # third identical observation trips the stall guard.
+                        emit_read_redirect = True
                     if (
                         not tool_result.success
                         and not stall_redirect_sent
@@ -1565,6 +1570,12 @@ class TurnToolLoopMixin:
                     "The reported host failure cannot be fixed by repeating the same action. "
                     "Follow the supplied remediation or use another authorized operation. "
                     "Do not disable sandbox isolation or repeat this action unchanged."
+                )
+            if emit_read_redirect:
+                tool_suffix += (
+                    "\n[KITT UNCHANGED OBSERVATION] This exact host observation is unchanged. "
+                    "Do not read it again. Use its evidence to perform the pending edit or validation; "
+                    "request a different path or range only if essential."
                 )
             if emit_stall_redirect and not environment_blocked:
                 tool_suffix += (
