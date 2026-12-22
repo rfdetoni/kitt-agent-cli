@@ -42,7 +42,7 @@ from kitt.security.capabilities import (
 )
 from kitt.security.control_plane import control_plane_paths, is_private_toolchain_path
 from kitt.security.path_policy import PathPolicy
-from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
+from kitt.security.workspace_fs import WorkspaceFileSystem
 from kitt.security.workspace_scope import WorkspaceScopeRequired, check_requested_workspace_paths
 from kitt.tools.build_detector import BuildDetector
 
