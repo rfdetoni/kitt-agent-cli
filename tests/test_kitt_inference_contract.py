@@ -495,6 +495,8 @@ def test_c01_c02_c08_c09_c10_incremental_and_replay_vectors(tmp_path, monkeypatc
         assert state.generate_calls[1]["base_revision"] == 1
         assert state.generate_calls[1]["append"] == [{"role": "user", "content": "turn 2"}]
         assert len(usages) == 2
+        assert usages[0]["inference_reused_messages"] == 0
+        assert usages[1]["inference_reused_messages"] == 3
 
         # C02: drop stream before [DONE], replay once with same request_id & 1 inference + 1 usage
         state.drop_first_sse = True
@@ -513,6 +515,7 @@ def test_c01_c02_c08_c09_c10_incremental_and_replay_vectors(tmp_path, monkeypatc
         assert r3 == "rev-3:ok"
         assert len(state.generate_calls) == 3  # server executed generation once despite replay
         assert len(usages) == 3
+        assert usages[2]["inference_reused_messages"] == 5
 
         # Two workspaces isolate cursors cleanly
         r_ws_b = "".join(adapter.stream(_make_req(
@@ -544,6 +547,26 @@ def test_c01_c02_c08_c09_c10_incremental_and_replay_vectors(tmp_path, monkeypatc
             )))
     finally:
         adapter.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_same_alias_new_checkpoint_does_not_reuse_old_incremental_cursor(tmp_path, monkeypatch):
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "home"))
+    state = _MockInferenceState()
+    srv, origin = _start_server(state)
+    adapter = KittInferenceAdapter(static_ttl=0)
+    usages = []
+    first = [{"role": "user", "content": "turn 1"}]
+    try:
+        assert "".join(adapter.stream(_make_req(origin, first, usage_callback=usages.append))) == "rev-1:ok"
+        state.model_fingerprint = "fp-qwen4-v2"  # same alias and server boot
+        more = [*first, {"role": "assistant", "content": "rev-1:ok"}, {"role": "user", "content": "turn 2"}]
+        assert "".join(adapter.stream(_make_req(origin, more, usage_callback=usages.append))) == "rev-1:ok"
+        assert state.generate_calls[-1]["base_revision"] == 0
+        assert len(state.generate_calls[-1]["append"]) == 4
+        assert [u["inference_reused_messages"] for u in usages] == [0, 0]
+    finally:
         srv.shutdown()
         srv.server_close()
 

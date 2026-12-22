@@ -28,3 +28,31 @@ and advisory calls, elapsed time, and tokens. Compare separately the runs
 that actually reached `NO_PROGRESS`; calling the advisor on a synthetic
 prompt alone does not measure goal recovery. The deterministic fixture does
 not measure either model's coding quality.
+
+## Verified diagnostic memory
+
+The second opinion is tied to the specific host receipt that triggered
+cross-turn no progress. An unrelated read, a replayed receipt, a denied
+operation, or a toolchain/sandbox problem is not a reason to consult a
+different model. The feature remains opt-in using
+`KITT_GOAL_RESCUE_PROFILE`. It uses a single tool-free advisory call with
+bounded fixed choices and at most one pinned primary retry.
+
+An opted-in goal can reuse a proven hypothesis for a subsequent stalled
+goal in the same workspace. KITT stores at most 24 fixed hypothesis IDs for
+seven days. A hint is eligible only when a registered build/test gate failed
+inside an observed offline Bubblewrap sandbox and the exact same independent
+host gate later passed. The recipe key includes the failure category, exact
+gate, bounded project manifests/locks, and observed direct system tool
+identities. If a manifest, lock, command, or tool revision changes, KITT
+does not reuse the old hint. Container tags, remote workers, and wrappers
+without a stable observed identity do not qualify for recipe memory yet.
+
+A memory hit skips only the advisory model call. The primary still has to
+do the pending work and pass current host verification, and it does not
+inherit approvals. The retry cannot replay a recorded completed mutation
+with identical arguments; if the bounded receipt history is not available,
+no automatic second-opinion retry is attempted. Neither a model's
+completion claim nor a remembered hypothesis can replace a host check.
+Recipes contain no commands, prompts, paths, test output, credentials, or
+permission grants.

@@ -48,6 +48,9 @@ class RepositoryScanner:
         self.root_path = Path(root_dir).resolve()
         self.workspace_fs = WorkspaceFileSystem(self.root_path)
         self._kittignore = self._load_kittignore()
+        self._git_inventory: list[str] | None = None
+        self._has_git_inventory = False
+        self.byte_budget_exhausted = False
 
     def _load_kittignore(self) -> List[str]:
         try:
@@ -107,6 +110,12 @@ class RepositoryScanner:
         except Exception:
             return None
 
+    def _inventory(self) -> list[str] | None:
+        if not self._has_git_inventory:
+            self._git_inventory = self._git_files()
+            self._has_git_inventory = True
+        return self._git_inventory
+
     @staticmethod
     def _manifest_kind(path: str) -> str | None:
         p = Path(path)
@@ -135,7 +144,7 @@ class RepositoryScanner:
         if stopping():
             return []
 
-        git_files = self._git_files()
+        git_files = self._inventory()
         if stopping():
             return []
         if git_files is not None:
@@ -143,17 +152,15 @@ class RepositoryScanner:
             for rel_file in candidates:
                 if stopping():
                     break
-                if len(modules) >= max_manifests or self._is_ignored(rel_file):
-                    continue
-                if self._safe_stat_regular(rel_file) is None:
+                if len(modules) >= max_manifests:
+                    break
+                kind = self._manifest_kind(rel_file)
+                if not kind or self._is_ignored(rel_file) or self._safe_stat_regular(rel_file) is None:
                     continue
                 if max_depth is not None:
                     depth = len(Path(rel_file).parent.parts)
                     if depth > max(0, int(max_depth)):
                         continue
-                kind = self._manifest_kind(rel_file)
-                if not kind:
-                    continue
                 rel_dir = Path(rel_file).parent.as_posix()
                 root = "." if rel_dir in {"", "."} else rel_dir
                 filename = Path(rel_file).name
@@ -231,45 +238,67 @@ class RepositoryScanner:
         max_total_bytes: int = 256 * 1024 * 1024,
         should_stop: Callable[[], bool] | None = None,
     ) -> List[str]:
+        return [entry.rel_path for entry in self.scan_file_stats(
+            max_files=max_files, max_file_bytes=max_file_bytes, max_total_bytes=max_total_bytes,
+            should_stop=should_stop,
+        )]
+
+    def scan_file_stats(
+        self,
+        max_files: int = 20000,
+        max_file_bytes: int = 512 * 1024,
+        max_total_bytes: int = 256 * 1024 * 1024,
+        should_stop: Callable[[], bool] | None = None,
+        known_text: Callable[[WorkspaceFileStat], bool] | None = None,
+    ) -> list[WorkspaceFileStat]:
+        """Discover safe files once, probing binary prefixes only as needed."""
         total_bytes = 0
-        results: list[str] = []
+        self.byte_budget_exhausted = False
+        results: list[WorkspaceFileStat] = []
         stopping = should_stop or (lambda: False)
 
-        def accept(rel_path: str) -> bool:
+        def accept(rel_path: str) -> WorkspaceFileStat | None:
             nonlocal total_bytes
             if stopping():
-                return False
+                return None
             path = Path(rel_path)
             if path.suffix in IGNORED_EXTS or self._is_ignored(rel_path):
-                return False
+                return None
             file_stat = self._safe_stat_regular(rel_path)
             if file_stat is None:
-                return False
-            if file_stat.size > max_file_bytes or total_bytes + file_stat.size > max_total_bytes:
-                return False
-            try:
-                sample = self.workspace_fs.read_prefix(
-                    rel_path,
-                    max_bytes=min(4096, max_file_bytes),
-                ).content
-            except (OSError, PermissionError, ValueError):
-                return False
-            if b"\0" in sample:
-                return False
+                return None
+            if file_stat.size > max_file_bytes:
+                return None
+            if total_bytes + file_stat.size > max_total_bytes:
+                self.byte_budget_exhausted = True
+                return None
+            if known_text is None or not known_text(file_stat):
+                try:
+                    sample = self.workspace_fs.read_prefix(rel_path, max_bytes=min(4096, max_file_bytes))
+                except (OSError, PermissionError, ValueError):
+                    return None
+                if b"\0" in sample.content:
+                    return None
+                file_stat = WorkspaceFileStat(rel_path, sample.size, sample.mtime_ns, sample.change_stamp)
+                if file_stat.size > max_file_bytes:
+                    return None
+                if total_bytes + file_stat.size > max_total_bytes:
+                    self.byte_budget_exhausted = True
+                    return None
             total_bytes += file_stat.size
-            return True
+            return file_stat
 
         if stopping():
             return []
-        git_files = self._git_files()
+        git_files = self._inventory()
         if stopping():
             return results
         if git_files is not None:
-            for rel in git_files:
+            for rel in dict.fromkeys(git_files):
                 if stopping():
                     break
-                if accept(rel):
-                    results.append(rel)
+                if entry := accept(rel):
+                    results.append(entry)
                     if len(results) >= max_files:
                         break
             return results
@@ -296,8 +325,8 @@ class RepositoryScanner:
                 if stopping():
                     break
                 rel = (Path(root) / filename).relative_to(self.root_path).as_posix()
-                if accept(rel):
-                    results.append(rel)
+                if entry := accept(rel):
+                    results.append(entry)
                     if len(results) >= max_files:
                         return results
         return results

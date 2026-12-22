@@ -43,16 +43,15 @@ class RepositoryGraph:
         """Remove only one source adjacency while preserving reverse-edge positions."""
         old = self.adj.pop(src, [])
         for dst, _weight in old:
-            self._edge_positions.pop((src, dst), None)
-            remaining = [(parent, weight) for parent, weight in self.rev_adj.get(dst, []) if parent != src]
-            if remaining:
-                self.rev_adj[dst] = remaining
-                for pos, (parent, _weight) in enumerate(remaining):
-                    old_pos = self._edge_positions.get((parent, dst))
-                    if old_pos is not None:
-                        self._edge_positions[(parent, dst)] = (old_pos[0], pos)
-            else:
-                self.rev_adj.pop(dst, None)
+            _, reverse_index = self._edge_positions.pop((src, dst))
+            parents = self.rev_adj[dst]
+            last_parent, last_weight = parents.pop()
+            if reverse_index < len(parents):
+                parents[reverse_index] = (last_parent, last_weight)
+                source_index, _ = self._edge_positions[(last_parent, dst)]
+                self._edge_positions[(last_parent, dst)] = (source_index, reverse_index)
+            if not parents:
+                del self.rev_adj[dst]
             if dst not in self.adj and dst not in self.rev_adj:
                 self.nodes.discard(dst)
         if src not in self.adj and src not in self.rev_adj:

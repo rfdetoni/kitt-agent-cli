@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 import sqlite3
 import threading
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import List
 
 from kitt.context.cache import ContextCache
@@ -13,7 +13,7 @@ from kitt.context.retrieval import HybridRetrievalPipeline
 from kitt.context.rag.config import RagConfig
 from kitt.context_engine.parser import SymbolParser
 from kitt.domain.entities import ContextBlock, TaskFocus
-from kitt.index.repository import RepositoryIndex
+from kitt.index.repository import RepositoryIndex, TARGETED_REFRESH_PENDING
 
 IGNORED_DIRS = {
     ".git", ".kitt", "node_modules", "__pycache__", "dist", "build",
@@ -79,12 +79,13 @@ class ContextEngine:
 
     def mark_dirty(self, paths: List[str] | set[str] | tuple[str, ...]) -> None:
         """Record workspace paths changed by KITT-owned mutations."""
-        normalized = {
-            str(path).replace("\\", "/").lstrip("./")
-            for path in paths
-            if path and not Path(str(path)).is_absolute()
-        }
-        normalized.discard("")
+        normalized = set()
+        for path in paths:
+            if not path:
+                continue
+            relative = PurePosixPath(str(path).replace("\\", "/"))
+            if not relative.is_absolute() and ".." not in relative.parts and relative.parts:
+                normalized.add(relative.as_posix())
         if not normalized:
             return
         with self._dirty_lock:
@@ -170,12 +171,17 @@ class ContextEngine:
             except (sqlite3.Error, OSError, RuntimeError):
                 self.mark_workspace_dirty()
                 return {**self.index.ready_stats(), "state": "DEGRADED", "partial_reason": "workspace reconciliation failed"}
+            # A full scan does not substitute for exact verification of an
+            # explicit mutation receipt (e.g. on a filesystem with coarse stamps).
+            self.mark_dirty(dirty_paths)
             self._last_refresh_monotonic = now
             return stats
 
         if generation == 0:
             if targeted_paths:
-                stats = self.index.bootstrap_then_background(targeted_paths)
+                stats = (self.index.bootstrap_then_background(targeted_paths, verify_paths=dirty_paths)
+                         if dirty_paths else self.index.bootstrap_then_background(targeted_paths))
+                self.mark_dirty(stats.get("retry_paths", ()))
             else:
                 stats = self.index.build_or_update()
             self._last_refresh_monotonic = now
@@ -187,17 +193,25 @@ class ContextEngine:
         )
 
         if targeted_paths:
-            stats = self.index.update_paths(targeted_paths)
-            if reconciliation_due:
+            # Known mutations are checked by exact digest. Plain working-set
+            # refreshes may use the cheaper filesystem change stamp.
+            try:
+                stats = (self.index.update_paths(targeted_paths, verify_paths=dirty_paths)
+                         if dirty_paths else self.index.update_paths(targeted_paths))
+            except (sqlite3.Error, OSError, RuntimeError):
+                self.mark_dirty(dirty_paths)
+                return {**self.index.ready_stats(), "state": "DEGRADED", "partial_reason": "path reconciliation failed"}
+            self.mark_dirty(stats.get("retry_paths", ()))
+            if reconciliation_due or stats.get("state") == "PARTIAL":
                 self.index.schedule_background_update()
                 self._last_refresh_monotonic = now
             return stats
 
-        if reconciliation_due:
+        stats = self.index.ready_stats()
+        if reconciliation_due or stats.get("partial_reason") == TARGETED_REFRESH_PENDING:
             self.index.schedule_background_update()
             self._last_refresh_monotonic = now
-
-        return self.index.ready_stats()
+        return stats
 
     def _cache_namespace(self, root_path: Path, retrieval: HybridRetrievalPipeline) -> str:
         config = getattr(retrieval, "rag_config", None)
@@ -222,7 +236,7 @@ class ContextEngine:
         stats = self._refresh_index(bootstrap_paths)
         retrieval = self._get_retrieval()
         namespace = f"{self._cache_namespace(root_path, retrieval)}:{plan!r}"
-        generation = int(stats.get("generation", index.index_generation()))
+        generation = int(stats["generation"]) if "generation" in stats else index.index_generation()
 
         if not working_set and stats.get("state") == "READY":
             cached = self.cache.get(

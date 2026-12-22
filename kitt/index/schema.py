@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS files (
     language TEXT,
     size_bytes INTEGER NOT NULL,
     mtime_ns INTEGER NOT NULL,
+    change_stamp TEXT NOT NULL DEFAULT '',
     content_hash TEXT NOT NULL,
     parser_version TEXT NOT NULL,
     generated INTEGER NOT NULL DEFAULT 0,

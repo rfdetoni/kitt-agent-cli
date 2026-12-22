@@ -8,6 +8,7 @@ import sqlite3
 
 from kitt.core.progress_tracker import CROSS_TURN_STALL_REASON, CrossTurnProgress
 from kitt.core.turn_command import TurnCommand
+from kitt.core.turn_tool_helpers import rescue_effect_signature
 from kitt.domain.shell_facade import shell_wire_enabled
 from kitt.core.turn_events import (
     ApprovalRequired,
@@ -37,6 +38,7 @@ from kitt.security.context import ExecutionSecurityContext
 
 
 logger = logging.getLogger(__name__)
+_MAX_RESCUE_EFFECTS = 32
 
 
 class GoalStepExecutor:
@@ -144,6 +146,8 @@ class GoalStepExecutor:
         previous_progress = state.get(progress_key) if contract_item is not None else None
         progress_history = None
         saved_receipts = None
+        saved_effects = []
+        saved_effects_overflow = False
         if contract_item is not None:
             if isinstance(previous_progress, dict) and previous_progress.get("item") == contract_item.id:
                 saved_receipts = previous_progress.get("receipts")
@@ -151,6 +155,14 @@ class GoalStepExecutor:
             # digests reject a normal sanity check after operator intervention.
             fresh_attempt = contract_item.attempts == 1 and contract_item.last_feedback is None
             progress_history = CrossTurnProgress(None if fresh_attempt else saved_receipts)
+            if not fresh_attempt and isinstance(previous_progress, dict) and previous_progress.get("item") == contract_item.id:
+                raw_effects = previous_progress.get("completed_effects")
+                if isinstance(raw_effects, list):
+                    saved_effects = [
+                        value for value in raw_effects[-_MAX_RESCUE_EFFECTS:]
+                        if isinstance(value, str) and len(value) == 64
+                    ]
+                saved_effects_overflow = previous_progress.get("effects_overflow") is True
 
         evidence_journal = (
             GoalEvidenceJournal(state, goal.id, contract_item.local_id)
@@ -190,8 +202,11 @@ class GoalStepExecutor:
             else None
         )
         retry_pin = None
+        rescue_proof = None
         suggestion = None
         if rescue_retry:
+            if saved_effects_overflow:
+                return {"status": "BLOCKED", "block_reason": "NO_PROGRESS", "error": rescue_stop_reason("effect_limit")}
             try:
                 retry_plan = rescue.claim_retry(security)
             except (ValueError, sqlite3.Error):
@@ -201,7 +216,7 @@ class GoalStepExecutor:
                     "status": "BLOCKED", "block_reason": "NO_PROGRESS",
                     "error": "The single second-opinion retry is unavailable or was already spent.",
                 }
-            suggestion, retry_pin = retry_plan
+            suggestion, retry_pin, rescue_proof = retry_plan
             shell_wire = shell_wire_enabled(runtime.processor.router.config.profiles.get(retry_pin[0]))
             progress_history.clear()
         prompt = completion.build_execution_prompt(
@@ -222,6 +237,7 @@ class GoalStepExecutor:
             security_context=security,
             progress_history=progress_history,
             rescue_retry_profile=retry_pin,
+            rescue_completed_effects=frozenset(saved_effects) if rescue_retry else frozenset(),
             explicit_files=set(inputs.get("explicit_files") or []),
             attachments=set(inputs.get("attachments") or []),
         )
@@ -239,7 +255,10 @@ class GoalStepExecutor:
         current_review_paths = []
         pending_mutation_paths = {}
         pending_tool_calls = {}
-        latest_diagnostic = None
+        stalled_receipt = None
+        completed_effects = saved_effects[:]
+        effects_overflow = saved_effects_overflow
+        effects_durable = True
         execution_profile = ""
         active_turn_key = goal_active_turn_key(goal.id)
         state.set(
@@ -270,14 +289,24 @@ class GoalStepExecutor:
                     elif isinstance(event, ToolCompleted):
                         paths = pending_mutation_paths.pop(event.call_id, [])
                         call = pending_tool_calls.pop(event.call_id, None)
-                        if rescue is not None and not rescue_retry:
-                            latest_diagnostic = classify_rescue_failure(call, event)
+                        if (
+                            rescue is not None and not rescue_retry and call is not None
+                            and command.rescue_stalled_call_id and event.call_id == command.rescue_stalled_call_id
+                        ):
+                            stalled_receipt = call, event
                         if evidence_journal is not None and call is not None:
                             evidence_journal.observe(
                                 call[0], call[1], success=bool(event.success),
                                 output=event.output,
                                 changed_paths=paths if event.success else None,
                             )
+                        if rescue is not None and call is not None and event.success and not event.metadata.get("replayed_execution"):
+                            effect = rescue_effect_signature(*call)
+                            if effect is not None and effect not in completed_effects:
+                                if len(completed_effects) >= _MAX_RESCUE_EFFECTS:
+                                    effects_overflow = True
+                                else:
+                                    completed_effects.append(effect)
                         if event.success and paths:
                             current_review_paths.extend(paths)
                     elif isinstance(event, EditApplied):
@@ -353,27 +382,44 @@ class GoalStepExecutor:
             state.delete(active_turn_key)
             if progress_history is not None:
                 receipts = progress_history.snapshot()
-                if receipts != (saved_receipts or []):
+                effects_changed = completed_effects != saved_effects or effects_overflow != saved_effects_overflow
+                if receipts != (saved_receipts or []) or effects_changed:
                     try:
-                        state.set(
+                        saved = state.set(
                             progress_key,
-                            {"item": contract_item.id, "receipts": receipts},
+                            {
+                                "item": contract_item.id, "receipts": receipts,
+                                "completed_effects": completed_effects, "effects_overflow": effects_overflow,
+                            },
                             ttl_seconds=86400,
                             expected_value=previous_progress,
                         )
+                        effects_durable = saved or not effects_changed
                     except (ValueError, sqlite3.Error):
                         # This optimization must not discard real tool output or
                         # replace the existing authoritative execution journal.
                         logger.warning("Could not persist cross-turn progress for the current contract item")
+                        effects_durable = not effects_changed
+
+        if not effects_durable and result["status"] != "SUCCEEDED":
+            result.update(
+                status="BLOCKED", block_reason="ENVIRONMENT",
+                error=rescue_stop_reason("effect_receipts_unavailable"),
+            )
 
         if not rescue_retry and result.get("block_reason") == "NO_PROGRESS":
             usage = {"tokens": 0, "cost": 0.0, "redactions": 0, "requested": False}
             status = "disabled"
-            if rescue is not None:
+            if rescue is not None and effects_overflow:
+                status = "effect_limit"
+            elif rescue is not None:
                 try:
+                    call, receipt = stalled_receipt or (None, None)
+                    diagnostic = classify_rescue_failure(call, receipt) if receipt is not None else None
                     status = rescue.consult(
-                        latest_diagnostic, execution_profile, command.turn_id, security, usage,
+                        diagnostic, execution_profile, command.turn_id, security, usage,
                         observed_profile_id=command.rescue_observed_profile_id,
+                        stalled_call=call, stalled_event=receipt,
                     )
                 except (ValueError, PermissionError, sqlite3.Error, OSError):
                     status = "not_available_or_invalid"
@@ -382,7 +428,7 @@ class GoalStepExecutor:
             if rescue is not None:
                 self._account_rescue_budget(runtime, command.turn_id, result)
             result["rescue"] = {"status": status, "requested": usage["requested"]}
-            if status == "retry_scheduled":
+            if status in {"retry_scheduled", "verified_recipe_retry"}:
                 result.update(status="INCOMPLETE", error=RESCUE_CHECKPOINT, block_reason="RESOLVABLE")
             else:
                 result["error"] = f'{result["error"]} {rescue_stop_reason(status)}'
@@ -405,6 +451,7 @@ class GoalStepExecutor:
                     turn_id=command.turn_id,
                     prior_review_paths=prior_review_paths,
                     current_review_paths=current_review_paths,
+                    rescue_proof=rescue_proof,
                 )
             except Exception as exc:
                 if not rescue_retry:
@@ -417,15 +464,24 @@ class GoalStepExecutor:
             elif rescue_retry:
                 verified_result["rescue"] = {"status": "verified_after_retry"}
             if rescue_retry:
+                self._remember_rescue(rescue, verified_result, security)
                 self._account_rescue_budget(runtime, command.turn_id, verified_result)
             return verified_result
         if rescue_retry:
+            self._remember_rescue(rescue, result, security)
             self._stop_after_rescue(result)
             self._account_rescue_budget(runtime, command.turn_id, result)
         if contract_item is not None:
             forget_failed_parallel_item(state, goal.id, contract_item.local_id)
         return result
 
+
+    @staticmethod
+    def _remember_rescue(rescue, result, security):
+        try:
+            rescue.finish_retry(result, security)
+        except (ValueError, OSError, sqlite3.Error):
+            logger.warning("Could not reconcile a verified rescue recipe")
 
     @staticmethod
     def _account_rescue_budget(runtime, turn_id, result):

@@ -31,6 +31,7 @@ class VerificationStepResult:
     status: str = ""
     failure_kind: str | None = None
     source_diagnostics: list[dict] = field(default_factory=list)
+    isolated_backend: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -42,6 +43,7 @@ class VerificationStepResult:
             "returncode": self.returncode,
             "output": self.output[:4000],
             "evidence_state": "OUTCOME_SUPPORTED" if self.passed else ("EXERCISED" if self.returncode is not None else "UNOBSERVED"),
+            "isolated_backend": self.isolated_backend,
             **({"diagnostics": self.source_diagnostics} if self.source_diagnostics else {}),
             **({"failure_kind": self.failure_kind} if self.failure_kind else {}),
         }
@@ -281,6 +283,7 @@ class VerificationOrchestrator:
                     )
             failure_kind = None
             compiler_diagnostics = []
+            isolated_backend = ""
             try:
                 # Project checks can run plugins, build scripts and tests.
                 # No verification command may fall through to the host.
@@ -297,6 +300,8 @@ class VerificationOrchestrator:
                 timed_out = bool(getattr(result, "timed_out", False))
                 cancelled = bool(getattr(result, "cancelled", False))
                 passed = returncode == 0 and not timed_out and not cancelled
+                if getattr(result, "sandbox_strong", False) is True and getattr(result, "sandbox_network_isolated", False) is True:
+                    isolated_backend = getattr(result, "sandbox_backend", "")
                 stdout = normalize_terminal_output(str(getattr(result, "stdout", "") or ""))
                 stderr = normalize_terminal_output(str(getattr(result, "stderr", "") or ""))
                 output = (stderr or stdout).strip()[:4000]
@@ -343,6 +348,7 @@ class VerificationOrchestrator:
                 status,
                 failure_kind,
                 compiler_diagnostics,
+                isolated_backend,
             )
             step_results.append(step_result)
             if not passed:

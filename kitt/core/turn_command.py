@@ -35,6 +35,8 @@ class TurnCommand:
     progress_history: Optional["CrossTurnProgress"] = field(default=None, repr=False, compare=False)
     rescue_retry_profile: Optional[tuple[str, str]] = field(default=None, repr=False, compare=False)
     rescue_observed_profile_id: str = field(default="", init=False, repr=False, compare=False)
+    rescue_stalled_call_id: str = field(default="", init=False, repr=False, compare=False)
+    rescue_completed_effects: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         explicit = set(self.explicit_files or ())

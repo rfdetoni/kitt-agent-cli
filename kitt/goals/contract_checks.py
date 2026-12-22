@@ -7,6 +7,7 @@ from kitt.validation.pseudocode_manifest import (
     pseudocode_completion_issue,
 )
 from kitt.goals.completion import CompletionCheck
+from kitt.goals.rescue_recipes import gate_fingerprint
 from kitt.security.capabilities import CAP_PROCESS_RUN
 from kitt.validation.orchestrator import VerificationOrchestrator
 
@@ -135,10 +136,14 @@ class ContractCheckRunner:
             "steps": [
                 {
                     "name": str(step.get("name") or ""),
+                    "kind": str(step.get("kind") or ""),
+                    "returncode": step.get("returncode"),
                     "status": str(step.get("status") or ""),
                     "passed": bool(step.get("passed")),
                     "output": redact(str(step.get("output") or ""))[:4000],
                     "evidence_state": str(step.get("evidence_state") or "UNOBSERVED"),
+                    "isolated_backend": str(step.get("isolated_backend") or ""),
+                    "gate_fingerprint": gate_fingerprint(step["name"], step["argv"]) if step.get("isolated_backend") else "",
                 }
                 for step in list(raw_evidence.get("steps") or [])[:12]
                 if isinstance(step, dict)

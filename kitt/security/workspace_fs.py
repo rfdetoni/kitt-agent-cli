@@ -25,6 +25,7 @@ class WorkspaceFileStat:
     rel_path: str
     size: int
     mtime_ns: int
+    change_stamp: str = ""
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,17 @@ class WorkspaceFileData:
     mtime_ns: int
     sha256: str
     complete: bool = True
+    change_stamp: str = ""
+
+
+class WorkspaceNonRegularFile(PermissionError):
+    """The requested path exists but is not an indexable regular file."""
+
+
+def _file_change_stamp(st: os.stat_result) -> str:
+    # ctime and identity invalidate same-size/timestamp-restored replacements.
+    # This is a cache hint; only SHA-256 of the read bytes is a content digest.
+    return f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}"
 
 
 class WorkspaceFileSystem:
@@ -194,7 +206,7 @@ class WorkspaceFileSystem:
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                raise PermissionError("Workspace target must be a regular file")
+                raise WorkspaceNonRegularFile("Workspace target must be a regular file")
             self._assert_owner(st)
         except Exception:
             os.close(fd)
@@ -206,7 +218,7 @@ class WorkspaceFileSystem:
     def _read_fd(fd: int, max_bytes: int, *, allow_prefix: bool = False) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            raise PermissionError("Workspace target must be a regular file")
+            raise WorkspaceNonRegularFile("Workspace target must be a regular file")
         if not allow_prefix and st.st_size > max_bytes:
             raise ValueError(f"Workspace file exceeds {max_bytes} bytes")
         chunks: list[bytes] = []
@@ -229,13 +241,13 @@ class WorkspaceFileSystem:
             target = self._windows_path(parts)
             st = target.lstat()
             if self._windows_reparse_point(st) or not stat.S_ISREG(st.st_mode):
-                raise PermissionError("Workspace target must be a regular file")
-            return WorkspaceFileStat(rel_path=rel_path, size=st.st_size, mtime_ns=st.st_mtime_ns)
+                raise WorkspaceNonRegularFile("Workspace target must be a regular file")
+            return WorkspaceFileStat(rel_path, st.st_size, st.st_mtime_ns, _file_change_stamp(st))
 
-        parent_fd, fd = self._open_regular_posix(parts)
+        parent_fd, fd = self._open_regular_posix(parts, nonblocking=True)
         try:
             st = os.fstat(fd)
-            return WorkspaceFileStat(rel_path=rel_path, size=st.st_size, mtime_ns=st.st_mtime_ns)
+            return WorkspaceFileStat(rel_path, st.st_size, st.st_mtime_ns, _file_change_stamp(st))
         finally:
             os.close(fd)
             os.close(parent_fd)
@@ -269,7 +281,7 @@ class WorkspaceFileSystem:
         def _digest(handle_fd: int) -> tuple[os.stat_result, str]:
             before = os.fstat(handle_fd)
             if not stat.S_ISREG(before.st_mode):
-                raise PermissionError("Workspace target must be a regular file")
+                raise WorkspaceNonRegularFile("Workspace target must be a regular file")
             if before.st_size > limit:
                 raise ValueError(f"Workspace streaming verification exceeds {limit} bytes")
             digester = hashlib.sha256()
@@ -425,7 +437,7 @@ class WorkspaceFileSystem:
             target = self._windows_path(parts)
             before = target.lstat()
             if not stat.S_ISREG(before.st_mode):
-                raise PermissionError("Workspace target must be a regular file")
+                raise WorkspaceNonRegularFile("Workspace target must be a regular file")
             if not allow_prefix and before.st_size > limit:
                 raise ValueError(f"Workspace file exceeds {limit} bytes")
             with target.open("rb") as handle:
@@ -433,7 +445,9 @@ class WorkspaceFileSystem:
             if not allow_prefix and len(content) > limit:
                 raise ValueError(f"Workspace file exceeds {limit} bytes")
             after = target.lstat()
-            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            if (before.st_size, before.st_mtime_ns, _file_change_stamp(before)) != (
+                after.st_size, after.st_mtime_ns, _file_change_stamp(after),
+            ):
                 raise PermissionError("Workspace file changed while reading")
             st = after
         else:
@@ -442,11 +456,8 @@ class WorkspaceFileSystem:
                 before = os.fstat(fd)
                 content = self._read_fd(fd, limit, allow_prefix=allow_prefix)
                 after = os.fstat(fd)
-                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                    after.st_dev,
-                    after.st_ino,
-                    after.st_size,
-                    after.st_mtime_ns,
+                if (before.st_size, before.st_mtime_ns, _file_change_stamp(before)) != (
+                    after.st_size, after.st_mtime_ns, _file_change_stamp(after),
                 ):
                     raise PermissionError("Workspace file changed while reading")
                 st = after
@@ -462,6 +473,7 @@ class WorkspaceFileSystem:
             mtime_ns=st.st_mtime_ns,
             sha256=hashlib.sha256(content).hexdigest(),
             complete=complete,
+            change_stamp=_file_change_stamp(st),
         )
 
     def read(self, rel: str | Path, *, max_bytes: int | None = None) -> WorkspaceFileData:

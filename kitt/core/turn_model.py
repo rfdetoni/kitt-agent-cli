@@ -30,6 +30,7 @@ from kitt.adapters.providers.attachments import attach_to_first_user_message
 from kitt.adapters.providers.client import LLMClient
 from kitt.metrics.cost_estimator import estimate_execution_cost
 from kitt.router.features import TaskFeatureExtractor
+from kitt.router.evidence import comparable_profiles, prefer_challenger, profile_key, task_cohort
 from kitt.domain.routing import RoutingDecision
 from kitt.domain.tool_protocol import TOOL_CALL_OPEN
 from kitt.domain.providers import FinalResponse, ShellResponse, ProviderProtocolError
@@ -353,9 +354,11 @@ class TurnModelMixin:
             provider_usage.update(dict(usage))
             measured = provider_usage.get("prompt_tokens", measured)
             cached_tokens = self._cached_prompt_tokens(provider_usage)
+            reused_messages = provider_usage.get("inference_reused_messages")
+            reused_messages = reused_messages if type(reused_messages) is int and 0 <= reused_messages <= 4096 else None
             timings = provider_usage.get("timings", {})
             timings = timings if isinstance(timings, dict) else {}
-            if (cached_tokens is not None or timings) and not cache_observation_recorded:
+            if (cached_tokens is not None or reused_messages is not None or timings) and not cache_observation_recorded:
                 cache_observation_recorded = True
                 prefix_tokens = 0
                 segments = (context_envelope or {}).get("segments")
@@ -379,6 +382,7 @@ class TurnModelMixin:
                         "ContextCacheObserved",
                         {
                             "cached_tokens": cached_tokens,
+                            "inference_reused_messages": reused_messages,
                             "prompt_tokens": measured,
                             "completion_tokens": provider_usage.get("completion_tokens"),
                             "new_prefill_tokens": (measured - cached_tokens
@@ -499,9 +503,20 @@ class TurnModelMixin:
             kwargs["transport_cancellation"] = cancellation
             kwargs = call_contract(client.chat_stream).filter_kwargs(kwargs)
             def stream():
+                observe = getattr(getattr(self, "turn_journal", None), "observe_route_model", None)
+                start = time.perf_counter() if callable(observe) else 0.0
+                completed = False
                 try:
                     yield from client.chat_stream(msgs, **kwargs)
+                    completed = True
                 finally:
+                    if callable(observe):
+                        try:
+                            # A failover client reports the actual producing profile.
+                            actual = getattr(client, "last_response_profile", profile) if completed else None
+                            observe(conversation_id, turn_id, actual, (time.perf_counter() - start) * 1000)
+                        except Exception:
+                            pass
                     if cancellations.get(turn_id) is cancellation: cancellations.pop(turn_id, None)
                     cancellation.cancel()
             return stream()
@@ -909,10 +924,15 @@ class TurnModelMixin:
         if advisor_name not in {routed_name, configured_exe_name}:
             caps.pop(advisor_name, None)
         from kitt.router.escalation import eligible_escalation
+        journal = getattr(self, "turn_journal", None)
+        cohort = None
+        if (journal is not None and explicit_client_profile is None and self.execution_client is None
+                and getattr(self.config, "decision_mode", "auto") != "off" and advisor_name != "off"):
+            cohort = task_cohort(cmd, features)
         routing_decision = None
         alternative = eligible_escalation(self, cmd, routed_profile, features=features, caps=caps)
         if alternative:
-            escalation_name, _ = alternative
+            escalation_name, escalation_profile = alternative
             # Rank only expressly configured execution candidates. Never
             # silently select a context/validation/provider profile.
             choices = {name: caps[name] for name in (routed_name, escalation_name) if name in caps}
@@ -926,6 +946,20 @@ class TurnModelMixin:
                 )
                 if not routing_decision.selected_profile:
                     routing_decision = None
+                elif cohort and len(choices) == 2 and comparable_profiles(routed_profile, escalation_profile):
+                    identities = {routed_name: profile_key(routed_profile), escalation_name: profile_key(escalation_profile)}
+                    preferred = routing_decision.selected_profile
+                    challenger = escalation_name if preferred == routed_name else routed_name
+                    evidence = journal.routing_evidence.summarize(cohort, tuple(identities.values()))
+                    reason = prefer_challenger(evidence.get(identities[preferred]), evidence.get(identities[challenger]))
+                    if reason:
+                        checked = self.routing_policy.select_route(
+                            features, choices, privacy_mode=privacy_mode, user_override_profile=challenger,
+                        )
+                        if checked.selected_profile == challenger:
+                            routing_decision = replace(checked, reasons=(
+                                *checked.reasons, f"Observed same-task routing evidence: {reason}.",
+                            ))
         routing_decision = routing_decision or self.routing_policy.select_route(
             features,
             caps,
@@ -959,4 +993,6 @@ class TurnModelMixin:
                 exe_profile.context_window - PromptBudget.MIN_INPUT_TOKENS,
             )
             exe_profile = replace(exe_profile, max_output_tokens=max(64, safe_output))
+        if cohort:
+            journal.begin_route_trial(cmd, cohort, exe_profile_name, exe_profile)
         return exe_profile_name, exe_profile, routing_decision, None

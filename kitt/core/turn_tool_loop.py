@@ -91,6 +91,7 @@ from kitt.core.turn_tool_helpers import (
     _browser_trace_result,
     _tool_feedback_suffix,
     is_read_only_tool_call,
+    rescue_effect_signature,
 )
 
 
@@ -1006,6 +1007,11 @@ class TurnToolLoopMixin:
                 (time.perf_counter() - model_round_started_at) * 1000,
                 detail={"tool": tool_name, "call": tool_calls},
             )
+            if cmd.rescue_completed_effects and rescue_effect_signature(tool_name, tool_args) in cmd.rescue_completed_effects:
+                yield TurnBlocked(reason=(
+                    "Recovery blocked a repeated completed mutation. Inspect its existing receipt instead of replaying it."
+                )), None, None
+                return
             execution_id, call_id, arguments_digest = _tool_execution_identity(
                 cmd.conversation_id,
                 cmd.turn_id,
@@ -1199,6 +1205,7 @@ class TurnToolLoopMixin:
                 )
                 if _cross_turn_stalled(cmd, tool_name, tool_args, arguments_digest, tool_result, fingerprint):
                     stall_reason = CROSS_TURN_STALL_REASON
+                    cmd.rescue_stalled_call_id = call_id
                 if fingerprint is None:
                     recent_action_outcomes.clear()
                     recent_failure_errors.clear()
@@ -1862,6 +1869,7 @@ class TurnToolLoopMixin:
                 )
                 if _cross_turn_stalled(cmd, name, args, item["arguments_digest"], tool_result, fingerprint):
                     stall_reason = CROSS_TURN_STALL_REASON
+                    cmd.rescue_stalled_call_id = item["call_id"]
                 if fingerprint is None:
                     state["recent_action_outcomes"] = []
                 else:

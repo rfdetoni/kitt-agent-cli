@@ -602,6 +602,29 @@ def _observational_fingerprint(
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
 
 
+def rescue_effect_signature(tool_name: str, args: object) -> str | None:
+    """Fingerprint exact completed side effects; plain verification can rerun."""
+    from kitt.domain.shell_facade import is_validation_process, validation_status_is_ambiguous
+
+    if not _side_effecting_tool_call(tool_name, args) or is_read_only_tool_call(tool_name, args):
+        return None
+    operation = _runtime_operation_name(tool_name, args)
+    if operation in {"project.build", "project.test"}:
+        return None
+    if operation in {"process.run", "sandbox.run", "run_command"}:
+        payload = args.get("arguments", {}) if tool_name == "kitt_runtime" and isinstance(args, dict) else args
+        argv = payload.get("argv") if isinstance(payload, dict) else None
+        if (
+            isinstance(argv, list) and argv and all(isinstance(arg, str) for arg in argv)
+            and shell_command_script(argv) is None and is_validation_process(argv)
+            and not validation_status_is_ambiguous(argv) and not payload.get("network")
+        ):
+            return None
+        if _observational_fingerprint(tool_name, args, "") is not None:
+            return None
+    return hashlib.sha256(f"{tool_name}\0{_canonical_tool_args(args)}".encode("utf-8", "replace")).hexdigest()
+
+
 def _browser_trace_origin(value: object) -> str:
     try:
         parsed = urlsplit(str(value or "").strip())

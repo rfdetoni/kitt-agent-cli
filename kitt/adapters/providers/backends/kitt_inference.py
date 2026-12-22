@@ -87,7 +87,7 @@ def _positive_int(value: Any) -> Optional[int]:
 
 
 def _nonneg_float(value: Any) -> Optional[float]:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+    if type(value) in (int, float) and 0 <= value <= 1e12:
         return float(value)
     return None
 
@@ -898,6 +898,14 @@ class KittInferenceAdapter:
         revision = data.get("revision", 0)
         if type(revision) is not int or revision < 0:
             raise ProviderProtocolError("KITT Inference /v1/sessions returned invalid revision")
+        known_fingerprint = props.model_fingerprint if props.loaded_model == model else None
+        fingerprint = data.get("model_fingerprint")
+        if fingerprint is not None and (not isinstance(fingerprint, str) or not 0 < len(fingerprint) <= 128):
+            raise ProviderProtocolError("KITT Inference session returned an invalid model fingerprint")
+        if known_fingerprint and fingerprint and known_fingerprint != fingerprint:
+            self._invalidate_static(origin)
+            self._delete_session_best_effort(origin, sid.strip(), api_key=api_key, ca_file=ca_file)
+            raise ProviderProtocolError("KITT Inference model changed before session creation; retry selection")
         ttl = _positive_int(data.get("ttl_seconds")) or props.session_limits.get("ttl_seconds") or 300
         cursor = _SessionCursor(
             key=key,
@@ -905,7 +913,7 @@ class KittInferenceAdapter:
             session_id=sid.strip(),
             revision=revision,
             model=model,
-            model_fingerprint=data.get("model_fingerprint") or props.model_fingerprint,
+            model_fingerprint=fingerprint or known_fingerprint,
             context_window=_positive_int(data.get("context_window")) or props.context_window,
             server_id=props.server_id,
             boot_id=props.boot_id,
@@ -926,6 +934,7 @@ class KittInferenceAdapter:
         timings: Optional[Dict[str, Any]],
         origin: str,
         finish_reason: Optional[str],
+        reused_messages: Optional[int] = None,
     ) -> None:
         with self._lock:
             if request_id in self._recorded_request_ids:
@@ -942,16 +951,22 @@ class KittInferenceAdapter:
                         prev,
                         prefill_tps=_nonneg_float(timings.get("prefill_tps")) or prev.prefill_tps,
                         decode_tps=_nonneg_float(timings.get("decode_tps")) or prev.decode_tps,
-                        fetched_at=self._clock(),
+                        # Usage did not resample queue/load: don't keep stale
+                        # status fresh just because a generation completed.
                     )
         if request.usage_callback is None:
             return
         payload: Dict[str, Any] = dict(usage) if isinstance(usage, dict) else {}
+        payload.pop("inference_reused_messages", None)  # adapter-owned, not an upstream claim
         if isinstance(timings, dict):
             payload["timings"] = dict(timings)
         payload["request_id"] = request_id
         if finish_reason:
             payload["finish_reason"] = finish_reason
+        if reused_messages is not None:
+            # These messages were omitted from the wire. It says nothing
+            # about whether the engine physically reused their KV rows.
+            payload["inference_reused_messages"] = reused_messages
         request.usage_callback(payload)
 
     def _check_body_and_message_limits(
@@ -1247,6 +1262,8 @@ class KittInferenceAdapter:
                 cursor.server_id == props.server_id
                 and cursor.boot_id == props.boot_id
                 and cursor.model == request.model
+                and (props.loaded_model != request.model or not props.model_fingerprint
+                     or props.model_fingerprint == cursor.model_fingerprint)
                 and cursor.expires_at > now
                 and len(full_msgs) >= len(cursor.message_digests)
             ):
@@ -1273,6 +1290,7 @@ class KittInferenceAdapter:
             append_msgs = full_msgs
         else:
             append_msgs = full_msgs[len(cursor.message_digests):]
+        reused_messages = len(full_msgs) - len(append_msgs)
 
         if old_session_to_delete:
             self._delete_session_best_effort(origin, old_session_to_delete, api_key=request.api_key, ca_file=ca_file)
@@ -1337,6 +1355,7 @@ class KittInferenceAdapter:
             timings=result.get("timings"),
             origin=origin,
             finish_reason=finish_reason,
+            reused_messages=reused_messages,
         )
         yield from self._emit_result(request, result)
 

@@ -110,22 +110,29 @@ class BuildDetector:
             VerificationStep("java.tests", [mvn, "-o", "-q", "test"], 240),
         )
 
+    def _gradle_steps(self) -> tuple[VerificationStep, ...]:
+        gradle = "./gradlew" if self._project_marker("gradlew") else "gradle"
+        return (
+            VerificationStep("jvm.compile", [gradle, "--offline", "classes"], 180, "compile"),
+            VerificationStep("jvm.check", [gradle, "--offline", "check"], 240),
+        )
+
+    @staticmethod
+    def _cargo_steps() -> tuple[VerificationStep, ...]:
+        return (
+            VerificationStep("rust.check", ["cargo", "check", "--offline", "--quiet"], 180, "compile"),
+            VerificationStep("rust.tests", ["cargo", "test", "--offline", "--quiet"], 240),
+        )
+
     def project_steps(self) -> dict[str, tuple[VerificationStep, ...]]:
         """Registered direct gates; shell text, cwd and network never come from the model."""
         plans = {}
         if maven := self.maven_steps():
             plans["maven"] = maven
         if any(self._project_marker(name) for name in ("build.gradle", "build.gradle.kts")):
-            gradle = "./gradlew" if self._project_marker("gradlew") else "gradle"
-            plans["gradle"] = (
-                VerificationStep("jvm.compile", [gradle, "--offline", "classes"], 180, "compile"),
-                VerificationStep("jvm.check", [gradle, "--offline", "check"], 240),
-            )
+            plans["gradle"] = self._gradle_steps()
         if self._project_marker("Cargo.toml"):
-            plans["cargo"] = (
-                VerificationStep("rust.check", ["cargo", "check", "--offline", "--quiet"], 180, "compile"),
-                VerificationStep("rust.tests", ["cargo", "test", "--offline", "--quiet"], 240),
-            )
+            plans["cargo"] = self._cargo_steps()
         if self._project_marker("package.json"):
             manager, scripts = self._package_scripts()
             node = []
@@ -273,13 +280,7 @@ class BuildDetector:
                 (self.root_path / name).exists()
                 for name in ("gradlew", "build.gradle", "build.gradle.kts")
             ):
-                gradle = "./gradlew" if (self.root_path / "gradlew").exists() else "gradle"
-                steps.append(
-                    VerificationStep("jvm.compile", [gradle, "classes"], 180, "compile")
-                )
-                steps.append(
-                    VerificationStep("jvm.check", [gradle, "check"], 240)
-                )
+                steps.extend(self._gradle_steps())
 
         if self._relevant(
             target_files,
@@ -309,16 +310,7 @@ class BuildDetector:
             )
 
         if self._relevant(target_files, {".rs"}, {"Cargo.toml", "Cargo.lock"}):
-            steps.append(
-                VerificationStep(
-                    "rust.check", ["cargo", "check", "--quiet"], 180, "compile"
-                )
-            )
-            steps.append(
-                VerificationStep(
-                    "rust.tests", ["cargo", "test", "--quiet"], 240
-                )
-            )
+            steps.extend(self._cargo_steps())
 
         if self._relevant(target_files, {".cs"}, {".sln", ".csproj"}):
             steps.append(

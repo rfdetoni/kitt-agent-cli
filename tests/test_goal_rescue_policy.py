@@ -178,7 +178,8 @@ def test_one_egress_safe_advisor_request_and_a_durable_single_retry(rescue, monk
         profiles["primary"] = replace(original, base_url="http://localhost:12345")
         assert same.claim_retry(security) is None
         profiles["primary"] = original
-        suggestion, pin = same.claim_retry(security)
+        suggestion, pin, proof = same.claim_retry(security)
+        assert proof.diagnostic == "test_assertion" and not proof.gate
         assert "expected and actual values" in suggestion
         assert pin == ("primary", observed)
     assert same.claim_retry(security) is None
@@ -232,6 +233,51 @@ def test_primary_retry_uses_only_the_pinned_transport_through_run_turn(tmp_path,
         events = list(processor.run_turn(cmd))
         assert calls == ["original"]
         assert any(isinstance(event, TurnBlocked) for event in events)
+    finally:
+        processor.close()
+        processor.registry.close()
+
+
+def test_rescue_replay_guard_stops_committed_effect_before_dispatch(tmp_path, monkeypatch):
+    from kitt.composition.turn import build_turn_processor
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.core.turn_command import TurnCommand
+    from kitt.core.turn_events import ToolStarted, TurnBlocked
+    from kitt.core.turn_tool_helpers import rescue_effect_signature
+    from kitt.security.context import ExecutionSecurityContext
+    from tests.test_shell_wire import Client
+
+    processor = build_turn_processor(
+        root_dir=str(tmp_path),
+        config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"),
+    )
+    primary = ModelProfile("ollama", "original", supports_json=True, wire_format="json")
+    processor.router.config.profiles["primary"] = primary
+    args = {"operation": "repo.write_file", "arguments": {"path": "already.txt", "content": "new write"}}
+    payload = json.dumps({"name": "kitt_runtime", "arguments": args})
+    monkeypatch.setattr(processor, "model_client_factory", lambda *_args, **_kw: Client(
+        [f"<kitt-tool>{payload}</kitt-tool>"], wire_format="json",
+    ))
+    call = rescue_effect_signature("kitt_runtime", args)
+    assert call is not None
+    assert rescue_effect_signature("run_command", {"argv": ["pytest", "-q"]}) is None
+    assert rescue_effect_signature("run_command", {"argv": ["sh", "-c", "pytest -q && touch receipt"]}) is not None
+    security = ExecutionSecurityContext(
+        workspace_id=processor.workspace_id, conversation_id="conv", turn_id="",
+        principal_type="GOAL", principal_id="test-goal", origin="SCHEDULE",
+        capabilities=frozenset({"repo.write"}), trace_id="goal:test",
+        fencing_token="lease", fencing_owner_id="worker",
+    )
+    plan = TurnCommand(
+        "conv", "Implement the pending work.", no_history=True, security_context=security,
+        rescue_retry_profile=("primary", execution_profile_id(primary)),
+        rescue_completed_effects=frozenset({call}),
+    )
+    try:
+        events = list(processor.run_turn(plan))
+        assert any(isinstance(event, TurnBlocked) and "repeated completed mutation" in event.reason for event in events), events
+        assert not any(isinstance(event, ToolStarted) for event in events)
+        assert not (tmp_path / "already.txt").exists()
     finally:
         processor.close()
         processor.registry.close()

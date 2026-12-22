@@ -328,74 +328,6 @@ def _set_turn_state(processor, cmd: TurnCommand, state: str, error: str | None =
         return
 
 
-def _record_route(processor, cmd: TurnCommand, profile: str, success: bool, duration_ms: float) -> None:
-    db = _db(processor)
-    if db is None or not profile:
-        return
-    route = f"routing:{profile}:{'success' if success else 'failure'}"
-    event_id = hashlib.sha256(f"{cmd.turn_id}:{route}".encode()).hexdigest()[:24]
-    try:
-        with db.get_connection() as conn:
-            if not conn.execute("SELECT 1 FROM turns WHERE id=?", (cmd.turn_id,)).fetchone():
-                return
-            conn.execute(
-                "INSERT OR REPLACE INTO telemetry_events (id,conversation_id,turn_id,route,start_time,duration_ms,input_tokens,output_tokens,tokens_saved) VALUES (?,?,?,?,?,?,?,?,?)",
-                (event_id, cmd.conversation_id, cmd.turn_id, route, time.time(), duration_ms, 0, 0, 0),
-            )
-    except Exception:
-        return
-
-
-def routing_feedback_snapshot(processor) -> dict[str, dict[str, float | int]]:
-    """Load routing quality for all profiles with a single SQLite query."""
-    db = _db(processor)
-    if db is None:
-        return {}
-    try:
-        with db.get_connection() as conn:
-            rows = conn.execute(
-                """SELECT route, COUNT(*), COALESCE(AVG(duration_ms), 0)
-                FROM telemetry_events
-                WHERE route LIKE 'routing:%'
-                GROUP BY route"""
-            ).fetchall()
-    except Exception:
-        return {}
-
-    totals: dict[str, dict[str, float | int]] = {}
-    for route, count, avg_duration in rows:
-        parts = str(route or "").split(":")
-        if len(parts) != 3 or parts[0] != "routing":
-            continue
-        profile, outcome = parts[1], parts[2]
-        if outcome not in {"success", "failure"}:
-            continue
-        bucket = totals.setdefault(
-            profile,
-            {"samples": 0, "successes": 0, "duration_weighted": 0.0},
-        )
-        sample_count = int(count or 0)
-        bucket["samples"] = int(bucket["samples"]) + sample_count
-        if outcome == "success":
-            bucket["successes"] = int(bucket["successes"]) + sample_count
-        bucket["duration_weighted"] = float(bucket["duration_weighted"]) + (
-            float(avg_duration or 0.0) * sample_count
-        )
-
-    result: dict[str, dict[str, float | int]] = {}
-    for profile, bucket in totals.items():
-        samples = int(bucket["samples"])
-        successes = int(bucket["successes"])
-        result[profile] = {
-            "samples": samples,
-            "success_rate": (successes / samples) if samples else 0.5,
-            "avg_duration_ms": (
-                float(bucket["duration_weighted"]) / samples if samples else 0.0
-            ),
-        }
-    return result
-
-
 def _expire_code_memory(processor, paths: list[str]) -> None:
     """Invalidate only unpinned code-derived facts with direct path evidence."""
     db = _db(processor)
@@ -539,8 +471,14 @@ class DurableTurnJournal:
 
     def __init__(self, processor):
         self.processor = processor
-        self.profiles: dict[str, str] = {}
-        self.started: dict[str, float] = {}
+        from kitt.router.evidence import RouteEvidenceStore, RoutingTrial
+
+        self.routing_evidence = RouteEvidenceStore(
+            getattr(processor, "root_path", getattr(getattr(processor, "registry", None), "root_path", ".")),
+            enabled=bool(getattr(processor.config, "persistence_enabled", True)
+                         and getattr(processor.config, "history_enabled", True)),
+        )
+        self.routing_trials: dict[tuple[str, str], RoutingTrial] = {}
         self.episode_ids: dict[str, str] = {}
         self.memory_sessions: set[str] = set()
         self.db = _db(processor)
@@ -607,7 +545,7 @@ class DurableTurnJournal:
 
     def begin(self, cmd: TurnCommand) -> None:
         persistent = _ensure_turn(self.processor, cmd)
-        self.started[cmd.turn_id] = time.time()
+        self.discard_route_trial(cmd)
         if cmd.conversation_id not in self.memory_sessions:
             self._memory_lifecycle(
                 "session.started",
@@ -703,6 +641,37 @@ class DurableTurnJournal:
                 source_kind="session",
             )
         self.memory_sessions.clear()
+        self.routing_trials.clear()
+
+    def begin_route_trial(self, cmd, cohort, name, profile) -> None:
+        from kitt.router.evidence import RoutingTrial, profile_key
+
+        identity = profile_key(profile) if cohort and self.routing_evidence.enabled else None
+        if identity:
+            self.routing_trials[(cmd.conversation_id, cmd.turn_id)] = RoutingTrial(cohort, name, identity)
+
+    def discard_route_trial(self, cmd) -> None:
+        self.routing_trials.pop((cmd.conversation_id, cmd.turn_id), None)
+
+    def observe_route_model(self, conversation_id, turn_id, profile, model_ms) -> None:
+        trial = self.routing_trials.get((conversation_id, turn_id))
+        if trial is not None:
+            trial.observe_model(profile, model_ms)
+
+    def _observe_route_trial(self, cmd, event, name, state) -> None:
+        key = (cmd.conversation_id, cmd.turn_id)
+        trial = self.routing_trials.get(key)
+        if trial is None:
+            return
+        if name == "ApprovalRequired" or (name == "ModelSelected" and event.profile_name != trial.profile_name):
+            self.discard_route_trial(cmd)
+        elif name in {"ToolStarted", "ToolCompleted"}:
+            trial.observe_tool(event)
+        elif state in TERMINAL:
+            self.discard_route_trial(cmd)
+            outcome = trial.terminal_outcome(state, event)
+            if outcome is not None:
+                self.routing_evidence.record(trial.cohort, trial.profile_key, cmd.turn_id, outcome, trial.model_ms)
 
     def record_model_request(
         self,
@@ -891,15 +860,11 @@ class DurableTurnJournal:
                 name,
             )
 
-        if name == "ModelSelected":
-            selected = str(getattr(event, "profile_name", "") or "")
-            previous = self.profiles.get(cmd.turn_id)
-            now = time.time()
-            if previous and previous != selected:
-                _record_route(self.processor, cmd, previous, False,
-                              max(0.0, (now - self.started.get(cmd.turn_id, now)) * 1000.0))
-                self.started[cmd.turn_id] = now
-            self.profiles[cmd.turn_id] = selected
+        try:
+            self._observe_route_trial(cmd, event, name, state)
+        except Exception:
+            # Optional evidence is never a dependency of terminal state or tools.
+            self.discard_route_trial(cmd)
         if state:
             self.state(cmd, state, getattr(event, "error", None) if state == "FAILED" else None)
         if state in TERMINAL:
@@ -926,16 +891,6 @@ class DurableTurnJournal:
                     snapshots = {}
                     self.processor.execution_budget_snapshots = snapshots
                 snapshots[cmd.turn_id] = budget.snapshot()
-            profile = self.profiles.pop(cmd.turn_id, "")
-            started = self.started.pop(cmd.turn_id, time.time())
-            if state in {"COMPLETED", "FAILED"}:
-                _record_route(
-                    self.processor,
-                    cmd,
-                    profile,
-                    state == "COMPLETED",
-                    max(0.0, (time.time() - started) * 1000.0),
-                )
             if self.episodes is not None:
                 try:
                     self.episodes.settle_for_turn(
@@ -1356,4 +1311,3 @@ def install_agent_engineering(processor, registry) -> None:
 
     processor._agent_trace_context = None
     processor._adaptive_retrieval_ratio_fn = adaptive_retrieval_ratio
-    processor._routing_feedback_snapshot_fn = routing_feedback_snapshot

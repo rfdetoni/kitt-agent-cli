@@ -7,6 +7,7 @@ from kitt.goals.contract_execution import (
     run_contract_validation,
 )
 from kitt.goals.evidence import EvidenceLedger
+from kitt.goals.completion import CompletionCheck
 from kitt.goals.review_runtime import GoalReviewRunner, redact_for_review
 from kitt.goals.review_snapshot import (
     MAX_REVIEW_FILES,
@@ -192,6 +193,7 @@ class GoalStepVerifier:
         turn_id,
         prior_review_paths,
         current_review_paths,
+        rescue_proof=None,
     ) -> dict:
         review_paths, history_paths = self._review_paths(
             runtime,
@@ -212,6 +214,14 @@ class GoalStepVerifier:
         )
         if check_evidence:
             result["contract_checks"] = check_evidence
+        if rescue_proof is not None and verification.success and not rescue_proof.supports(
+            check_evidence.get("steps", []), set(contract_item.check_ids),
+        ):
+            verification = completion.include_checks(verification, [CompletionCheck(
+                "deterministic", "Recovery verified by host process", False,
+                "The second-opinion retry requires a passing independent build or test under strong "
+                "network isolation, matching the original failed gate when it was registered.",
+            )])
 
         risk_name = ""
         snapshot = ""

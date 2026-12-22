@@ -12,6 +12,7 @@ import threading
 import json
 import weakref
 import logging
+from itertools import batched
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
@@ -19,9 +20,17 @@ from kitt.index.schema import INDEX_SCHEMA_SQL, setup_fts5_tables
 from kitt.index.scanner import RepositoryScanner
 from kitt.index.graph import RepositoryGraph
 from kitt.index.parser_registry import ParserRegistry
-from kitt.security.workspace_fs import WorkspaceFileData, WorkspaceFileSystem
+from kitt.security.workspace_fs import (
+    WorkspaceFileData, WorkspaceFileStat, WorkspaceFileSystem, WorkspaceNonRegularFile,
+)
+from kitt.security.workspace_scope import WorkspaceScopeRequired
 
-INDEX_SCHEMA_VERSION = "3"
+INDEX_SCHEMA_VERSION = "4"
+_SQL_BATCH = 256
+_FILE_BATCH = 32
+_BINARY = object()
+TARGETED_REFRESH_PENDING = "files moved, changed or were unavailable during targeted reconciliation"
+_FILE_COLUMNS = "file_id, path, mtime_ns, size_bytes, change_stamp, content_hash, parser_version, indexed_at"
 INDEX_OPEN_BUSY_TIMEOUT_SECONDS = 2.0
 logger = logging.getLogger(__name__)
 
@@ -159,6 +168,9 @@ class RepositoryIndex:
             self._conn.executescript(INDEX_SCHEMA_SQL)
             self.has_fts5 = setup_fts5_tables(self._conn)
             with self._conn:
+                columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(files)")}
+                if "change_stamp" not in columns:
+                    self._conn.execute("ALTER TABLE files ADD COLUMN change_stamp TEXT NOT NULL DEFAULT ''")
                 self._set_meta_locked("schema_version", INDEX_SCHEMA_VERSION)
                 self._set_meta_locked("parser_registry_version", self.parser_registry.version)
                 self._conn.execute("INSERT OR IGNORE INTO index_meta (key, value) VALUES ('index_generation', '0')")
@@ -241,14 +253,52 @@ class RepositoryIndex:
         with self._build_lock:
             return self._build_or_update()
 
+    @staticmethod
+    def _same_stat(row: sqlite3.Row | None, stat: WorkspaceFileStat) -> bool:
+        return bool(row and stat.change_stamp and row["change_stamp"] == stat.change_stamp
+                    and row["mtime_ns"] == stat.mtime_ns and row["size_bytes"] == stat.size)
+
+    def _known_text(self, row: sqlite3.Row | None, stat: WorkspaceFileStat) -> bool:
+        return self._same_stat(row, stat) and row["parser_version"] == self.parser_registry.adapter_for(
+            self.root_path / stat.rel_path
+        ).version
+
+    def _read_file_stats(self, rel_path: str) -> WorkspaceFileStat | None:
+        try:
+            return self.workspace_fs.stat_regular(rel_path)
+        except (OSError, ValueError):
+            return None
+
+    def _load_changed_file(
+        self, rel_path: str, row: sqlite3.Row | None, adapter_version: str,
+    ) -> tuple[WorkspaceFileData, str | None, Any]:
+        # No parser or file read runs while holding the SQLite reader lock.
+        data = self.workspace_fs.read(rel_path, max_bytes=self.max_file_bytes)
+        if not data.complete:
+            raise OSError("file read became incomplete")
+        if b"\0" in data.content[:4096]:
+            return data, None, _BINARY
+        if row and row["content_hash"] == data.sha256 and row["parser_version"] == adapter_version:
+            return data, None, None
+        content = data.content.decode("utf-8", errors="ignore")
+        return data, content, self.parser_registry.parse(self.root_path / rel_path, rel_path, content=content)
+
+    @staticmethod
+    def _same_data(stat: WorkspaceFileStat | None, data: WorkspaceFileData) -> bool:
+        return bool(stat and stat.size == data.size and stat.mtime_ns == data.mtime_ns
+                    and stat.change_stamp == data.change_stamp)
+
     def _build_or_update(self) -> Dict[str, int]:
-        """Reconcile using short transactions without locking file I/O or parsers."""
+        """Reconcile a safe inventory, reading and parsing changed content only."""
         scanner = RepositoryScanner(self.root_path)
-        files = scanner.scan_relative_files(
-            max_files=self.max_files,
-            max_file_bytes=self.max_file_bytes,
-            max_total_bytes=self.max_total_bytes,
+        scan_started = time.time()
+        with self._lock:
+            previous = {row["path"]: row for row in self._conn.execute(f"SELECT {_FILE_COLUMNS} FROM files")}
+            prior_state = self._conn.execute("SELECT value FROM index_meta WHERE key='state'").fetchone()[0]
+        files = scanner.scan_file_stats(
+            max_files=self.max_files, max_file_bytes=self.max_file_bytes, max_total_bytes=self.max_total_bytes,
             should_stop=self._stop_event.is_set,
+            known_text=lambda info: self._same_stat(previous.get(info.rel_path), info),
         )
         if self._stop_event.is_set():
             return self.ready_stats()
@@ -256,115 +306,85 @@ class RepositoryIndex:
         if self._stop_event.is_set():
             return self.ready_stats()
 
-        scan_started = time.time()
-        updated_count = 0
-        seen_paths: set[str] = set()
+        file_stats = {info.rel_path: info for info in files}
+        module_records = self._prepare_modules(modules_found, previous, file_stats)
+        impacted_source_ids: set[int] = set()
+        changed_target_names: set[str] = set()
+        graph_paths: set[str] = set()
+        complete = len(files) < self.max_files and not scanner.byte_budget_exhausted
+        # After an aborted bootstrap the file cache can be ahead of the graph.
+        rebuild = not previous or prior_state in {"BOOTSTRAP", "DEGRADED"}
         with self._lock, self._conn:
-            self._index_modules_locked(modules_found)
+            self._index_modules_locked(module_records)
             modules = self._module_rows_locked()
             self._set_meta_locked("state", "BOOTSTRAP")
-
-        for rel_path in files:
+        updated = deleted = 0
+        unstable = False
+        seen_paths = file_stats.keys()
+        for batch in batched(files, self._file_batch_size()):
+            changes = []
+            for info in batch:
+                if self._stop_event.is_set():
+                    break
+                rel = info.rel_path
+                row = previous.get(rel)
+                if self._known_text(row, info):
+                    continue
+                adapter = self.parser_registry.adapter_for(self.root_path / rel)
+                try:
+                    change = self._load_changed_file(rel, row, adapter.version)
+                except (OSError, ValueError):
+                    unstable = True
+                    continue
+                if change[2] is not _BINARY and self._same_data(self._read_file_stats(rel), change[0]):
+                    changes.append((rel, row, adapter.version, change))
+                else:
+                    unstable = True
             if self._stop_event.is_set():
                 break
-            path = self.root_path / rel_path
-            try:
-                stat = self.workspace_fs.stat_regular(rel_path)
-            except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError, OSError):
-                continue
-            seen_paths.add(rel_path)
-            with self._lock:
-                row = self._conn.execute(
-                    "SELECT file_id, mtime_ns, size_bytes, content_hash, parser_version "
-                    "FROM files WHERE path=?", (rel_path,)
-                ).fetchone()
-            adapter_version = self.parser_registry.adapter_for(path).version
-            if (row and row["mtime_ns"] == stat.mtime_ns
-                    and row["size_bytes"] == stat.size
-                    and row["parser_version"] == adapter_version):
-                continue
-            try:
-                file_data = self.workspace_fs.read(rel_path, max_bytes=self.max_file_bytes)
-            except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError, OSError):
-                continue
-            if (row and row["size_bytes"] == file_data.size
-                    and row["content_hash"] == file_data.sha256
-                    and row["parser_version"] == adapter_version):
-                with self._lock, self._conn:
-                    self._conn.execute(
-                        "UPDATE files SET mtime_ns=?, indexed_at=? "
-                        "WHERE file_id=? AND content_hash=?",
-                        (file_data.mtime_ns, str(time.time()), row["file_id"], file_data.sha256),
-                    )
-                continue
-
-            # CPU-intensive parsers must not block interactive SQLite queries.
-            tags = self.parser_registry.parse(
-                path, rel_path, content=file_data.content.decode("utf-8", errors="ignore")
-            )
-            if self._stop_event.is_set():
-                break
-            try:
-                current_stat = self.workspace_fs.stat_regular(rel_path)
-            except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError, OSError):
-                continue
-            if (current_stat.mtime_ns != file_data.mtime_ns
-                    or current_stat.size != file_data.size):
+            if not changes:
                 continue
             with self._lock, self._conn:
-                self._index_file_locked(
-                    path, rel_path, modules, file_data=file_data,
-                    parsed_tags=tags, reuse_parsed=True,
-                )
-                updated_count += 1
+                latest = self._rows_for_paths_locked(rel for rel, *_ in changes)
+                for rel, row, adapter_version, (data, content, tags) in changes:
+                    if latest.get(rel) != row:
+                        # A targeted update won the race; never overwrite it with an older parse.
+                        unstable = True
+                        continue
+                    if content is None:
+                        self._set_file_stamp_locked(row["file_id"], data)
+                        continue
+                    if rebuild:
+                        self._index_file_locked(rel, modules, data, content, tags, adapter_version)
+                    else:
+                        self._apply_file_locked(rel, row, modules, data, content, tags, adapter_version,
+                                                impacted_source_ids, changed_target_names, graph_paths)
+                    updated += 1
 
         if self._stop_event.is_set():
             with self._lock:
-                return self._build_stats_locked(len(seen_paths), updated_count, 0)
+                return self._build_stats_locked(len(seen_paths), updated, 0)
 
         with self._lock, self._conn:
-            # Do not remove files updated by another thread after the scan started.
-            scan_complete = len(files) < self.max_files
-            if scan_complete:
-                indexed = self._conn.execute(
-                    "SELECT file_id, path, indexed_at FROM files"
-                ).fetchall()
-                stale = [
-                    row for row in indexed
-                    if row["path"] not in seen_paths
-                    and float(row["indexed_at"]) < scan_started
-                ]
-            else:
-                stale = []
-            for row in stale:
-                self._delete_file_locked(row["file_id"])
-            if updated_count or stale:
+            if complete:
+                stale = self._conn.execute("SELECT file_id, path, indexed_at FROM files")
+                stale = [row for row in stale if row["path"] not in seen_paths and float(row["indexed_at"]) < scan_started]
+                for row in stale:
+                    if not rebuild:
+                        self._note_removed_file_locked(row, impacted_source_ids, changed_target_names, graph_paths)
+                    self._delete_file_locked(row["file_id"])
+                    deleted += 1
+            if rebuild:
                 self._rebuild_reference_edges_locked()
-                self._conn.execute(
-                    "UPDATE index_meta SET value=CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
-                    "WHERE key='index_generation'"
-                )
-            state = "READY" if scan_complete else "PARTIAL"
-            self._set_meta_locked("state", state)
-            self._set_meta_locked(
-                "partial_reason",
-                "" if scan_complete else f"file limit reached ({self.max_files})",
-            )
+            elif impacted_source_ids or changed_target_names:
+                self._refresh_changed_edges_locked(impacted_source_ids, changed_target_names, graph_paths)
+            if updated or deleted or (rebuild and previous):
+                self._advance_generation_locked()
+            self._set_meta_locked("state", "READY" if complete and not unstable else "PARTIAL")
+            self._set_meta_locked("partial_reason", "repository scan file/byte limit reached" if not complete
+                                  else "files moved or changed during reconciliation" if unstable else "")
             self._set_meta_locked("last_scan_at", str(time.time()))
-            generation = int(self._conn.execute(
-                "SELECT value FROM index_meta WHERE key='index_generation'"
-            ).fetchone()["value"])
-            meta = self.metadata()
-        return {
-            "scanned": len(files),
-            "updated": updated_count,
-            "deleted": len(stale),
-            "generation": generation,
-            "state": meta["state"],
-            "freshness": meta.get("last_scan_at", ""),
-            "partial_reason": meta.get("partial_reason", ""),
-            "schema_version": meta.get("schema_version", ""),
-        }
+            return self._build_stats_locked(len(files), updated, deleted)
 
     def _build_stats_locked(self, scanned: int, updated: int, deleted: int) -> Dict[str, Any]:
         generation_row = self._conn.execute(
@@ -389,10 +409,10 @@ class RepositoryIndex:
             rel_path, max_bytes=self.max_file_bytes
         ).sha256
 
-    def bootstrap_then_background(self, paths: List[str] | None = None) -> Dict[str, int]:
+    def bootstrap_then_background(self, paths: List[str] | None = None, *, verify_paths=()) -> Dict[str, Any]:
         """Index explicit/recent paths now and schedule full indexing in background."""
         paths = list(dict.fromkeys(paths or []))
-        stats = self.update_paths(paths) if paths else self._mark_bootstrap_partial("background index scheduled")
+        stats = self.update_paths(paths, verify_paths=verify_paths) if paths else self._mark_bootstrap_partial("background index scheduled")
         self._mark_bootstrap_partial("background index in progress")
         meta = self.metadata()
         result = {
@@ -476,156 +496,212 @@ class RepositoryIndex:
             "schema_version": meta.get("schema_version", ""),
         }
 
-    def update_paths(self, paths: List[str]) -> Dict[str, int]:
-        """Synchronously update known changed files without scanning the whole repository."""
+    def _file_batch_size(self) -> int:
+        return max(1, min(_FILE_BATCH, (8 * 1024 * 1024) // max(1, self.max_file_bytes)))
+
+    def _rows_for_paths_locked(self, paths) -> dict[str, sqlite3.Row]:
+        rows = {}
+        for batch in batched(paths, _SQL_BATCH):
+            slots = ",".join("?" for _ in batch)
+            rows.update((row["path"], row) for row in self._conn.execute(
+                f"SELECT {_FILE_COLUMNS} FROM files WHERE path IN ({slots})", batch,
+            ))
+        return rows
+
+    def _set_file_stamp_locked(self, file_id: int, data: WorkspaceFileData) -> None:
+        self._conn.execute(
+            "UPDATE files SET mtime_ns=?, change_stamp=?, indexed_at=? WHERE file_id=?",
+            (data.mtime_ns, data.change_stamp, str(time.time()), file_id),
+        )
+
+    def _advance_generation_locked(self) -> None:
+        self._conn.execute(
+            "UPDATE index_meta SET value=CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key='index_generation'"
+        )
+
+    def update_paths(self, paths: List[str], *, verify_paths=()) -> Dict[str, Any]:
+        """Batch known paths without a workspace scan or parsing under the SQLite lock."""
+        normalized: set[str] = set()
+        for path in paths:
+            if not path or os.path.isabs(path):
+                continue
+            try:
+                normalized.add(self.workspace_fs.relative(path))
+            except PermissionError:
+                continue
+        normalized.discard(".")
+        verify = set(verify_paths)
         updated = deleted = 0
-        impacted_source_ids: set[int] = set()
-        changed_target_names: set[str] = set()
-        graph_paths: set[str] = set()
-        with self._lock, self._conn:
+        ordered_paths = sorted(normalized, key=lambda rel: (rel not in verify, rel))
+        candidates = ordered_paths[:self.max_files]
+        retry_paths = set(ordered_paths[self.max_files:]) & verify
+        limited = len(candidates) < len(normalized)
+        unstable = False
+        remaining_bytes = self.max_total_bytes
+        with self._lock:
             modules = self._module_rows_locked()
-            for raw_rel_path in dict.fromkeys(path for path in paths if path and not os.path.isabs(path)):
+        for batch in batched(candidates, self._file_batch_size()):
+            if self._stop_event.is_set():
+                break
+            with self._lock:
+                previous = self._rows_for_paths_locked(batch)
+            changes = []
+            removals = []
+            for rel in batch:
+                row = previous.get(rel)
                 try:
-                    rel_path = self.workspace_fs.relative(raw_rel_path)
-                    if rel_path == ".":
+                    stat = self.workspace_fs.stat_regular(rel)
+                except (FileNotFoundError, NotADirectoryError, IsADirectoryError, WorkspaceNonRegularFile, WorkspaceScopeRequired):
+                    if row:
+                        removals.append(rel)
+                    continue
+                except (OSError, ValueError):
+                    unstable = True
+                    retry_paths.add(rel)
+                    continue
+                if stat.size > self.max_file_bytes:
+                    if row:
+                        removals.append(rel)
+                    continue
+                if rel not in verify and self._known_text(row, stat):
+                    continue
+                if stat.size > remaining_bytes:
+                    limited = True
+                    if rel in verify and stat.size <= self.max_total_bytes:
+                        retry_paths.add(rel)
+                    continue
+                adapter = self.parser_registry.adapter_for(self.root_path / rel)
+                remaining_bytes -= stat.size
+                try:
+                    change = self._load_changed_file(rel, row, adapter.version)
+                except (OSError, ValueError):
+                    # The file passed its initial stat: a read failure now is a
+                    # transient observation, not evidence that it was deleted.
+                    unstable = True
+                    retry_paths.add(rel)
+                    continue
+                if not self._same_data(self._read_file_stats(rel), change[0]):
+                    unstable = True
+                    retry_paths.add(rel)
+                    continue
+                if change[2] is _BINARY:
+                    if row:
+                        removals.append(rel)
+                else:
+                    changes.append((rel, adapter.version, change))
+
+            if not (changes or removals):
+                continue
+            impacted_source_ids: set[int] = set()
+            changed_target_names: set[str] = set()
+            graph_paths: set[str] = set()
+            before = updated + deleted
+            with self._lock, self._conn:
+                latest = self._rows_for_paths_locked(batch)
+                for rel in removals:
+                    row = previous[rel]
+                    if latest.get(rel) != row:
+                        unstable = True
+                        retry_paths.add(rel)
                         continue
-                except PermissionError:
-                    continue
-                graph_paths.add(rel_path)
-                row = self._conn.execute(
-                    "SELECT file_id, mtime_ns, size_bytes, content_hash, parser_version FROM files WHERE path=?",
-                    (rel_path,),
-                ).fetchone()
-
-                def remember_existing_symbols() -> None:
-                    if not row:
-                        return
-                    impacted_source_ids.add(int(row["file_id"]))
-                    symbol_rows = self._conn.execute(
-                        "SELECT name, qualified_name FROM symbols WHERE file_id=?",
-                        (row["file_id"],),
-                    ).fetchall()
-                    for symbol_row in symbol_rows:
-                        changed_target_names.add(str(symbol_row["name"]))
-                        if symbol_row["qualified_name"]:
-                            changed_target_names.add(str(symbol_row["qualified_name"]))
-                try:
-                    file_stat = self.workspace_fs.stat_regular(rel_path)
-                except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError, OSError):
-                    if row:
-                        remember_existing_symbols()
-                        self._delete_file_locked(row["file_id"])
-                        deleted += 1
-                    continue
-                adapter_version = self.parser_registry.adapter_for(self.root_path / rel_path).version
-                if (
-                    row
-                    and row["mtime_ns"] == file_stat.mtime_ns
-                    and row["size_bytes"] == file_stat.size
-                    and row["parser_version"] == adapter_version
-                ):
-                    # Explicit/working-set paths are checked on most turns.
-                    # Avoid reading and hashing the entire file when secure
-                    # metadata proves the indexed version is still current.
-                    continue
-                try:
-                    file_data = self.workspace_fs.read(
-                        rel_path, max_bytes=self.max_file_bytes
-                    )
-                except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError, OSError):
-                    if row:
-                        remember_existing_symbols()
-                        self._delete_file_locked(row["file_id"])
-                        deleted += 1
-                    continue
-                if (
-                    row
-                    and row["size_bytes"] == file_data.size
-                    and file_data.sha256 == row["content_hash"]
-                    and row["parser_version"] == adapter_version
-                ):
-                    self._conn.execute(
-                        "UPDATE files SET mtime_ns=?, indexed_at=? WHERE file_id=?",
-                        (file_data.mtime_ns, str(time.time()), row["file_id"]),
-                    )
-                    continue
-                remember_existing_symbols()
-                self._index_file_locked(
-                    self.root_path / rel_path, rel_path, modules, file_data=file_data
-                )
-                indexed_row = self._conn.execute(
-                    "SELECT file_id FROM files WHERE path=?",
-                    (rel_path,),
-                ).fetchone()
-                if indexed_row:
-                    indexed_file_id = int(indexed_row["file_id"])
-                    impacted_source_ids.add(indexed_file_id)
-                    for symbol_row in self._conn.execute(
-                        "SELECT name, qualified_name FROM symbols WHERE file_id=?",
-                        (indexed_file_id,),
-                    ).fetchall():
-                        changed_target_names.add(str(symbol_row["name"]))
-                        if symbol_row["qualified_name"]:
-                            changed_target_names.add(str(symbol_row["qualified_name"]))
-                updated += 1
-            if updated or deleted:
-                if changed_target_names:
-                    names = sorted(changed_target_names)
-                    placeholders = ",".join("?" for _ in names)
-                    ref_rows = self._conn.execute(
-                        f"SELECT DISTINCT file_id FROM refs WHERE target_name IN ({placeholders})",
-                        tuple(names),
-                    ).fetchall()
-                    impacted_source_ids.update(int(ref_row["file_id"]) for ref_row in ref_rows)
-                self._refresh_reference_edges_for_sources_locked(impacted_source_ids, graph_paths)
-                self._conn.execute(
-                    "UPDATE index_meta SET value=CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key='index_generation'"
-                )
-                curr_row = self._conn.execute("SELECT value FROM index_meta WHERE key='state'").fetchone()
-                curr_state = curr_row["value"] if curr_row else "BOOTSTRAP"
-                if curr_state == "READY":
-                    self._set_meta_locked("state", "READY")
-                    self._set_meta_locked("partial_reason", "")
-                self._set_meta_locked("last_scan_at", str(time.time()))
-            generation = int(self._conn.execute("SELECT value FROM index_meta WHERE key='index_generation'").fetchone()["value"])
-            meta = self.metadata()
-        return {
-            "scanned": len(paths),
-            "updated": updated,
-            "deleted": deleted,
-            "generation": generation,
-            "state": meta["state"],
-            "freshness": meta.get("last_scan_at", ""),
-            "partial_reason": meta.get("partial_reason", ""),
-            "schema_version": meta.get("schema_version", ""),
-        }
-
-    def _index_modules(self, modules: List[Dict[str, str]]) -> None:
+                    self._note_removed_file_locked(row, impacted_source_ids, changed_target_names, graph_paths)
+                    self._delete_file_locked(row["file_id"])
+                    deleted += 1
+                for rel, version, (data, content, tags) in changes:
+                    row = previous.get(rel)
+                    if latest.get(rel) != row:
+                        unstable = True
+                        retry_paths.add(rel)
+                        continue
+                    if content is None:
+                        self._set_file_stamp_locked(row["file_id"], data)
+                        continue
+                    self._apply_file_locked(rel, row, modules, data, content, tags, version,
+                                            impacted_source_ids, changed_target_names, graph_paths)
+                    updated += 1
+                if updated + deleted != before:
+                    self._refresh_changed_edges_locked(impacted_source_ids, changed_target_names, graph_paths)
+                    self._advance_generation_locked()
+                    self._set_meta_locked("last_scan_at", str(time.time()))
         with self._lock, self._conn:
-            self._index_modules_locked(modules)
+            stats = self._build_stats_locked(len(candidates), updated, deleted)
+            if unstable and stats["state"] not in {"BOOTSTRAP", "DEGRADED"}:
+                # Do not clear an unfinished full reconciliation's graph
+                # recovery marker, even if a direct tool refresh was unstable.
+                self._set_meta_locked("state", "PARTIAL")
+                self._set_meta_locked("partial_reason", TARGETED_REFRESH_PENDING)
+        if unstable:
+            stats.update(state="PARTIAL", partial_reason=TARGETED_REFRESH_PENDING)
+        elif limited:
+            stats.update(state="PARTIAL", partial_reason="targeted file/byte limit reached")
+        if retry_paths:
+            stats["retry_paths"] = sorted(retry_paths)
+        return stats
 
-    def _index_modules_locked(self, modules: List[Dict[str, str]]) -> None:
+    def _target_names_locked(self, file_id: int) -> set[str]:
+        return {name for row in self._conn.execute(
+            "SELECT name, qualified_name FROM symbols WHERE file_id=?", (file_id,),
+        ) for name in row if name}
+
+    def _source_refs_locked(self, file_id: int) -> set[tuple[str, str]]:
+        return {tuple(row) for row in self._conn.execute(
+            "SELECT DISTINCT target_name, kind FROM refs WHERE file_id=?", (file_id,),
+        )}
+
+    def _note_removed_file_locked(self, row, impacted_ids, target_names, graph_paths) -> None:
+        impacted_ids.add(row["file_id"])
+        target_names.update(self._target_names_locked(row["file_id"]))
+        graph_paths.add(row["path"])
+
+    def _apply_file_locked(self, rel, row, modules, data, content, tags, version,
+                           impacted_ids, target_names, graph_paths) -> None:
+        old_targets = self._target_names_locked(row["file_id"]) if row else set()
+        old_refs = self._source_refs_locked(row["file_id"]) if row else set()
+        file_id = self._index_file_locked(rel, modules, data, content, tags, version)
+        new_targets = self._target_names_locked(file_id)
+        # Definition bodies/line shifts do not invalidate a file-level edge.
+        target_names.update(old_targets ^ new_targets)
+        if old_refs != self._source_refs_locked(file_id):
+            impacted_ids.add(file_id)
+            graph_paths.add(rel)
+
+    def _refresh_changed_edges_locked(self, impacted_ids, target_names, graph_paths) -> None:
+        for names in batched(sorted(target_names), _SQL_BATCH):
+            slots = ",".join("?" for _ in names)
+            impacted_ids.update(row["file_id"] for row in self._conn.execute(
+                f"SELECT DISTINCT file_id FROM refs WHERE target_name IN ({slots})", names,
+            ))
+        if impacted_ids:
+            self._refresh_reference_edges_for_sources_locked(impacted_ids, graph_paths)
+
+    def _prepare_modules(self, modules, previous, file_stats):
+        records = []
         for module in modules:
             manifest = module.get("manifest_path")
             digest = ""
             if manifest:
-                try:
-                    digest = self.workspace_fs.read(
-                        manifest, max_bytes=self.max_file_bytes
-                    ).sha256
-                except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError, OSError):
-                    digest = ""
-            self._conn.execute(
-                """
-                INSERT INTO modules (root_path, kind, manifest_path, content_hash)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(root_path) DO UPDATE SET
-                    kind=excluded.kind,
-                    manifest_path=excluded.manifest_path,
-                    content_hash=excluded.content_hash
-                """,
-                (module["root_path"], module["kind"], manifest, digest),
-            )
+                rel = manifest.removeprefix("./")
+                row = previous.get(rel)
+                stat = file_stats.get(rel)
+                if stat and self._same_stat(row, stat):
+                    digest = row["content_hash"]
+                else:
+                    try:
+                        digest = self.workspace_fs.read(rel, max_bytes=self.max_file_bytes).sha256
+                    except (OSError, ValueError):
+                        pass
+            records.append((module["root_path"], module["kind"], manifest, digest))
+        return records
+
+    def _index_modules_locked(self, records) -> None:
+        self._conn.executemany(
+            """INSERT INTO modules(root_path,kind,manifest_path,content_hash) VALUES (?,?,?,?)
+            ON CONFLICT(root_path) DO UPDATE SET kind=excluded.kind, manifest_path=excluded.manifest_path,
+                content_hash=excluded.content_hash
+            WHERE (kind,manifest_path,content_hash) IS NOT
+                  (excluded.kind,excluded.manifest_path,excluded.content_hash)""",
+            records,
+        )
 
     def _module_rows(self) -> List[sqlite3.Row]:
         with self._lock:
@@ -635,28 +711,19 @@ class RepositoryIndex:
         return self._conn.execute("SELECT module_id, root_path FROM modules ORDER BY length(root_path) DESC").fetchall()
 
     def _index_file_locked(
-        self,
-        path: Path,
-        rel_path: str,
-        modules: List[sqlite3.Row],
-        *,
-        file_data: WorkspaceFileData | None = None,
-        parsed_tags: Any = None,
-        reuse_parsed: bool = False,
-    ) -> None:
-        file_data = file_data or self.workspace_fs.read(
-            rel_path, max_bytes=self.max_file_bytes
-        )
-        content = file_data.content.decode("utf-8", errors="ignore")
+        self, rel_path: str, modules: List[sqlite3.Row], file_data: WorkspaceFileData,
+        content: str, tags: Any, parser_version: str,
+    ) -> int:
         content_hash = file_data.sha256
         module_id = self._module_id_for_path(rel_path, modules)
         self._conn.execute(
             """
-            INSERT INTO files (path, module_id, language, size_bytes, mtime_ns, content_hash, parser_version, indexed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO files (path, module_id, language, size_bytes, mtime_ns, change_stamp, content_hash, parser_version, indexed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(path) DO UPDATE SET
                 module_id=excluded.module_id,
                 mtime_ns=excluded.mtime_ns,
+                change_stamp=excluded.change_stamp,
                 size_bytes=excluded.size_bytes,
                 content_hash=excluded.content_hash,
                 parser_version=excluded.parser_version,
@@ -665,11 +732,12 @@ class RepositoryIndex:
             (
                 rel_path,
                 module_id,
-                path.suffix.lstrip("."),
+                Path(rel_path).suffix.lstrip("."),
                 file_data.size,
                 file_data.mtime_ns,
+                file_data.change_stamp,
                 content_hash,
-                self.parser_registry.adapter_for(path).version,
+                parser_version,
                 str(time.time()),
             ),
         )
@@ -684,7 +752,6 @@ class RepositoryIndex:
             )
         self._conn.execute("DELETE FROM chunks WHERE file_id=?", (file_id,))
 
-        tags = parsed_tags if reuse_parsed else self.parser_registry.parse(path, rel_path, content=content)
         symbol_names = []
         if tags:
             # Bind references to the innermost enclosing definition without
@@ -723,10 +790,12 @@ class RepositoryIndex:
             )
 
         lines = content.splitlines() or [""]
+        symbol_text = " ".join(symbol_names)
         for start in range(0, len(lines), 200):
-            chunk_content = "\n".join(lines[start:start + 200])
+            chunk_lines = lines[start:start + 200]
+            chunk_content = "\n".join(chunk_lines)
             chunk_hash = hashlib.sha256(chunk_content.encode("utf-8")).hexdigest()
-            end_line = start + len(lines[start:start + 200])
+            end_line = start + len(chunk_lines)
             cur = self._conn.execute(
                 "INSERT INTO chunks (file_id, start_line, end_line, content, content_hash) VALUES (?, ?, ?, ?, ?)",
                 (file_id, start + 1, end_line, chunk_content, chunk_hash),
@@ -735,8 +804,9 @@ class RepositoryIndex:
             if self.has_fts5:
                 self._conn.execute(
                     "INSERT INTO fts_chunks(rowid, chunk_id, file_id, path, symbol_name, content) VALUES (?, ?, ?, ?, ?, ?)",
-                    (chunk_id, chunk_id, file_id, rel_path, " ".join(symbol_names), chunk_content),
+                    (chunk_id, chunk_id, file_id, rel_path, symbol_text, chunk_content),
                 )
+        return file_id
 
     def _delete_file_locked(self, file_id: int) -> None:
         if self.has_fts5:
@@ -796,7 +866,7 @@ class RepositoryIndex:
             JOIN files sf ON sf.file_id = e.source_file_id
             JOIN files tf ON tf.file_id = e.target_file_id
             """
-        ).fetchall()
+        )
         for row in rows:
             graph.add_edge(
                 row["source_path"], row["target_path"], row["weight"], row["kind"]
@@ -808,96 +878,41 @@ class RepositoryIndex:
             self._rebuild_reference_edges_locked()
 
     def _refresh_reference_edges_for_sources_locked(
-        self,
-        source_file_ids: set[int],
-        graph_paths: set[str],
+        self, source_file_ids: set[int], graph_paths: set[str],
     ) -> None:
-        """Recompute outgoing SQL and in-memory adjacencies for impacted sources."""
-        if not source_file_ids:
-            self._restore_graph_locked()
-            return
-        ids = sorted(source_file_ids)
-        placeholders = ",".join("?" for _ in ids)
-        self._conn.execute(
-            f"DELETE FROM edges WHERE source_file_id IN ({placeholders})",
-            tuple(ids),
-        )
-        rows = self._conn.execute(
-            f"""
-            SELECT r.file_id AS source_file_id, s.file_id AS target_file_id, r.kind
-            FROM refs r
-            JOIN symbols s
-              ON s.name = r.target_name OR s.qualified_name = r.target_name
-            WHERE r.file_id IN ({placeholders})
-              AND r.file_id != s.file_id
-            """,
-            tuple(ids),
-        ).fetchall()
-        self._conn.executemany(
-            """
-            INSERT INTO edges (source_file_id, target_file_id, kind, weight)
-            VALUES (?, ?, ?, 1.0)
-            ON CONFLICT(source_file_id, target_file_id, kind) DO UPDATE SET
-                weight=excluded.weight
-            """,
-            [
-                (row["source_file_id"], row["target_file_id"], row["kind"])
-                for row in rows
-            ],
-        )
-        # Refresh only the changed source paths in the in-memory graph. Paths of
-        # deleted files come from the caller; their IDs no longer exist in SQLite.
-        affected_paths = set(graph_paths)
-        path_rows = self._conn.execute(
-            f"SELECT path FROM files WHERE file_id IN ({placeholders})", tuple(ids)
-        ).fetchall()
-        affected_paths.update(str(row["path"]) for row in path_rows)
-        for path in affected_paths:
+        """Recompute only impacted outgoing edges; SQLite deduplicates the join."""
+        for ids in batched(sorted(source_file_ids), _SQL_BATCH):
+            placeholders = ",".join("?" for _ in ids)
+            self._conn.execute(f"DELETE FROM edges WHERE source_file_id IN ({placeholders})", ids)
+            self._conn.execute(
+                f"""INSERT OR IGNORE INTO edges(source_file_id,target_file_id,kind,weight)
+                SELECT DISTINCT r.file_id,s.file_id,r.kind,1.0 FROM refs r
+                JOIN symbols s ON s.name=r.target_name OR s.qualified_name=r.target_name
+                WHERE r.file_id IN ({placeholders}) AND r.file_id!=s.file_id""", ids,
+            )
+        for path in graph_paths:
             self.graph.remove_outgoing(path)
-        edges = self._conn.execute(
-            f"""
-            SELECT sf.path AS source_path, tf.path AS target_path, e.weight
-            FROM edges e
-            JOIN files sf ON sf.file_id=e.source_file_id
-            JOIN files tf ON tf.file_id=e.target_file_id
-            WHERE e.source_file_id IN ({placeholders})
-            """, tuple(ids)
-        ).fetchall()
-        for edge in edges:
-            self.graph.add_edge(edge["source_path"], edge["target_path"], edge["weight"])
+        for ids in batched(sorted(source_file_ids), _SQL_BATCH):
+            placeholders = ",".join("?" for _ in ids)
+            for row in self._conn.execute(f"SELECT path FROM files WHERE file_id IN ({placeholders})", ids):
+                self.graph.remove_outgoing(row["path"])
+            for edge in self._conn.execute(
+                f"""SELECT sf.path AS source_path, tf.path AS target_path,e.weight
+                FROM edges e JOIN files sf ON sf.file_id=e.source_file_id
+                JOIN files tf ON tf.file_id=e.target_file_id
+                WHERE e.source_file_id IN ({placeholders})""", ids,
+            ):
+                self.graph.add_edge(edge["source_path"], edge["target_path"], edge["weight"])
 
     def _rebuild_reference_edges_locked(self) -> None:
         self._conn.execute("DELETE FROM edges")
-        self.graph = RepositoryGraph()
-        rows = self._conn.execute(
-            """
-            SELECT rf.file_id AS source_file_id, sf.file_id AS target_file_id, r.kind
-            FROM refs r
-            JOIN files rf ON rf.file_id = r.file_id
-            JOIN symbols s ON s.name = r.target_name OR s.qualified_name = r.target_name
-            JOIN files sf ON sf.file_id = s.file_id
-            WHERE rf.file_id != sf.file_id
-            """
-        ).fetchall()
-        self._conn.executemany(
-            """
-            INSERT INTO edges (source_file_id, target_file_id, kind, weight)
-            VALUES (?, ?, ?, 1.0)
-            ON CONFLICT(source_file_id, target_file_id, kind) DO UPDATE SET
-                weight=excluded.weight
-            """,
-            [(row["source_file_id"], row["target_file_id"], row["kind"]) for row in rows],
+        self._conn.execute(
+            """INSERT OR IGNORE INTO edges(source_file_id,target_file_id,kind,weight)
+            SELECT DISTINCT r.file_id,s.file_id,r.kind,1.0 FROM refs r
+            JOIN symbols s ON s.name=r.target_name OR s.qualified_name=r.target_name
+            WHERE r.file_id!=s.file_id""",
         )
-        path_edges = self._conn.execute(
-            """
-            SELECT sf.path AS source_path, tf.path AS target_path, e.weight
-            FROM edges e
-            JOIN files sf ON sf.file_id = e.source_file_id
-            JOIN files tf ON tf.file_id = e.target_file_id
-            """
-        ).fetchall()
-        for row in path_edges:
-            self.graph.add_edge(row["source_path"], row["target_path"], row["weight"])
+        self._restore_graph_locked()
 
     @staticmethod
     def _query_terms(query: str) -> List[str]:

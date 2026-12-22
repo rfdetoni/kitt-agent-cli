@@ -182,7 +182,6 @@ class TurnProcessor(
         self._decision_cache = DecisionCache()
         self._agent_trace_context: Optional[tuple[str, str]] = None
         self._adaptive_retrieval_ratio_fn: Optional[Callable[[Any, Any, TurnCommand], float]] = None
-        self._routing_feedback_snapshot_fn: Optional[Callable[[Any], Dict[str, Dict[str, Any]]]] = None
         self._attachment_paths_by_turn: Dict[str, tuple[str, ...]] = {}
         self._attachment_wire_sent: set[str] = set()
         self._token_ledger = TokenLedger()
@@ -714,30 +713,6 @@ class TurnProcessor(
                                            workspace_root=str(self.root_path)).estimated_usd
             caps[name] = replace(cap, cost_per_million_tokens=cost)
 
-        feedback_fn = self._routing_feedback_snapshot_fn
-        if feedback_fn is None:
-            return caps
-        try:
-            snapshot = feedback_fn(self)
-        except Exception:
-            return caps
-        for name, cap in tuple(caps.items()):
-            feedback = snapshot.get(name) or {}
-            samples = int(feedback.get("samples", 0))
-            if samples < 3:
-                continue
-            rate = max(0.0, min(float(feedback.get("success_rate", 0.5)), 1.0))
-            weight = min(0.40, samples / 50.0)
-            def blend(old: float) -> float:
-                return max(0.05, min(1.0, float(old) * (1.0 - weight) + rate * weight))
-            caps[name] = replace(
-                cap,
-                tool_call_reliability=blend(cap.tool_call_reliability),
-                code_edit_score=blend(cap.code_edit_score),
-                reasoning_score=blend(cap.reasoning_score),
-                avg_duration_ms=max(0.0, float(feedback.get("avg_duration_ms", 0))) or None,
-                health="degraded" if samples >= 10 and rate < 0.5 else cap.health,
-            )
         return caps
 
     async def arun_turn(self, cmd: TurnCommand):
@@ -1170,6 +1145,9 @@ class TurnProcessor(
             raise
         finally:
             self._agent_trace_context = previous_context
+            discard_route = getattr(journal, "discard_route_trial", None)
+            if callable(discard_route):
+                discard_route(cmd)
             if not terminal:
                 row = journal.turn_record(cmd.turn_id) or {}
                 current = str(row.get("state") or "")

@@ -46,9 +46,15 @@ class Regression(unittest.TestCase):
 class CodingFixture:
     """Script the model at the turn boundary; only known fixture code runs."""
 
-    def __init__(self, root, *, repair):
+    def __init__(self, root, *, repair, registered=False, isolated=True, unrelated=False):
         self.root = root
         self.repair = repair
+        self.registered = registered
+        self.isolated = isolated
+        self.unrelated = unrelated
+        if registered:
+            (root / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.0.1"\n', encoding="utf-8")
+            (root / "Cargo.lock").write_text("# fixture lock revision 1\n", encoding="utf-8")
         self.source = root / "calc.py"
         self.source.write_text(SOURCE, encoding="utf-8")
         (root / "test_calc.py").write_text(TEST_SOURCE, encoding="utf-8")
@@ -79,7 +85,13 @@ class CodingFixture:
         # ContractCheckRunner chooses the test independently of the advisor.
         result = self.run_tests()
         self.host_results.append(result.returncode)
-        return ProcessResult(list(argv), result.returncode, result.stdout, result.stderr, 0.0)
+        if self.registered and not self.unrelated:
+            assert argv == ["cargo", "test", "--offline", "--quiet"]
+        return ProcessResult(
+            list(argv), result.returncode, result.stdout, result.stderr, 0.0,
+            sandbox_strong=self.isolated, sandbox_network_isolated=self.isolated,
+            sandbox_backend="bubblewrap" if self.registered else "fixture",
+        )
 
     def run_turn(self, command):
         if command.security_context.principal_type == "CONTRACT_VALIDATOR":
@@ -109,7 +121,10 @@ class CodingFixture:
             return
 
         tool = "kitt_runtime"
-        args = {"operation": "process.run", "arguments": {"argv": ["pytest", "-q"]}}
+        args = (
+            {"operation": "project.test", "arguments": {"toolchain": "cargo"}}
+            if self.registered else {"operation": "process.run", "arguments": {"argv": ["pytest", "-q"]}}
+        )
         for index in range(2 if ordinal == 1 else 1):
             test = self.run_tests()
             assert test.returncode == 1
@@ -126,17 +141,33 @@ class CodingFixture:
                     "sandbox": "fixture",
                 }),
                 error="Sandbox command failed; examine returncode and stderr",
-                metadata={"operation": "process.run"},
+                metadata={
+                    "operation": args["operation"],
+                    **({
+                        "project_verification": {
+                            "source": "registered_project_gate", "step": "rust.tests",
+                            "argv": ["cargo", "test", "--offline", "--quiet"], "state": "EXERCISED",
+                        },
+                        "returncode": test.returncode, "timed_out": False, "cancelled": False,
+                        "sandbox": {"strong": True, "network_isolated": True, "backend": "bubblewrap"},
+                    } if self.registered else {}),
+                },
             )
             fingerprint = _tool_stall_fingerprint(
                 tool, args, success=False, output=result.output, error=result.error,
             )
             stalled = _cross_turn_stalled(command, tool, args, "same-command", result, fingerprint)
+            if stalled:
+                command.rescue_stalled_call_id = call_id
             yield ToolCompleted(
                 tool_name=tool, call_id=call_id, success=False, output=result.output,
                 error=result.error, metadata=result.metadata,
             )
             if stalled:
+                # A subsequent packed observation is not the host receipt
+                # that tripped cross-turn no progress.
+                yield ToolStarted(tool_name="read_file", call_id="later", args={"path": "calc.py"})
+                yield ToolCompleted(tool_name="read_file", call_id="later", success=True, output=SOURCE)
                 yield TurnBlocked(reason=CROSS_TURN_STALL_REASON)
                 return
         yield TurnBlocked(reason="Execution budget checkpoint: fixture")
@@ -150,26 +181,28 @@ def comparison(tmp_path, monkeypatch):
     with ExitStack() as resources:
         history = HistoryService(str(tmp_path))
         resources.callback(history.close)
-        conversation = history.new_conversation()
         goals = GoalService(history.db)
-        goal = goals.create_contract(
-            conversation["id"],
-            "Fix calc.py and pass the regression test.",
-            [{
-                "local_id": "FINAL",
-                "kind": "final",
-                "title": "Repair arithmetic",
-                "prompt": "Fix calc.py and run its regression test.",
-                "validation_prompt": "Check that the original regression test passes.",
-                "success_criteria": ["python.targeted-tests"],
-                "check_ids": ["python.targeted-tests"],
-                "paths": ["calc.py"],
-            }],
-            capabilities=["process.run", "repo.read", "repo.write"],
-            max_attempts=5,
-        )
 
-        def run_arm(fixture):
+        def run_arm(fixture, *, check_host=True):
+            conversation = history.new_conversation()
+            use_registered = fixture.registered and not fixture.unrelated
+            check = "rust.tests" if use_registered else "python.targeted-tests"
+            goal = goals.create_contract(
+                conversation["id"],
+                "Fix calc.py and pass the regression test.",
+                [{
+                    "local_id": "FINAL",
+                    "kind": "final",
+                    "title": "Repair arithmetic",
+                    "prompt": "Fix calc.py and run its regression test.",
+                    "validation_prompt": "Check that the original regression test passes.",
+                    "success_criteria": [check] if check_host else [],
+                    "check_ids": [check] if check_host else [],
+                    "paths": (["Cargo.toml"] if use_registered else ["calc.py"]) if check_host else [],
+                }],
+                capabilities=["process.run", "repo.read", "repo.write"],
+                max_attempts=5,
+            )
             runtime = SimpleNamespace(
                 canonical_root=tmp_path,
                 config=RuntimeConfig(provider_failover_enabled=False),
@@ -301,3 +334,67 @@ def test_invalid_advice_does_not_requeue_the_stalled_item(tmp_path, monkeypatch,
     assert scheduler.check_and_execute_due() == []
     assert goals.get(goal.id).turns_used == 2
     assert fixture.source.read_text(encoding="utf-8") == SOURCE
+
+
+@pytest.mark.parametrize("stale", [None, "lockfile", "toolchain"])
+def test_verified_hypothesis_reuse_never_skips_the_host_gate(
+    tmp_path, monkeypatch, comparison, advisor, stale,
+):
+    monkeypatch.setenv("KITT_GOAL_RESCUE_PROFILE", "advisor")
+    tool_revision = [1]
+    monkeypatch.setattr("kitt.goals.rescue_recipes._system_tool", lambda tool: (tool, tool_revision[0]))
+    calls, _ = advisor
+
+    def run(fixture, expected):
+        scheduler, _, goal_service, goal = comparison(fixture)
+        scheduled = scheduler.check_and_execute_due()[0]
+        assert scheduled["status"] == "INCOMPLETE", scheduled
+        assert scheduled["result"]["rescue"] == {"status": expected, "requested": expected == "retry_scheduled"}
+        completed = scheduler.check_and_execute_due()[0]
+        assert completed["status"] == "ITEM_DONE", completed
+        assert fixture.host_results == [0]
+        assert goal_service.get(goal.id).state == "SUCCEEDED"
+        scheduler.stop()
+
+    run(CodingFixture(tmp_path, repair=True, registered=True), "retry_scheduled")
+    assert len(calls) == 1
+    next_task = CodingFixture(tmp_path, repair=True, registered=True)
+    if stale == "lockfile":
+        (tmp_path / "Cargo.lock").write_text("# fixture lock revision 2\n", encoding="utf-8")
+    elif stale == "toolchain":
+        tool_revision[0] += 1
+    run(next_task, "retry_scheduled" if stale else "verified_recipe_retry")
+    assert len(calls) == (2 if stale else 1)
+
+
+def test_second_opinion_cannot_complete_without_a_host_process(
+    tmp_path, monkeypatch, comparison, advisor,
+):
+    monkeypatch.setenv("KITT_GOAL_RESCUE_PROFILE", "advisor")
+    fixture = CodingFixture(tmp_path, repair=True)
+    scheduler, _, goals, goal = comparison(fixture, check_host=False)
+    assert scheduler.check_and_execute_due()[0]["status"] == "INCOMPLETE"
+    final = scheduler.check_and_execute_due()[0]
+    assert final["status"] == "BLOCKED", final
+    assert "passing independent build or test" in final["result"]["error"]
+    assert fixture.host_results == []
+    assert fixture.validations == 0
+    assert not goals.contract_complete(goal.id)
+
+
+@pytest.mark.parametrize("unrelated", [True, False])
+def test_registered_rescue_rejects_unrelated_pass_or_weak_sandbox(
+    tmp_path, monkeypatch, comparison, advisor, unrelated,
+):
+    monkeypatch.setenv("KITT_GOAL_RESCUE_PROFILE", "advisor")
+    # Deliberately disable recipe identity; binding the original registered
+    # gate to final verification must not depend on memory being available.
+    monkeypatch.setattr("kitt.goals.rescue_recipes._system_tool", lambda _: None)
+    fixture = CodingFixture(tmp_path, repair=True, registered=True, isolated=unrelated, unrelated=unrelated)
+    scheduler, _, goals, goal = comparison(fixture)
+    assert scheduler.check_and_execute_due()[0]["status"] == "INCOMPLETE"
+    completed = scheduler.check_and_execute_due()[0]
+    assert completed["status"] == "BLOCKED", completed
+    assert fixture.host_results == [0]  # A green but unqualified host result.
+    assert fixture.validations == 0
+    assert not goals.contract_complete(goal.id)

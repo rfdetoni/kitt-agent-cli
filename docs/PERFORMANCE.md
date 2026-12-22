@@ -1356,3 +1356,17 @@ compares a 65,536-window profile with and without the explicit compact tier.
 The same one-dispatch workload used **3,660 → 2,754 estimated input tokens**
 (24.8% less), preserving the literal task and named Maven evidence. These
 are host estimates, not provider TTFT, prefill or cache-hit measurements.
+
+## Small-model autonomy: verified routing and incremental execution
+
+The follow-on KITT Inference integration is evaluated by task completion and
+observed cache reuse, not merely output token throughput. See
+[adaptive routing evidence](ADAPTIVE_ROUTING_EVIDENCE.md) for the bounded
+passive, host-verified route comparison, [incremental repository index](REPOSITORY_INCREMENTAL_INDEX.md)
+for the Git-file benchmark and exact change containment, and
+[goal rescue qualification](GOAL_RESCUE_EVAL.md) for the second-model advisor
+and independently tested recipe path. A repeated successful hypothesis is just
+an input to a fresh governed execution, never permission to replay a working
+command or a substitute for a fresh validation receipt. Existing models,
+provider permissions and execution wallets remain authoritative. Synthetic
+measurements do not certify task quality on live tiny models.
