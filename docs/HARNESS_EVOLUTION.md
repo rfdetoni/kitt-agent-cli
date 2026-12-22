@@ -176,3 +176,38 @@ Observed repeated work
 The Python Agent CLI owns orchestration and evidence. Rust acceleration remains
 owned by `kitt-toolbox` and can implement the same stable contracts later if a
 measured hot path justifies it.
+
+
+## Automatic adaptive strategies (2.8)
+
+The packaged baseline and two bounded execution advisories are compared on
+eligible, comparable local-model tasks. No extra execution-model request is
+made. The existing host receipt and actual provider identity decide whether
+an outcome can be measured. GOAL trials require fresh contract items with
+independent registered verification; ambiguous, cancelled, approved or
+provider-fallback outcomes do not qualify.
+
+After eight baseline observations, bounded deterministic exploration probes
+the alternatives on ordinary tasks. Promotion requires verified completion
+and the existing confidence/latency comparison, without higher observed
+request or token medians. Recent repeated failures quarantine a recipe and
+regressions fall back to baseline. No external prompt or capability is
+accepted from the learning store.
+
+`kitt evolve adaptive` shows cohort IDs, active recipes and sample counts.
+`KITT_HARNESS_EVOLUTION=0` disables adaptation without deleting evidence.
+The private KITT_HOME workspace evolution directory stores versioned,
+bounded history, independent of the installed package. Compatibility is
+keyed by recipe ABI, model and task cohort, not package version. A changed
+ABI never applies incompatible samples; malformed or unknown schemas are
+not overwritten. Managed skills, their original backups and staged lineage
+remain in the existing private workspace directories.
+
+The operator may run `kitt evolve auto` to stage one recurrent skill
+opportunity from distinct historical cases under a 48-call budget on
+configured local models, or opt into idle-only background staging with
+`KITT_EVOLUTION_AUTO_STAGE=1`. Runs are rate-limited durably to one attempt
+per day; the worker is stopped if execution resumes or after its bounded
+window. Free-form skill changes still require explicit promotion; rollback
+uses the exact prior backup and refuses a stale or externally edited skill.
+No agent-generated code, sandbox policy or permission is modified automatically.

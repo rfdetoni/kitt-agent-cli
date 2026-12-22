@@ -10,6 +10,7 @@ factories at their point of use, mirroring dreaming/extensions.
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from dataclasses import dataclass, field, replace
 from importlib import import_module as _import_module
@@ -719,7 +720,35 @@ class KittRuntime:
             )
             runtime = runtime_holder.get("runtime")
             conversation_runtimes = getattr(runtime, "conversation_runtimes", None)
-            if conversation_runtimes is not None:
+            if (config.persistence_enabled and config.history_enabled
+                    and os.environ.get("KITT_EVOLUTION_AUTO_STAGE") == "1"):
+                from kitt.harness.background import IdleEvolutionWorker
+
+                def idle():
+                    if processor.pending_actions or approval.list_pending():
+                        return False
+                    with database.get_connection() as conn:
+                        active = conn.execute(
+                            "SELECT 1 FROM turns t JOIN conversations c ON c.id=t.conversation_id "
+                            "WHERE c.workspace_id=? AND t.state NOT IN "
+                            "('COMPLETED','FAILED','BLOCKED','CANCELLED') LIMIT 1", (identity.id,),
+                        ).fetchone()
+                        goals_active = conn.execute(
+                            "SELECT 1 FROM goals g JOIN conversations c ON c.id=g.conversation_id "
+                            "WHERE c.workspace_id=? AND g.state IN "
+                            "('RUNNING','WAITING_APPROVAL','ACTIVE','RETRY_WAIT') LIMIT 1", (identity.id,),
+                        ).fetchone()
+                    return not active and not goals_active
+
+                worker = IdleEvolutionWorker(identity.canonical_root, idle)
+
+                def maintain():
+                    if conversation_runtimes is not None:
+                        conversation_runtimes.hibernate_idle()
+                    worker.tick()
+
+                scheduler.set_maintenance(maintain, close=worker.close)
+            elif conversation_runtimes is not None:
                 scheduler.set_maintenance(conversation_runtimes.hibernate_idle)
             return scheduler
 

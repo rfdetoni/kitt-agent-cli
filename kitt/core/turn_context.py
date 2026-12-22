@@ -1035,6 +1035,15 @@ class TurnContextMixin:
             if execution_slice is not None
             else ""
         )
+        guidance = getattr(getattr(self, "turn_journal", None), "harness_guidance", None)
+        if callable(guidance):
+            try:
+                advisory = guidance(cmd, task, exe_profile, plan.enabled_tools)
+                if advisory:
+                    execution_instruction = (execution_instruction + "\n" + advisory).strip()
+            except Exception:
+                # An unavailable learning store never blocks normal execution.
+                pass
         planning_instruction = (
             "Planning Mode is active. Inspect with read-only tools only. "
             "Return an actionable implementation plan with architecture context, "

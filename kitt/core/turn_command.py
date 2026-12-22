@@ -36,6 +36,8 @@ class TurnCommand:
     rescue_retry_profile: Optional[tuple[str, str]] = field(default=None, repr=False, compare=False)
     rescue_observed_profile_id: str = field(default="", init=False, repr=False, compare=False)
     rescue_stalled_call_id: str = field(default="", init=False, repr=False, compare=False)
+    harness_goal_trial: bool = field(default=False, repr=False, compare=False)
+    harness_trial: Optional[Any] = field(default=None, init=False, repr=False, compare=False)
     rescue_completed_effects: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
 
     def __post_init__(self) -> None:

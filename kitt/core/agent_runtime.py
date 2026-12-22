@@ -477,6 +477,7 @@ class DurableTurnJournal:
     def __init__(self, processor):
         self.processor = processor
         self.routing_trials: dict[tuple[str, str], RoutingTrial] = {}
+        self.harness_trials = {}
         self.episode_ids: dict[str, str] = {}
         self.memory_sessions: set[str] = set()
         self.db = _db(processor)
@@ -507,6 +508,49 @@ class DurableTurnJournal:
             enabled=bool(getattr(processor.config, "persistence_enabled", True)
                          and getattr(processor.config, "history_enabled", True)),
         )
+
+    @cached_property
+    def adaptive_harness(self):
+        from kitt.harness.adaptive import AdaptiveHarness
+
+        return AdaptiveHarness(
+            getattr(self.processor, "root_path", "."),
+            enabled=bool(self.routing_evidence.enabled and self.db is not None),
+        )
+
+    def harness_guidance(self, cmd, task, profile, enabled_tools):
+        from kitt.harness.adaptive import RECIPES, begin_trial
+
+        trial = begin_trial(self.adaptive_harness, cmd, task, profile, enabled_tools)
+        if trial is None:
+            return ""
+        key = (cmd.conversation_id, cmd.turn_id)
+        self.harness_trials[key] = trial
+        cmd.harness_trial = trial
+        return RECIPES[trial.recipe]
+
+    def finish_harness_goal(self, cmd, result):
+        from kitt.harness.adaptive import goal_outcome
+
+        trial = cmd.harness_trial
+        if trial is not None and trial.goal:
+            trial.tokens = max(trial.tokens, int(result.get("tokens") or 0))
+            trial.finish(self.adaptive_harness, cmd.turn_id, goal_outcome(result))
+
+    def _observe_harness_trial(self, cmd, event, name, state):
+        trial = self.harness_trials.get((cmd.conversation_id, cmd.turn_id))
+        if trial is None:
+            return
+        if name in {"ApprovalRequired", "ChildAgentSpawned"}:
+            trial.receipt.valid = False
+        elif name in {"ToolStarted", "ToolCompleted"}:
+            trial.receipt.observe_tool(event)
+        elif name == "MetricsRecorded":
+            trial.tokens += event.input_tokens + event.output_tokens
+        if state in TERMINAL and not trial.goal:
+            trial.finish(self.adaptive_harness, cmd.turn_id, trial.receipt.terminal_outcome(state, event))
+        if state == "CANCELLED":
+            trial.receipt.valid = False
 
     def turn_record(self, turn_id: str) -> dict[str, Any] | None:
         """Return the persisted turn row used by native TurnProcessor lifecycle hooks."""
@@ -651,6 +695,7 @@ class DurableTurnJournal:
             )
         self.memory_sessions.clear()
         self.routing_trials.clear()
+        self.harness_trials.clear()
 
     def begin_route_trial(self, cmd, cohort, name, profile) -> None:
         from kitt.router.evidence import RoutingTrial, profile_key
@@ -662,10 +707,16 @@ class DurableTurnJournal:
     def discard_route_trial(self, cmd) -> None:
         self.routing_trials.pop((cmd.conversation_id, cmd.turn_id), None)
 
+    def discard_harness_trial(self, cmd) -> None:
+        self.harness_trials.pop((cmd.conversation_id, cmd.turn_id), None)
+
     def observe_route_model(self, conversation_id, turn_id, profile, model_ms) -> None:
         trial = self.routing_trials.get((conversation_id, turn_id))
         if trial is not None:
             trial.observe_model(profile, model_ms)
+        harness = self.harness_trials.get((conversation_id, turn_id))
+        if harness is not None:
+            harness.observe_model(profile, model_ms)
 
     def _observe_route_trial(self, cmd, event, name, state) -> None:
         key = (cmd.conversation_id, cmd.turn_id)
@@ -871,6 +922,7 @@ class DurableTurnJournal:
 
         try:
             self._observe_route_trial(cmd, event, name, state)
+            self._observe_harness_trial(cmd, event, name, state)
         except Exception:
             # Optional evidence is never a dependency of terminal state or tools.
             self.discard_route_trial(cmd)

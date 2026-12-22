@@ -19,11 +19,13 @@ class PersistentWakeScheduler:
         self._thread = None
         self._lock = threading.RLock()
         self._maintenance = None
+        self._maintenance_close = None
         self._maintenance_interval = 30.0
 
-    def set_maintenance(self, callback, *, interval_seconds=30.0):
+    def set_maintenance(self, callback, *, interval_seconds=30.0, close=None):
         """Attach bounded host maintenance to the existing scheduler."""
         self._maintenance = callback
+        self._maintenance_close = close
         self._maintenance_interval = max(30.0, float(interval_seconds))
 
     @staticmethod
@@ -204,3 +206,5 @@ class PersistentWakeScheduler:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
         self._thread = None
+        if self._maintenance_close is not None:
+            self._maintenance_close()

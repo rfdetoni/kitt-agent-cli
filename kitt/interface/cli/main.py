@@ -521,7 +521,7 @@ def build_parser() -> argparse.ArgumentParser:
     evolve_parser = subparsers.add_parser(
         "evolve",
         parents=[common],
-        help="Offline staged self-evolution of managed KITT skills",
+        help="Automatic evidence-based harness adaptation and staged skill evolution",
     )
     evolve_sub = evolve_parser.add_subparsers(
         dest="evolve_action",
@@ -594,6 +594,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Mine Dreaming memory and recent failures for evolution opportunities",
     )
     evolve_opportunities.add_argument("--limit", type=int, default=10)
+
+    evolve_sub.add_parser("adaptive", parents=[common], help="Inspect automatic harness learning profiles")
+    evolve_sub.add_parser("auto", parents=[common], help="Stage one eligible skill evolution from history")
+    evolve_rollback = evolve_sub.add_parser("rollback", parents=[common], help="Restore the previous promoted skill")
+    evolve_rollback.add_argument("run_id")
 
     learn_parser = subparsers.add_parser(
         "learn",
@@ -1360,6 +1365,12 @@ def main(argv=None) -> int:
         return handle_resume_command(session_id=args.session, root_dir=args.root)
 
     if args.subcommand == "evolve":
+        if args.evolve_action == "adaptive":
+            import json
+            from kitt.harness.adaptive import AdaptiveHarness
+
+            print(json.dumps(AdaptiveHarness(args.root).status(), ensure_ascii=False, indent=2))
+            return 0
         if not _module_available("kitt.evolution.cli"):
             return _missing_companion("Self-evolution", "kitt-evolution")
         from kitt.evolution.cli import handle_evolve_command

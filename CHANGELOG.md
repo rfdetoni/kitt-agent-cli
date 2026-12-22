@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.8.0 — persistent automatic harness evolution
+
+- Select bounded, packaged strategy variants per local model and comparable task cohort using real host-verified outcomes, measured latency, requests and tokens; no extra execution-model calls.
+- Preserve evidence in private versioned workspace state independently of package upgrades; reject incompatible or corrupt state without overwriting it.
+- Inspect adaptive profiles with `kitt evolve adaptive`; optional idle local-only skill staging with `KITT_EVOLUTION_AUTO_STAGE=1` and independent human promotion.
+
 ## 2.7.6 — unblock local contract approvals
 
 - Reconstruct GOAL approval events using the authenticated action and its bound payload, not the generic runtime replay envelope. Dependency preparation only offers exact one-use approval.

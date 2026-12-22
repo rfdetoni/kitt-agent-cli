@@ -244,6 +244,8 @@ class GoalStepExecutor:
             security_context=security,
             progress_history=progress_history,
             rescue_retry_profile=retry_pin,
+            harness_goal_trial=bool(contract_item is not None and contract_item.attempts == 1
+                                    and contract_item.check_ids and not resume and not rescue_retry),
             rescue_completed_effects=frozenset(saved_effects) if rescue_retry else frozenset(),
             explicit_files=set(inputs.get("explicit_files") or []),
             attachments=set(inputs.get("attachments") or []),
@@ -499,6 +501,7 @@ class GoalStepExecutor:
             if rescue_retry:
                 self._remember_rescue(rescue, verified_result, security)
                 self._account_execution_budget(runtime, command.turn_id, verified_result)
+            self._finish_harness_goal(runtime, command, verified_result)
             return verified_result
         if rescue_retry:
             self._remember_rescue(rescue, result, security)
@@ -506,8 +509,17 @@ class GoalStepExecutor:
             self._account_execution_budget(runtime, command.turn_id, result)
         if contract_item is not None:
             forget_failed_parallel_item(state, goal.id, contract_item.local_id)
+        self._finish_harness_goal(runtime, command, result)
         return result
 
+    @staticmethod
+    def _finish_harness_goal(runtime, command, result):
+        finish = getattr(getattr(runtime.processor, "turn_journal", None), "finish_harness_goal", None)
+        if callable(finish):
+            try:
+                finish(command, result)
+            except Exception:
+                logger.warning("Could not record adaptive harness outcome")
 
     @staticmethod
     def _remember_rescue(rescue, result, security):

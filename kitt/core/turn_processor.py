@@ -1148,6 +1148,9 @@ class TurnProcessor(
             discard_route = getattr(journal, "discard_route_trial", None)
             if callable(discard_route):
                 discard_route(cmd)
+            discard_harness = getattr(journal, "discard_harness_trial", None)
+            if callable(discard_harness):
+                discard_harness(cmd)
             if not terminal:
                 row = journal.turn_record(cmd.turn_id) or {}
                 current = str(row.get("state") or "")
