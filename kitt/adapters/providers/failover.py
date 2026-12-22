@@ -139,7 +139,7 @@ class FailoverLLMClient:
     def _candidates(self):
         primary_backend = str(getattr(self.profile, "backend", "") or "").strip().lower()
         primary_protocol = str(getattr(self.profile, "protocol", "") or "").strip().lower()
-        if (primary_backend == "kitt-inference" or primary_protocol == "kitt-inference"
+        if (primary_backend in {"kitt-inference", "neuralsplice"} or primary_protocol in {"kitt-inference", "neuralsplice"}
                 or getattr(self.profile, "trust_local_network", False) is True):
             # Explicit local processing must not silently send the same prompt to another origin.
             return [self.profile]

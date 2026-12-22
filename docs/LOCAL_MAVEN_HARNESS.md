@@ -50,14 +50,17 @@ servidor. O benchmark verifica o arquivo de classe após compilar com um
 comando isolado escolhido pelo host e exige uma confirmação de sandbox forte
 sem rede, não apenas a resposta do modelo.
 
-Métricas de usage/timings são observações do provedor. Se o servidor não
-informar tokens de cache, se o cache exceder o tamanho reportado do prompt ou
-se nenhum request frio foi observado, não extrapole sucesso. Compare
-`live_targets` (15 s frio, 2 s quando o prefixo está residente, hit no
-segundo request) separadamente de `gates` (contratos e resultado). Repetições
-não garantem que o servidor comece frio: ele não tem o cache invalidado
-pelo benchmark. Acrescente `--check` ao comando live para exigir também
-que as metas de TTFT/cache sejam observadas e atendidas.
+O relatório prioriza os contadores completos de `usage`. No formato nativo
+compatível com llama-server, `timings.prompt_n` conta só os tokens avaliados
+fora do cache; o total é `prompt_n + cache_n`. Contadores incompletos ou
+inconsistentes não comprovam hit.
+
+Separe `gates` (contratos e resultado) de `live_targets` (15 s frio,
+2 s quando o prefixo está residente, hit no segundo request). Uma meta
+`null` não foi observada; `false` foi medida e não atingida. Comece sem
+`--check`. O modo estrito exige todas as metas em **cada** repetição,
+mas o benchmark não limpa o cache entre elas; use-o só quando puder
+garantir uma amostra fria por repetição em um ambiente isolado.
 
 Para reproduzir só o efeito da agregação de logs, sem leitura ou GPU:
 

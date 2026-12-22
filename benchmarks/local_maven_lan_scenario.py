@@ -178,6 +178,7 @@ class _Wire:
             "prompt_tokens": None,
             "cached_tokens": None,
             "prefill_tokens": None,
+            "prompt_count_source": None,
             "prompt_ms": None,
             "decode_ms": None,
             "ttft_ms": None,
@@ -251,6 +252,43 @@ class _Wire:
                 raise ValueError("The selected endpoint reported no resident model")
 
 
+def _token_count(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value <= 1_000_000_000 else None
+
+
+def _observe_prompt_counts(usage: dict, timings: dict, row: dict) -> None:
+    """Keep the two counters from the same source, preferring complete usage."""
+    details = usage.get("prompt_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    total = _token_count(usage.get("prompt_tokens"))
+    usage_cached = _token_count(details.get("cached_tokens"))
+    if "prompt_tokens" in usage and "cached_tokens" in details:
+        source = "usage"
+        cached = usage_cached if total is not None and usage_cached is not None and usage_cached <= total else None
+    elif row["prompt_count_source"] == "usage":
+        return
+    else:
+        uncached = _token_count(timings.get("prompt_n"))
+        native_cached = _token_count(timings.get("cache_n"))
+        if uncached is not None and native_cached is not None:
+            native_total = uncached + native_cached
+            agrees = ((total is None or total == native_total)
+                      and (usage_cached is None or usage_cached == native_cached))
+            if agrees:
+                total, cached, source = native_total, native_cached, "timings"
+            else:
+                cached, source = None, None
+        elif row["prompt_count_source"] == "timings":
+            return
+        else:
+            cached, source = None, None
+    if total is None and cached is None and source is None:
+        return
+    row.update(prompt_tokens=total, cached_tokens=cached,
+               prefill_tokens=total - cached if total is not None and cached is not None else None,
+               prompt_count_source=source)
+
+
 def _observe_event(event: dict, row: dict, started: float) -> None:
     if not isinstance(event, dict):
         row["invalid_sse_frames"] += 1
@@ -266,20 +304,10 @@ def _observe_event(event: dict, row: dict, started: float) -> None:
         usage = usage if isinstance(usage, dict) else {}
         timings = event.get("timings")
         timings = timings if isinstance(timings, dict) else {}
-        details = usage.get("prompt_tokens_details")
-        details = details if isinstance(details, dict) else {}
-        ints = (int,)
-        for key, value, types in (
-            ("prompt_tokens", usage.get("prompt_tokens", timings.get("prompt_n")), ints),
-            ("cached_tokens", details.get("cached_tokens", timings.get("cache_n")), ints),
-            ("prompt_ms", timings.get("prompt_ms"), (int, float)),
-            ("decode_ms", timings.get("predicted_ms"), (int, float)),
-        ):
-            if type(value) in types and 0 <= value < float("inf"):
+        _observe_prompt_counts(usage, timings, row)
+        for key, value in (("prompt_ms", timings.get("prompt_ms")), ("decode_ms", timings.get("predicted_ms"))):
+            if type(value) in (int, float) and 0 <= value < float("inf"):
                 row[key] = value
-        prompt, cached = row["prompt_tokens"], row["cached_tokens"]
-        if type(prompt) is int and type(cached) is int:
-            row["prefill_tokens"] = prompt - cached if cached <= prompt else None
 
 
 def _simulated_build(argv, **kwargs):

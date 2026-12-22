@@ -152,3 +152,24 @@ Track outcomes before expanding the feature set: percentage of sessions
 resumed with relevant evidence, context tokens per task, needless tool calls,
 provider retry/failover success, security findings reproduced, and runtime
 startup/memory cost.
+
+### NeuralSplice (optional, local inference gateway)
+
+Select the `neuralsplice` provider in the model wizard and confirm the endpoint
+`http://127.0.0.1:18092/v1` and the model actually exposed by the gateway.
+KITT does not install or start the gateway. It uses the standard OpenAI Chat
+Completions API, with a stable message prefix and the selected model/origin.
+For a literal private IP, explicitly trust the endpoint and set
+`trust_local_network: true` on the local profile before generation. KITT refuses
+public targets and does not use ambient HTTP proxies for this provider.
+
+Optional OECP-1 discovery is bounded and same-origin; missing or unsupported
+metadata leaves OpenAI model discovery usable. It does not enable tool calling,
+grammar, state transfer, or speculative verification merely because the server
+has an OECP descriptor. Use explicit API capability metadata for tool calling.
+The agent does not guess llama.cpp slots or inject unsupported cache controls,
+and does not silently fail over to a second origin. The gateway itself may route
+or switch engines: affinity inside the gateway must be configured and measured
+there. Existing stream usage telemetry reports actual server cache counters when
+present; absent counts are not evidence of a hit. No performance claim is made
+without a paired real workload benchmark.

@@ -18,6 +18,7 @@ from kitt.domain.providers import (
 )
 from kitt.adapters.providers.backends import AnthropicAdapter, GeminiAdapter, KittInferenceAdapter, LlamaCppAdapter, OllamaAdapter, OpenAIChatAdapter, OpenAICompatibleAdapter, OpenAIResponsesAdapter, KittReverseProxyAdapter, RustingStrataAdapter
 from kitt.domain.ports import ModelProvider
+from kitt.adapters.providers.backends.neuralsplice import NeuralSpliceAdapter
 
 
 class UnsupportedProviderProtocol(ValueError):
@@ -49,6 +50,7 @@ class ProviderRegistry:
             "openai-compatible": OpenAICompatibleAdapter(),
             "openai-responses": OpenAIResponsesAdapter(),
             "kitt-inference": KittInferenceAdapter(),
+            "neuralsplice": NeuralSpliceAdapter(),
             "kitt-reverse-proxy": KittReverseProxyAdapter(),
             "anthropic-messages": AnthropicAdapter(),
             "gemini-generate-content": GeminiAdapter(),
@@ -242,7 +244,7 @@ class ProviderRegistry:
         local: bool = False,
     ) -> bool:
         pid = (provider_id or "").strip().lower()
-        if pid == "kitt-inference":
+        if pid in {"kitt-inference", "neuralsplice"}:
             # KITT Inference always enforces explicit endpoint trust and origin-scoped credentials.
             return False
         if local:

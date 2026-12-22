@@ -34,6 +34,7 @@ UNMETERED_LOCAL_BACKENDS = frozenset({
     "antigravity",
     "local",
     "kitt-inference",
+    "neuralsplice",
     "kitt-reverse-proxy",
     "kitt-proxy",
 })

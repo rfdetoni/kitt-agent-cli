@@ -287,7 +287,7 @@ def _with_retry(fn, max_retries: int = 3, base_delay: float = 0.5):
 class LLMClient:
     """Unified client delegating requests to protocol adapters."""
 
-    LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm"})
+    LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm", "neuralsplice"})
 
     def __init__(
         self,
@@ -383,7 +383,7 @@ class LLMClient:
     # RustingStrata answers /props like llama.cpp but has no
     # cache_prompt/id_slot fields: never probe-promote or slot-scope it.
     _NON_LLAMA_LOCAL_BACKENDS = frozenset(
-        {"ollama", "lmstudio", "vllm", "rustingstrata", "strata", "kitt-inference"})
+        {"ollama", "lmstudio", "vllm", "rustingstrata", "strata", "kitt-inference", "neuralsplice"})
     _CLOUD_BACKENDS = frozenset({
         "openai", "anthropic", "gemini", "google", "openrouter", "groq",
         "deepseek", "antigravity", "freellmapi", "kitt-reverse-proxy",
@@ -523,6 +523,8 @@ class LLMClient:
             if self._is_kitt_proxy() or not is_local_profile(self.profile):
                 return result
             backend = (self.profile.backend or "").strip().lower()
+            if backend == "neuralsplice" or (self.profile.protocol or "").strip().lower() == "neuralsplice":
+                return {"warmed": False, "reason": "gateway owns cache placement"}
             base_url = (self.profile.base_url or "").strip()
             if not base_url and backend:
                 desc = self.registry.get_provider(backend)
@@ -710,7 +712,7 @@ class LLMClient:
         any) provides it is an adapter detail. Fail-safe to None.
         """
         backend = str(getattr(profile, "backend", "") or "").strip().lower()
-        if backend == "kitt-inference" or not profile_processing_is_local(profile):
+        if backend in {"kitt-inference", "neuralsplice"} or not profile_processing_is_local(profile):
             return None
         if backend not in {"llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai"} and not getattr(
                 profile, "supports_grammar", False):
@@ -996,6 +998,13 @@ class LLMClient:
                 "trust_local_network requires a literal RFC1918/link-local "
                 "endpoint and a supported local backend/protocol"
             )
+        if backend == "neuralsplice" or (self.profile.protocol or "").strip().lower() == "neuralsplice":
+            from kitt.adapters.providers.backends.neuralsplice import neuralsplice_origin
+            neuralsplice_origin(base_url)
+            if not profile_processing_is_local(self.profile):
+                raise ProviderAuthError("NeuralSplice LAN use requires an opted-in local profile")
+            if backend != "neuralsplice" or (self.profile.protocol or "").strip().lower() not in {"", "neuralsplice"}:
+                raise ProviderAuthError("NeuralSplice backend and protocol must match")
         api_key = resolve_endpoint_credential(
             self.auth_service,
             backend,

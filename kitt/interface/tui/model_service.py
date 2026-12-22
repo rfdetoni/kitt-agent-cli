@@ -122,6 +122,26 @@ async def _set_model_role(ui, role: str, model: str, provider: str | None = None
         api_key=api_key_val or None,
         is_local=is_local_provider,
     )
+    if provider_lower == "neuralsplice":
+        from kitt.adapters.providers.backends.neuralsplice import neuralsplice_origin
+        from kitt.adapters.providers.registry import ProviderRegistry
+        target_url = neuralsplice_origin(target_url) + "/v1"
+        same_binding = (same_provider and fallback.model == model
+                        and fallback.base_url.rstrip("/") == target_url.rstrip("/")
+                        and fallback.protocol == protocol)
+        if not same_binding:
+            api_key_val = ""
+        result = await ui._run_blocking(
+            ProviderRegistry().discover_runtime_models, provider_lower, target_url, 2.5)
+        selected = next((item for item in result.models if item.id == model), None)
+        openai_defaults = {
+            "supports_tools": bool(selected and selected.supports_tools),
+            "supports_json": bool(selected and selected.supports_json),
+            "supports_thinking": bool(selected and selected.supports_thinking),
+        }
+        if selected and selected.context_window:
+            openai_defaults.update(context_window=selected.context_window,
+                                   discovered_context_window=selected.context_window)
     default_max_output = (
         max(fallback.max_output_tokens, 2048)
         if role == "principal"
@@ -138,8 +158,10 @@ async def _set_model_role(ui, role: str, model: str, provider: str | None = None
         protocol=protocol,
         api_key=api_key_val,
         credential_ref=(
-            fallback.credential_ref if same_provider else None
+            fallback.credential_ref if same_provider and (provider_lower != "neuralsplice" or same_binding) else None
         ),
+        trust_local_network=(fallback.trust_local_network
+                             if provider_lower != "neuralsplice" or same_binding else False),
         context_window=openai_defaults.get("context_window", fallback.context_window),
         max_output_tokens=openai_defaults.get("max_output_tokens", default_max_output),
         supports_tools=openai_defaults.get("supports_tools", fallback.supports_tools),
@@ -249,6 +271,13 @@ async def _models_for_provider(ui, provider: str, base_url: str) -> list[str]:
 
     url_path = urllib.parse.urlsplit(norm_url).path.lower().rstrip("/") if norm_url else ""
     explicit_openai_path = url_path.endswith(("/v1", "/v1beta", "/chat/completions", "/models"))
+
+    if provider.strip().lower() == "neuralsplice":
+        from kitt.adapters.providers.backends.neuralsplice import NeuralSpliceAdapter
+        if not endpoint_allowed:
+            return []
+        result = await ui._run_blocking(NeuralSpliceAdapter().list_models, norm_url, api_key, 2.5)
+        return list(dict.fromkeys(m.id for m in result.models))
 
     # 1. Live discovery for Ollama (local, remote LAN/WAN IP, or :11434 native endpoint)
     if custom_protocol:
@@ -417,6 +446,7 @@ def _provider_defaults(provider: str) -> tuple[str, str]:
         "ollama": (os.environ.get("OLLAMA_HOST", "http://localhost:11434"), ""),
         "lmstudio": (os.environ.get("LMSTUDIO_HOST", "http://localhost:1234"), ""),
         "llamacpp": (os.environ.get("LLAMA_CPP_HOST", "http://localhost:8080"), ""),
+        "neuralsplice": ("http://127.0.0.1:18092/v1", ""),
         "rustingstrata": (os.environ.get("RUSTINGSTRATA_HOST", "http://127.0.0.1:8080/v1"), ""),
         "openai": ("https://api.openai.com", os.environ.get("OPENAI_API_KEY", "")),
         "anthropic": ("https://api.anthropic.com", os.environ.get("ANTHROPIC_API_KEY", "")),

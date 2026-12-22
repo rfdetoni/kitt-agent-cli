@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
-LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm"})
+LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm", "neuralsplice"})
 # Backends whose adapter can emit native function calls today.
 NATIVE_TOOL_BACKENDS = frozenset({
     "ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm",
@@ -35,6 +35,7 @@ _LAN_PROTOCOLS = {
     "llama.cpp": {"", "llamacpp", "openai-chat-completions", "openai-compatible"},
     "rustingstrata": {"", "rustingstrata"},
     "strata": {"", "rustingstrata"},
+    "neuralsplice": {"", "neuralsplice"},
     **{key: {"", "openai-chat-completions", "openai-compatible"}
        for key in ("local", "localai", "lmstudio", "vllm")},
 }

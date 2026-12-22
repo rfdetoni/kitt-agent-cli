@@ -90,6 +90,16 @@ class ModelSelectionService:
         candidate_url = (base_url or provider.base_url or "").strip()
         if candidate_url and not candidate_url.startswith(("http://", "https://")):
             candidate_url = f"http://{candidate_url}"
+        if pid == "neuralsplice":
+            from kitt.adapters.providers.backends.neuralsplice import neuralsplice_origin
+            try:
+                candidate_url = neuralsplice_origin(candidate_url) + "/v1"
+            except Exception as exc:
+                return ModelSelectionResult(
+                    success=False, status=SelectionTransactionStatus.FAILED,
+                    role=role, provider_id=pid, model_id=mid,
+                    error_message=str(exc), previous_profile=previous_profile,
+                )
         if pid == "kitt-inference":
             from kitt.adapters.providers.endpoint_security import (
                 inference_credential_ref,
@@ -221,7 +231,7 @@ class ModelSelectionService:
                 "kitt-reverse-proxy", "kitt-proxy",
             }
             discovered = None
-            if pid in {"ollama", "llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata", "kitt-inference"}:
+            if pid in {"ollama", "llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata", "kitt-inference", "neuralsplice"}:
                 # Same discovery interface for every local/inference server
                 # (Ollama /api/show, llama.cpp /props, LM Studio native, KITT Inference /v1/models):
                 # descriptor carries real window + capabilities.
@@ -255,7 +265,7 @@ class ModelSelectionService:
                     # historical cap at the configured window.
                     discovered.context_window
                     if discovered is not None and discovered.context_window
-                    and pid in {"llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata", "kitt-inference"}
+                    and pid in {"llamacpp", "llama.cpp", "lmstudio", "rustingstrata", "strata", "kitt-inference", "neuralsplice"}
                     else min(current_profile.context_window, discovered.context_window)
                     if discovered is not None and discovered.context_window
                     else openai_defaults.get("context_window", current_profile.context_window)
@@ -267,6 +277,7 @@ class ModelSelectionService:
                 supports_tools=(
                     discovered.supports_tools
                     if discovered is not None
+                    else False if pid == "neuralsplice"
                     else openai_defaults.get("supports_tools", current_profile.supports_tools)
                 ),
                 supports_json=(

@@ -38,11 +38,32 @@ def test_transport_rejects_credentials_and_unselected_model_before_io(monkeypatc
     assert not wire.requests
 
 
-def test_cache_report_never_reinterprets_invalid_counts_as_zero():
-    row = dict(ttft_ms=None, invalid_sse_frames=0, prefill_tokens=None)
-    scenario._observe_event({"usage": {"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 120}}}, row, 0)
-    assert row["cached_tokens"] == 120
-    assert row["prefill_tokens"] is None
+def _usage(total, cached):
+    return {"prompt_tokens": total, "prompt_tokens_details": {"cached_tokens": cached}}
+
+
+@pytest.mark.parametrize(("frames", "expected"), [
+    ([{"timings": {"prompt_n": 600, "cache_n": 400}}], (1000, 400, 600, "timings")),
+    ([{"timings": {"prompt_n": 100, "cache_n": 900}}], (1000, 900, 100, "timings")),
+    ([{"timings": {"prompt_n": 100, "cache_n": 0}}], (100, 0, 100, "timings")),
+    ([{"timings": {"prompt_n": 100, "cache_n": True}}], (None, None, None, None)),
+    ([{"timings": {"cache_n": 400}}], (None, None, None, None)),
+    ([{"usage": _usage(100, 120), "timings": {"prompt_n": 600, "cache_n": 400}}],
+     (100, None, None, "usage")),
+    ([{"usage": {"prompt_tokens": 900}, "timings": {"prompt_n": 600, "cache_n": 400}}],
+     (900, None, None, None)),
+    ([{"timings": {"prompt_n": 100, "cache_n": 900}}, {"usage": _usage(900, 200)},
+      {"timings": {"prompt_n": 100, "cache_n": 900}}], (900, 200, 700, "usage")),
+    ([{"usage": _usage(1000, 400), "timings": {"prompt_n": 900, "cache_n": 900}}],
+     (1000, 400, 600, "usage")),
+])
+def test_cache_counter_semantics(frames, expected):
+    keys = ("prompt_tokens", "cached_tokens", "prefill_tokens", "prompt_count_source")
+    row = dict.fromkeys(keys)
+    row.update(ttft_ms=None, invalid_sse_frames=0)
+    for frame in frames:
+        scenario._observe_event(frame, row, 0)
+    assert tuple(row[key] for key in keys) == expected
 
 
 def test_mock_executes_the_real_turn_and_labels_simulated_evidence(tmp_path: Path):

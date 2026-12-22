@@ -326,6 +326,9 @@ class OpenAIChatAdapter:
     sampling_keys: Tuple[str, ...] = ("top_p", "seed")
     shell_schema_fallback_to_grammar = False
 
+    def _open_http(self, request, *, timeout):
+        return secure_urlopen(request, timeout=timeout)
+
     def _prepare_payload(self, request: LLMRequest, payload: dict) -> None:
         """Server-family payload adjustments (think fields, schema subset)."""
         if (request.think is None and request.reasoning_effort is None) or not _is_local_or_private_url(
@@ -579,7 +582,7 @@ class OpenAIChatAdapter:
                 data=json.dumps(req_payload).encode("utf-8"),
                 headers=headers,
             )
-            return secure_urlopen(req, timeout=request.timeout_seconds)
+            return self._open_http(req, timeout=request.timeout_seconds)
 
         stream_complete = False
         usage_state: dict = {}
@@ -856,7 +859,7 @@ class OpenAIChatAdapter:
 
         req = urllib.request.Request(url, headers=headers)
         try:
-            with secure_urlopen(req, timeout=timeout) as resp:
+            with self._open_http(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 raw_data = data.get("data", []) if isinstance(data, dict) else data
                 models: List[ModelDescriptor] = []

@@ -83,6 +83,18 @@ BUILTIN_PROVIDERS: List[ProviderDescriptor] = [
         source="builtin",
     ),
     ProviderDescriptor(
+        id="neuralsplice",
+        name="NeuralSplice",
+        protocol="neuralsplice",
+        base_url="http://127.0.0.1:18092/v1",
+        env_vars=(),
+        auth_methods=("api_key",),
+        local=True,
+        supports_model_discovery=True,
+        supports_custom_base_url=True,
+        source="builtin",
+    ),
+    ProviderDescriptor(
         id="kitt-inference",
         name="KITT Inference",
         protocol="kitt-inference",
