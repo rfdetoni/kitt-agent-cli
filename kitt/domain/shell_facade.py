@@ -68,7 +68,7 @@ def shell_contract() -> str:
         'Return exactly one JSON object {"type":"shell","content":"script"} '
         'to execute a Unix POSIX shell script with sh -c in the workspace. '
         "Pipes, expansions, redirections and multiline scripts are supported. "
-        "The shell retains its working directory, variables and functions across actions in this conversation. "
+        "The shell starts in the workspace; use relative paths, not /workspace. It retains cwd, variables and functions. "
         "Execution uses the host's process permissions and sandbox. "
         "Reuse files already in context instead of rereading them. "
         "Repository evidence is selected automatically; use its paths and ranges to verify source before edits. Inferred call relationships are hints. "
@@ -76,7 +76,7 @@ def shell_contract() -> str:
         "then apply focused edits and verify in as few shell actions as possible. "
         "Run build/test commands alone: output pipelines can hide failure status. For Maven, use a standalone "
         "mvn or ./mvnw command so the sandbox can supply a writable workspace cache. "
-        "Inspect failures and change the approach before retrying. "
+        "Missing dependencies are environment blockers, not source defects. Never fabricate, copy or rename dependency artifacts, downgrade versions or skip tests to pass. Request approved provisioning and rerun offline. "
         'When finished, return {"type":"final","content":"summary"}. '
         'Escape newlines and quotes in JSON strings.'
     )

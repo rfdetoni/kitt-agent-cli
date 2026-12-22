@@ -132,3 +132,36 @@ def test_unsupported_project_or_offline_keyword_cannot_enable_online_replay():
         ["cargo", "test"], "no matching package named foo found; you are using offline mode",
         network_isolated=False, returncode=101,
     ) is None
+
+
+def test_exact_output_tail_uses_real_validator_and_retains_test_selection():
+    checker = _recipe(
+        ["sh", "-c", "mvn test -Dtest=CnpjValidatorTest -pl . -Dmaven.repo.local=.mvn-local/repo -q 2>&1 | tail -30"],
+        "pom.xml",
+    )
+    assert checker.offline_argv == (
+        "mvn", "-o", "-q", "-Dmaven.repo.local=.mvn-local/repo", "-Dtest=CnpjValidatorTest", "test",
+    )
+    assert checker.step == "java.selected_tests"
+    assert _recipe(checker.offline_argv, "pom.xml") == checker
+    for unsafe in ("| tee output", "2>&1 | tail -30; touch marker", "2>&1 | tail -30 > output"):
+        assert _recipe(["sh", "-c", f"mvn test {unsafe}"], "pom.xml") is None
+    assert _recipe(["mvn", "test", "-DfailIfNoTests=false"], "pom.xml") is None
+    assert _recipe(["mvn", "test", "-pl", "other"], "pom.xml") is None
+    assert _recipe(["sh", "-c", "cargo test --locked 2>&1 | tail -30"], "Cargo.toml", "Cargo.lock")
+
+
+def test_literal_manual_cache_corruption_not_ordinary_work():
+    from kitt.domain.toolchain_recovery import manual_cache_mutation
+
+    script = (
+        "mkdir -p .mvn-local/repo/g/b/3 && cp .mvn-local/repo/g/a/3/a.jar "
+        ".mvn-local/repo/g/b/3/b.jar && cp .mvn-local/repo/g/a/3/a.pom "
+        ".mvn-local/repo/g/b/3/b.pom 2>/dev/null; ls .mvn-local/repo/g/b/3"
+    )
+    assert manual_cache_mutation(["sh", "-c", script])
+    assert manual_cache_mutation(["cp", "bad.whl", ".kitt-toolchain-cache/python/uv/fake.whl"])
+    assert manual_cache_mutation(["mv", "bad", "node_modules/lib/main.js"])
+    assert not manual_cache_mutation(["cp", "src/a", "src/b"])
+    assert not manual_cache_mutation(["sh", "-c", "cat .mvn-local/repo/g/b/3/b.pom"])
+    assert not manual_cache_mutation(["mvn", "test", "-Dmaven.repo.local=.mvn-local/repo"])

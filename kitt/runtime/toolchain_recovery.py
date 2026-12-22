@@ -1,4 +1,4 @@
-"""Host-only recovery for literal Maven gates with a cold offline cache."""
+"""Host-only recovery for literal validation gates with a cold offline cache."""
 from __future__ import annotations
 
 import hashlib
@@ -175,6 +175,28 @@ def _dependency_blocker(kind):
     )
 
 
+def _maven_download_argv(gate, output):
+    # go-offline does not necessarily discover providers loaded dynamically by
+    # test plugins. The exact unresolved coordinate is an untrusted suggestion,
+    # never authority: it must appear in the one-use approval, not a shell.
+    if gate.toolchain == "maven":
+        for line in output[:32768].splitlines():
+            if "The following artifacts could not be resolved:" not in line:
+                continue
+            matches = _GAV.findall(line.split("The following artifacts could not be resolved:", 1)[1])
+            unique = list(dict.fromkeys(matches))
+            if len(unique) != 1:
+                break
+            group, artifact, kind, version = unique[0]
+            if any(part in {"", ".", ".."} for part in [*group.split("."), artifact, version]):
+                break
+            return (
+                *gate.argv[:-1], "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get",
+                f"-Dartifact={group}:{artifact}:{version}:{kind}",
+            )
+    return gate.argv
+
+
 def _artifact_paths(cache, output):
     result = []
     for group, artifact, kind, version in _GAV.findall(output[:16000]):
@@ -251,6 +273,17 @@ def blocked(runtime, gate, operation):
     )
 
 
+def attach_literal_gate_receipt(gate, argv, metadata):
+    """Record the host-executed validator, not a shell pipeline's tail status."""
+    sandbox = metadata.get("sandbox") or {}
+    if (sandbox.get("strong") is True and sandbox.get("network_isolated") is True
+            and type(metadata.get("returncode")) is int and metadata["returncode"] == 0
+            and metadata.get("timed_out") is False and metadata.get("cancelled") is False):
+        metadata["literal_validation_receipt"] = {
+            "argv": list(argv), "step": gate.step, "state": "OUTCOME_SUPPORTED",
+        }
+
+
 def offer(runtime, gate, result, turn_id):
     """Attach one persistent approval without another model request."""
     data = result.data if isinstance(result.data, dict) else {}
@@ -262,12 +295,12 @@ def offer(runtime, gate, result, turn_id):
         or sandbox.get("strong") is not True or sandbox.get("network_isolated") is not True
     ):
         return result
+    output = f"{data.get('stderr', '')}\n{data.get('stdout', '')}" if data else str(result.data or "")
     plan = {
         "toolchain": gate.toolchain, "project": gate.project, "cwd": ".", "cache": gate.cache,
-        "argv": list(gate.argv), "network": True, "offline_argv": list(gate.offline_argv),
+        "argv": list(_maven_download_argv(gate, output)), "network": True, "offline_argv": list(gate.offline_argv),
         "input_hash": gate.input_hash, "turn_id": turn_id,
     }
-    output = f"{data.get('stderr', '')}\n{data.get('stdout', '')}" if data else str(result.data or "")
     artifacts = _artifact_paths(gate.cache, output) if gate.toolchain == "maven" else []
     record = {
         "plan": plan, "failure_kind": meta["failure_kind"],
@@ -359,17 +392,23 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
         try:
             if failure and _dependency_blocker(failure[0]):
                 artifacts = _artifact_paths(gate.cache, raw_output) if gate.toolchain == "maven" else []
-                updated = {
-                    **record, "artifacts": _artifact_stamp(gate.workspace, artifacts),
-                    "cache_generation": _cache_generation(gate),
-                }
-                runtime.state.set(gate.key, updated, ttl_seconds=86400, expected_value=record)
+                if (gate.toolchain == "maven" and artifacts
+                        and set(artifacts) - set(record.get("artifacts", {}))):
+                    # The previous download made progress; a later turn may
+                    # request a NEW exact approval for the newly missing artifact.
+                    runtime.state.delete(gate.key)
+                else:
+                    updated = {
+                        **record, "artifacts": _artifact_stamp(gate.workspace, artifacts),
+                        "cache_generation": _cache_generation(gate),
+                    }
+                    runtime.state.set(gate.key, updated, ttl_seconds=86400, expected_value=record)
             else:
                 runtime.state.delete(gate.key)
         except (ValueError, sqlite3.Error):
             pass
     receipt = {
-        "source": "toolchain_recovery_gate" if gate.toolchain == "python" else "registered_project_gate",
+        "source": "toolchain_recovery_gate" if gate.toolchain == "python" or gate.step == "java.selected_tests" else "registered_project_gate",
         "step": gate.step, "argv": args["offline_argv"],
         "state": "OUTCOME_SUPPORTED" if ok else "EXERCISED" if _receipt(verified, isolated=True) else "UNOBSERVED",
     }

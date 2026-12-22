@@ -78,3 +78,13 @@ Onde não houver receita compatível, o KITT reporta o pré-requisito ausente em
 de repetir a tentativa, baixar executáveis arbitrários ou reclassificar o erro
 como defeito de código. A autorização de preparação exige terminal interativo;
 transporte não interativo não concede essa capacidade.
+
+A recuperação também reconhece o sufixo literal de apresentação
+`2>&1 | tail -N` nos comandos elegíveis: o host executa o validador diretamente
+e usa seu código de saída real. Para Maven, um artefato único explicitamente
+reportado como ausente (inclusive providers carregados dinamicamente pelo
+Surefire) é proposto para resolução por `dependency:get`, com coordenadas
+exatas exibidas na aprovação. Seletores de teste são preservados; flags que
+permitem ocultar a ausência de testes não são receitas de verificação.
+Nunca fabrique dependências: cópias/renomeações literais em caches conhecidos
+são rejeitadas; o gerenciador de pacotes permanece responsável pela integridade.

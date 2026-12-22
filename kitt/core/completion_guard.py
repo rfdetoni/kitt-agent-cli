@@ -359,6 +359,10 @@ class _ProgressAwareExecutionLedger:
         validation = validation_entry[0] if validation_entry else None
         validation_scope = validation_entry[1] if validation_entry else None
         validation_ambiguous = validation_entry[2] if validation_entry else False
+        if validation_ambiguous and event.success:
+            literal = (event.metadata or {}).get("literal_validation_receipt")
+            if isinstance(literal, dict) and literal.get("state") == "OUTCOME_SUPPORTED":
+                validation_ambiguous = False
         if validation_entry and validation_entry[3]:
             receipt = (event.metadata or {}).get("project_verification")
             validation_ambiguous = not (

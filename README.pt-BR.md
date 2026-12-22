@@ -1,4 +1,4 @@
-# K.I.T.T. Agent CLI 2.7.2
+# K.I.T.T. Agent CLI 2.7.3
 
 Veja o [guia de instalação e uso](README.md) e o [histórico da versão](CHANGELOG.md#270--verified-small-model-autonomy).
 

@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.7.3 — preserve dependency integrity and validation receipts
+
+- Recognize bounded output-only validation pipelines and execute the validator directly to retain its real exit status.
+- Preserve selected Maven test scopes and request exact unresolved dynamic artifacts with one-use approval.
+- Detect known offline dependency failures even when a shell masks its exit code; reject literal dependency-cache copies/renames instead of fabricating artifacts.
+- Clarify portable shell working-directory and dependency recovery behavior.
+
 ## 2.7.2 — governed toolchain recovery
 
 - Recover known dependency-cache and toolchain blockers without asking the model to repeat unchanged commands.

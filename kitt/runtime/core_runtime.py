@@ -843,8 +843,10 @@ class SafeRuntime:
                     result.success = False
                     result.error = "Project verification lacks an isolated process receipt"
             if recovery_gate is not None and not result.requires_approval:
-                from kitt.runtime.toolchain_recovery import offer
+                from kitt.runtime.toolchain_recovery import attach_literal_gate_receipt, offer
 
+                if result.success and approval_grant is None:
+                    attach_literal_gate_receipt(recovery_gate, args["argv"], result.metadata)
                 result = offer(self, recovery_gate, result, turn_id)
             if op == "repo.search":
                 result = apply_progressive_search_view(
@@ -1186,7 +1188,7 @@ class SafeRuntime:
         """Execute model-selected commands ONLY through the trusted sandbox broker."""
         from kitt.core.execution_budget import ExecutionBudgetExceeded
         from kitt.domain.maven import sandbox_home_cache_blocker
-        from kitt.domain.toolchain_recovery import classify_toolchain_failure
+        from kitt.domain.toolchain_recovery import classify_toolchain_failure, manual_cache_mutation
         from kitt.security.execution_sandbox import SandboxUnavailable
         from kitt.security.toolchain_profile import MavenSettingsPreparationDenied
 
@@ -1203,6 +1205,13 @@ class SafeRuntime:
         shell_session = args.get("shell_session", False)
         if type(shell_session) is not bool or (shell_session and (len(argv) != 3 or argv[:2] != ["sh", "-c"])):
             return SafeRuntimeResult(False, "sandbox.run", error="shell_session requires argv ['sh', '-c', script]")
+        if manual_cache_mutation(argv):
+            return SafeRuntimeResult(
+                False, "sandbox.run",
+                error="Do not copy, rename or fabricate dependency cache artifacts. Use the package manager "
+                      "with operator-approved provisioning, then repeat the original validation offline.",
+                metadata={"failure_kind": "DEPENDENCY_CACHE_MUTATION_DENIED", "retry_same_command": False},
+            )
         playbook_retry = None
         try:
             timeout = int(args.get("timeout_seconds", 120))
@@ -1312,7 +1321,7 @@ class SafeRuntime:
                 "The shell exited with code 0, but this command can mask build/test failures. "
                 "Run the validation command alone to record its actual exit status."
             )
-        if not success and result.returncode != 0:
+        if not success and not result.timed_out and not result.cancelled:
             raw_output = f"{result.stdout or ''}\n{result.stderr or ''}"
             host_home = str(getattr(getattr(runner, "sandbox", None), "home", ""))
             blocker = classify_toolchain_failure(

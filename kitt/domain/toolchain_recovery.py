@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -14,6 +15,11 @@ WORKSPACE_CACHE_DIR = ".kitt-toolchain-cache"
 _MAVEN_REPOSITORY = "-Dmaven.repo.local="
 _MAVEN_WARM = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:go-offline"
 _PLAIN_SHELL = re.compile(r"[A-Za-z0-9_./=:@+, \t-]+")
+_OUTPUT_TAIL = re.compile(r"[ \t]+2>&1[ \t]*\|[ \t]*tail[ \t]+(?:-[0-9]{1,4}|-n[ \t]+[0-9]{1,4})$")
+_MAVEN_TEST = re.compile(r"-Dtest=[A-Za-z0-9_.$-]{1,160}(?:,[A-Za-z0-9_.$-]{1,160})*")
+_CACHE_SEGMENTS = frozenset({
+    ".mvn-local", ".kitt-maven-cache", WORKSPACE_CACHE_DIR, "node_modules", ".venv", ".m2",
+})
 _TERMINAL_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _EXEC_FAILURE = re.compile(
     r"(?:execvp\s+[^\s:]+:\s*(?:no such file or directory|permission denied)"
@@ -62,9 +68,10 @@ def _literal_command(argv: Sequence[str]) -> tuple[str, ...]:
         return ()
     script = shell_command_script(argv)
     if script is not None:
-        # A trailing status-preserving stderr redirect is safe, unlike a shell
-        # pipeline, expansion, directory change, env assignment or sequence.
-        script = re.sub(r"[ \t]+2>&1$", "", script.strip(" \t"))
+        # Ignore only a literal output-only tail; the recovery gate runs the
+        # original validator directly and obtains its real exit status.
+        script = _OUTPUT_TAIL.sub("", script.strip(" \t"))
+        script = re.sub(r"[ \t]+2>&1$", "", script)
         if not _PLAIN_SHELL.fullmatch(script):
             return ()
         argv = script.split()
@@ -81,7 +88,7 @@ def _basename(executable: str) -> str:
 
 
 def literal_validation_command(argv: Sequence[str]) -> tuple[str, tuple[str, ...]] | None:
-    """Identify a bounded literal tool invocation, never reconstruct shell code."""
+    """Identify a bounded literal tool invocation with optional output-only tail."""
     literal = _literal_command(argv)
     if literal and (family := _TOOLCHAINS.get(_basename(literal[0]))):
         return family, literal
@@ -181,6 +188,16 @@ def classify_toolchain_failure(
 def _maven_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> RecoveryRecipe | None:
     if argv[0] not in {"mvn", "mvnw", "./mvnw"}:
         return None
+    # Accept the exact single-project selector used by Maven; retain test selectors
+    # and never accept flags that allow missing tests to be reported as success.
+    if argv.count("-pl") == 1:
+        index = argv.index("-pl")
+        if argv[index + 1:index + 2] != (".",):
+            return None
+        argv = (*argv[:index], *argv[index + 2:])
+    tests = tuple(arg for arg in argv[1:] if _MAVEN_TEST.fullmatch(arg))
+    if len(tests) > 1:
+        return None
     phases = [arg for arg in argv[1:] if arg in {"test", "compile"}]
     repo_flags = [arg for arg in argv[1:] if arg.startswith(_MAVEN_REPOSITORY)]
     skip = "-DskipTests" in argv[1:]
@@ -188,10 +205,11 @@ def _maven_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> R
         return None
     phase = phases[0]
     cache = repo_flags[0].removeprefix(_MAVEN_REPOSITORY) if repo_flags else f"{MAVEN_CACHE_DIR}/repository"
-    if phase == "test" and skip or cache not in {f"{MAVEN_CACHE_DIR}/repository", ".mvn-local/repo"}:
+    if ((phase == "test" and skip) or (phase != "test" and tests)
+            or cache not in {f"{MAVEN_CACHE_DIR}/repository", ".mvn-local/repo"}):
         return None
     if set(argv[1:]) - {
-        phase, *repo_flags, "-DskipTests", "-o", "--offline", "-q", "--quiet", "-B", "--batch-mode", "-ntp",
+        phase, *repo_flags, *tests, "-DskipTests", "-o", "--offline", "-q", "--quiet", "-B", "--batch-mode", "-ntp", "--no-transfer-progress",
     }:
         return None
     project = "pom.xml"
@@ -209,8 +227,8 @@ def _maven_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> R
     repo = _MAVEN_REPOSITORY + cache
     return RecoveryRecipe(
         "maven", project, cache, ("mvn", "-B", "-ntp", repo, _MAVEN_WARM),
-        (offline_tool, "-o", "-q", repo, *(("-DskipTests",) if skip else ()), phase),
-        tuple(required), "java.tests" if phase == "test" else "java.compile",
+        (offline_tool, "-o", "-q", repo, *tests, *(("-DskipTests",) if skip else ()), phase),
+        tuple(required), "java.selected_tests" if tests else "java.tests" if phase == "test" else "java.compile",
     )
 
 
@@ -289,3 +307,44 @@ def recovery_recipe(argv: Sequence[str], *, is_regular: Callable[[str], bool]) -
     family, literal = command
     select = {"maven": _maven_recipe, "npm": _npm_recipe, "cargo": _cargo_recipe, "python": _python_recipe}.get(family)
     return select(literal, is_regular) if select is not None else None
+
+
+def manual_cache_mutation(argv: Sequence[str]) -> bool:
+    """Prevent literal file-copy/rename shortcuts into dependency caches.
+
+    This is a correctness guard for model-generated commands, not a sandbox.
+    Package managers remain responsible for cache writes and integrity.
+    """
+    script = shell_command_script(argv)
+    if script is None:
+        segments = [list(argv)]
+    else:
+        if any(marker in script for marker in ("<<", "\n", "\r")):
+            return False
+        try:
+            lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            segments, segment = [], []
+            for word in lexer:
+                if word in {";", "&&", "||", "|", "&"}:
+                    segments.append(segment)
+                    segment = []
+                else:
+                    segment.append(word)
+            segments.append(segment)
+        except ValueError:
+            return False
+    for words in segments:
+        if len(words) < 3 or _basename(words[0]) not in {"cp", "mv", "ln", "install"}:
+            continue
+        stop = next((i for i, word in enumerate(words) if word in {">", ">>", "<", ">&"}), len(words))
+        paths = [word for word in words[1:stop] if not word.startswith("-")]
+        if stop != len(words) and paths and paths[-1] in {"0", "1", "2"}:
+            paths.pop()
+        # Be conservative about literal dependency artifacts, without denying
+        # ordinary project source edits or package-manager operations.
+        if len(paths) >= 2 and any(
+            part.casefold() in _CACHE_SEGMENTS for part in paths[-1].replace("\\", "/").split("/")
+        ):
+            return True
+    return False

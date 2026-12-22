@@ -263,7 +263,17 @@ class RunCommandHandler:
             return ToolResult(False, "", "process.run timeout_seconds must be an integer.")
         timeout_seconds = max(PROCESS_MIN_TIMEOUT_SECONDS, min(timeout_seconds, PROCESS_MAX_TIMEOUT_SECONDS))
 
-        from kitt.runtime.toolchain_recovery import blocked, candidate, context_for_tool, effective_args, offer
+        from kitt.domain.toolchain_recovery import manual_cache_mutation
+        from kitt.runtime.toolchain_recovery import (
+            attach_literal_gate_receipt, blocked, candidate, context_for_tool, effective_args, offer,
+        )
+
+        if ctx.origin == "MODEL" and manual_cache_mutation(argv):
+            return ToolResult(
+                False, "", "Do not copy, rename or fabricate dependency cache artifacts; provision using "
+                "the package manager with approval.",
+                metadata={"failure_kind": "DEPENDENCY_CACHE_MUTATION_DENIED", "retry_same_command": False},
+            )
 
         recovery = context_for_tool(ctx)
         gate = candidate(recovery, args, ctx.security_context) if recovery is not None else None
@@ -359,7 +369,10 @@ class RunCommandHandler:
             command_error = f"Command exited with code {result.returncode}"
         else:
             command_error = None
-        if not result.timed_out and not result.cancelled and result.returncode:
+        if not command_error and is_validation_process(argv) and validation_status_is_ambiguous(argv):
+            command_error = "Validation exit status is unconfirmed; execute the validator alone."
+            metadata.update(failure_kind="VALIDATION_STATUS_UNCONFIRMED", retry_same_command=False)
+        if not result.timed_out and not result.cancelled and command_error:
             from kitt.domain.toolchain_recovery import classify_toolchain_failure
 
             blocker = classify_toolchain_failure(
@@ -370,6 +383,8 @@ class RunCommandHandler:
                 kind, hint = blocker
                 metadata.update(failure_kind=kind, remediation_hint=hint, retry_same_command=False)
                 command_error += ". " + hint
+        if gate is not None and not command_error and ctx.approval_grant is None:
+            attach_literal_gate_receipt(gate, argv, metadata)
         if gate is not None and command_error:
             from kitt.runtime.models import SafeRuntimeResult
 
@@ -385,9 +400,7 @@ class RunCommandHandler:
                 })
         return ToolResult(
             success=(
-                result.returncode == 0
-                and not result.timed_out
-                and not result.cancelled
+                command_error is None
             ),
             output=output,
             error=command_error,

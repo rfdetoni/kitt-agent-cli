@@ -84,8 +84,8 @@ def _call(runtime, sec, raw, *, operation="sandbox.run", grant=None, approval_id
     )
 
 
-def _from_model(runtime, sec, *, name="kitt_runtime"):
-    raw = {"argv": ["sh", "-c", f"./mvnw test {_MAVEN_ARG} -q"], "shell_session": True}
+def _from_model(runtime, sec, *, name="kitt_runtime", raw=None):
+    raw = raw or {"argv": ["sh", "-c", f"./mvnw test {_MAVEN_ARG} -q"], "shell_session": True}
     args = raw if name == "run_command" else {"operation": "process.run", "arguments": raw}
     cmd = TurnCommand(
         conversation_id=sec.conversation_id, prompt="run project tests",
@@ -205,3 +205,49 @@ def test_unknown_missing_executable_returns_nonretryable_without_network(workspa
     assert result.metadata["failure_kind"] == "TOOLCHAIN_EXECUTABLE_UNAVAILABLE"
     assert result.metadata["retry_same_command"] is False
     assert len(calls) == 1 and calls[0][1]["sandbox_profile"] == "workspace-write"
+
+
+def test_dynamic_provider_exact_download_approval_and_real_status(workspace, monkeypatch):
+    runtime, sec, calls, jar = workspace
+    failure = (
+        "[ERROR] The following artifacts could not be resolved: "
+        "org.apache.maven.surefire:surefire-junit-platform:jar:3.5.6 (absent): "
+        "Cannot access central in offline mode (Maven)"
+    )
+    def worker(argv, **options):
+        calls.append((tuple(argv), options))
+        online = options["sandbox_profile"] == "workspace-write+network"
+        if online:
+            assert argv[-2:] == [
+                "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get",
+                "-Dartifact=org.apache.maven.surefire:surefire-junit-platform:3.5.6:jar",
+            ]
+            jar.write_bytes(b"fixture")
+        return ProcessResult(
+            list(argv), 0 if online or jar.exists() else 1, "", "" if online or jar.exists() else failure, 1,
+            sandbox_profile=options["sandbox_profile"], sandbox_backend="bubblewrap",
+            sandbox_strong=True, sandbox_network_isolated=not online,
+        )
+
+    monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
+    raw = {"argv": ["sh", "-c", f"mvn test -Dtest=CnpjValidatorTest {_MAVEN_ARG} -q 2>&1 | tail -30"], "shell_session": True}
+    approval = _from_model(runtime, sec, raw=raw)
+    plan = approval.args
+    assert plan["argv"][-1] == "-Dartifact=org.apache.maven.surefire:surefire-junit-platform:3.5.6:jar"
+    assert calls[0][0] == ("mvn", "-o", "-q", _MAVEN_ARG, "-Dtest=CnpjValidatorTest", "test")
+    assert plan["offline_argv"] == list(calls[0][0])
+    assert len(calls) == 1
+    # Cache corruption is blocked before a process can run.
+    copy = _call(runtime, sec, {"argv": ["sh", "-c", "cp a.jar .mvn-local/repo/fake.jar"]})
+    assert not copy.success and copy.metadata["failure_kind"] == "DEPENDENCY_CACHE_MUTATION_DENIED"
+    assert len(calls) == 1
+
+    grant = runtime.approval.issue_grant(
+        sec.turn_id, sec.conversation_id, sec.workspace_id, approval.action_hash,
+        approval_id=approval.approval_request_id,
+    )
+    assert grant is not None
+    with patch.object(runtime.processor, "_stream_execution_response", side_effect=AssertionError("no model call on resume")):
+        events = list(runtime.processor.continue_turn(sec.turn_id, grant))
+    assert any(isinstance(event, TurnCompleted) and "offline check passed" in event.response for event in events)
+    assert len(calls) == 3 and calls[0][0] == calls[2][0]
