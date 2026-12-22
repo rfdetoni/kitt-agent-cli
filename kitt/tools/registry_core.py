@@ -907,8 +907,19 @@ class ToolRegistry:
         origin: str = "MODEL",
         security_context=None,
         automatic_budget_reserved: bool = False,
+        verified_content_hash: str | None = None,
     ) -> ToolResult:
         args = args or {}
+        if verified_content_hash is not None and (
+            tool_name != "write_file" or origin != "SCHEDULE"
+            or getattr(security_context, "principal_type", None) != "GOAL"
+            or not getattr(security_context, "fencing_token", None)
+            or not getattr(security_context, "fencing_owner_id", None)
+            or not re.fullmatch(r"[0-9a-f]{64}", str(args.get("expected_content_hash") or ""))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(verified_content_hash))
+            or grant is not None
+        ):
+            return ToolResult(False, "", "Verified write requires a fenced goal and original hash.")
         if workspace_id == "default_ws" and self.workspace_id:
             workspace_id = self.workspace_id
 
@@ -956,6 +967,8 @@ class ToolRegistry:
             try:
                 target = requested_external_file(self.root_path, args.get("path"))
                 if target is not None:
+                    if verified_content_hash is not None:
+                        return ToolResult(False, "", "Verified write must stay inside the workspace.")
                     self._validate_goal_fence(security_context, allow_waiting_approval=grant is not None)
                     return execute_external_file(
                         self, tool_name, target, args, context=security_context, grant=grant,
@@ -1051,6 +1064,7 @@ class ToolRegistry:
         # let the nested ToolRegistry invocation perform the authoritative
         # validate-and-consume exactly once.
         delegated_runtime_grant = False
+        structural_runtime_grant = False
         if grant is not None and tool_name == "kitt_runtime":
             runtime_operation = str(args.get("operation") or "")
             runtime_args = args.get("arguments")
@@ -1063,6 +1077,10 @@ class ToolRegistry:
                     if runtime_spec is not None
                     else None
                 )
+                if runtime_spec is not None and runtime_operation == "repo.edit_symbol":
+                    # This host action is not delegated to a raw write. Its
+                    # runtime executor consumes the exact write-policy grant.
+                    delegated_tool = runtime_spec.policy_tool_action
                 if delegated_tool:
                     delegated_hash = self.policy.generate_action_hash(
                         delegated_tool, runtime_args
@@ -1079,6 +1097,7 @@ class ToolRegistry:
                             or grant.approval_id == expected_approval_id
                         )
                     )
+                    structural_runtime_grant = delegated_runtime_grant and runtime_operation == "repo.edit_symbol"
                     if not delegated_runtime_grant:
                         return ToolResult(
                             False,
@@ -1281,7 +1300,7 @@ class ToolRegistry:
         try:
             self._validate_goal_fence(
                 security_context,
-                allow_waiting_approval=approval_validated,
+                allow_waiting_approval=approval_validated or structural_runtime_grant,
             )
         except PermissionError as exc:
             return ToolResult(False, "", str(exc))
@@ -1310,6 +1329,7 @@ class ToolRegistry:
             security_context=security_context,
             approval_grant=grant,
             expected_approval_id=expected_approval_id,
+            verified_content_hash=verified_content_hash,
         )
         handler = self._handlers.get(tool_name)
         if not handler:

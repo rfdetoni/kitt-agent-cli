@@ -203,6 +203,44 @@ def test_composite_patch_preserves_approval_preconditions(
     assert path.read_text() == ("changed\n" if changed_while_waiting else "after\n")
 
 
+@pytest.mark.parametrize("changed_while_waiting", [False, True])
+def test_structural_edit_resumes_approved_symbol_in_fenced_goal(model_goal, tmp_path, changed_while_waiting):
+    runtime, goal, security = model_goal
+    security = replace(security, capabilities=security.capabilities | {CAP_REPO_WRITE})
+    path = tmp_path / "sample.py"
+    original = "def sample():\n    return 1\n"
+    path.write_text(original)
+    args = {
+        "symbol_id": "sample.py::sample", "action": "replace_text",
+        "search": "return 1", "replacement": "return 2",
+    }
+    events = model_process_call(runtime, security, args, "repo.edit_symbol")
+    approval = next(event for event in events if isinstance(event, ApprovalRequired))
+    action = runtime.history.repo.get_valid_pending_action(f"pa_{security.turn_id}", security.workspace_id)
+    assert action.tool_name == "kitt_runtime"
+    assert action.affected_paths == ["sample.py"]
+    assert action.normalized_args == {"operation": "repo.edit_symbol", "arguments": approval.args}
+    assert action.before_hashes == {"sample.py": approval.args["expected_file_hash"]}
+    assert approval.tool_name == "write_file"
+    if changed_while_waiting:
+        path.write_text(original + "\n# external edit\n")
+    with runtime.database.get_connection() as connection:
+        connection.execute(
+            "UPDATE goals SET state='WAITING_APPROVAL',lease_id=NULL,lease_owner_id=NULL,"
+            "lease_expires_at=NULL WHERE id=?",
+            (goal.id,),
+        )
+    grant = runtime.approval.issue_grant(
+        security.turn_id, security.conversation_id, security.workspace_id,
+        action.action_hash, approval_id=approval.approval_request_id,
+    )
+    resolution = resolve_goal_approval(runtime, grant)
+    assert resolution.success != changed_while_waiting, resolution.error
+    expected = original + "\n# external edit\n" if changed_while_waiting else original.replace("1", "2")
+    assert path.read_text() == expected
+    assert runtime.approval.is_nonce_used(grant.nonce) != changed_while_waiting
+
+
 @pytest.mark.parametrize("remember_scope", [None, "session", "workspace"])
 def test_model_pending_action_resumes_same_fenced_goal(model_goal, tmp_path, remember_scope, monkeypatch):
     runtime, goal, security = model_goal

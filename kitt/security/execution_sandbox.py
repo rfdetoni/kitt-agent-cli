@@ -115,6 +115,7 @@ class ExecutionSandbox:
         landlock_abi: int | None = None,
         auto_detect: bool = True,
         home_dir: str | Path | None = None,
+        local_workers_only: bool = False,
     ):
         self.root = Path(root_dir).expanduser().resolve()
         self.home = (
@@ -126,6 +127,7 @@ class ExecutionSandbox:
         self._bwrap_version_override = bwrap_version
         self._landlock_abi_override = landlock_abi
         self._auto_detect = bool(auto_detect)
+        self._local_workers_only = bool(local_workers_only)
         self._bwrap_cache: dict[
             bool, tuple[float, tuple[str, tuple[int, int, int]] | None, list[str]]
         ] = {}
@@ -286,6 +288,8 @@ class ExecutionSandbox:
 
     def _probe_broker(self) -> str | None:
         """A healthy Unix-socket broker is a separate trusted sandbox backend."""
+        if self._local_workers_only:
+            return None
         if time.monotonic() < self._broker_cache_until:
             return self._broker_cache
         self._broker_cache_until = time.monotonic() + 3
@@ -339,6 +343,8 @@ class ExecutionSandbox:
         No downloads or container execution occur during capability detection.
         The daemon is contacted by this trusted host broker, never by the agent.
         """
+        if self._local_workers_only:
+            return None
         if self._docker_cache is not False and time.monotonic() < self._docker_cache_until:
             return self._docker_cache
         self._docker_cache = None

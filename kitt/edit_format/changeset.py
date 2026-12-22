@@ -291,6 +291,7 @@ class ChangeSetTracker:
                 snap.content,
                 expected_exists=post_exists,
                 expected_sha256=post_hash if post_exists else None,
+                preserve_mode=True,
             )
         elif post_exists:
             fs.unlink(rel, expected_exists=True, expected_sha256=post_hash)
@@ -312,6 +313,7 @@ class ChangeSetTracker:
                     post_content,
                     expected_exists=True,
                     expected_sha256=pre_hash,
+                    preserve_mode=True,
                 )
             else:
                 fs.atomic_write(rel, post_content, expected_exists=False)

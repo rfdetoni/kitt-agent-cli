@@ -89,6 +89,32 @@ class Tests(unittest.TestCase):
 }
 
 
+# Extended fixtures stress exact symbol scope and dependency impact, while the
+# default panel remains the existing three short tasks for historical A/B.
+EXTENDED_SCENARIOS = {
+    "structural": Scenario(
+        "In billing.py, modify only Invoice.total so it multiplies unit_price by quantity. "
+        "Do not change Credit.total (it deliberately adds the inputs). Preserve both signatures.",
+        {
+            "billing.py": "class Invoice:\n    def total(self, unit_price, quantity):\n        return unit_price + quantity\n\nclass Credit:\n    def total(self, unit_price, quantity):\n        return unit_price + quantity\n",
+            "test_billing.py": "import unittest\nfrom billing import Invoice, Credit\nclass Tests(unittest.TestCase):\n    def test_invoice(self): self.assertEqual(Invoice().total(7, 3), 21)\n    def test_credit(self): self.assertEqual(Credit().total(7, 3), 10)\n",
+        },
+    ),
+    "impact": Scenario(
+        "Fix tax.py so tax_cents returns 5 percent of amount_cents, rounded down to integer cents. "
+        "The invoice module consumes the result. Leave discount.py unchanged.",
+        {
+            "tax.py": "def tax_cents(amount_cents):\n    return amount_cents // 2\n",
+            "invoice.py": "from tax import tax_cents\ndef total(amount_cents):\n    return amount_cents + tax_cents(amount_cents)\n",
+            "discount.py": "def discount_cents(amount):\n    return amount // 10\n",
+            "test_invoice.py": "import unittest\nfrom invoice import total\nfrom tax import tax_cents\nclass Tests(unittest.TestCase):\n    def test_total(self): self.assertEqual(total(1000), 1050)\n    def test_round(self): self.assertEqual(tax_cents(101), 5)\n",
+            "test_discount.py": "import unittest\nfrom discount import discount_cents\nclass Tests(unittest.TestCase):\n    def test_discount(self): self.assertEqual(discount_cents(1000), 100)\n",
+        },
+        verify_before_final=True,
+    ),
+}
+
+
 def loopback_endpoint(raw: str) -> str:
     parsed = urllib.parse.urlsplit(raw)
     if (
@@ -127,8 +153,10 @@ class SingleModelTransport:
         raise RuntimeError("Benchmark blocked an off-profile provider request")
 
 
-def run(endpoint: str, model: str, context_window: int, only: str | None = None) -> dict:
+def run(endpoint: str, model: str, context_window: int, only: str | None = None, *, repeats: int = 1, extended: bool = False) -> dict:
     endpoint = loopback_endpoint(endpoint)
+    if type(repeats) is not int or not 1 <= repeats <= 20:
+        raise ValueError("1..20 repeats required")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", model):
         raise ValueError("Pass the exact model ID advertised by the local server")
     transport = SingleModelTransport(endpoint, model)
@@ -150,6 +178,7 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None)
             raise RuntimeError("Benchmark blocked an off-profile model client")
         return chat_stream(client, *args, **kwargs)
 
+    scenarios = {**SCENARIOS, **EXTENDED_SCENARIOS} if extended or only in EXTENDED_SCENARIOS else SCENARIOS
     rows = []
     with tempfile.TemporaryDirectory(prefix="kitt-small-model-e2e-") as private, patch.dict(
         os.environ,
@@ -173,35 +202,41 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None)
         )
         retry = RetryPolicy(RetryConfig(max_retries=0))
         with LLMClient(profile, endpoint_policy=trust, retry_policy=retry) as client:
-            for name, case in SCENARIOS.items():
-                if only and name != only:
-                    continue
-                started = transport.calls
-                rejected = transport.rejected
-                result = run_coding_trial(
-                    client, case.fixture, case.prompt, "Inspect the sources and make a minimal change.",
-                    verify_before_final=case.verify_before_final,
-                )
-                calls = transport.calls - started
-                off_profile = transport.rejected - rejected
-                passed = result["validation_ok"] and calls > 0 and off_profile == 0
-                rows.append({
-                    "scenario": name,
-                    "passed": passed,
-                    "wire_model_calls": calls,
-                    "runtime_direct_model_calls": result["model_calls"],
-                    "blocked_off_profile_requests": off_profile,
-                    "duration_ms": result["duration_ms"],
-                    "measured_prompt_tokens": result["measured_prompt_tokens"],
-                    "measured_completion_tokens": result["measured_completion_tokens"],
-                    "unchanged_tests": result["unchanged_tests"],
-                    "terminal_event": result["terminal_event"],
-                    "host_feedback_checks": result["completion_validation_runs"],
-                    "recovery_observed": passed and result["completion_validation_runs"] > 1,
-                    "fixture_sha256": result["fixture_sha256"],
-                })
+            for repetition in range(repeats):
+                for name, case in scenarios.items():
+                    if only and name != only:
+                        continue
+                    started = transport.calls
+                    rejected = transport.rejected
+                    result = run_coding_trial(
+                        client, case.fixture, case.prompt, "Inspect the sources and make a minimal change.",
+                        verify_before_final=case.verify_before_final,
+                    )
+                    calls = transport.calls - started
+                    off_profile = transport.rejected - rejected
+                    passed = result["validation_ok"] and calls > 0 and off_profile == 0
+                    rows.append({
+                        "scenario": name, "repetition": repetition + 1,
+                        "passed": passed,
+                        "wire_model_calls": calls,
+                        "runtime_direct_model_calls": result["model_calls"],
+                        "blocked_off_profile_requests": off_profile,
+                        "duration_ms": result["duration_ms"],
+                        "verified_wall_ms": result.get("verified_wall_ms"),
+                        "complete_measured_usage": bool(result.get("complete_measured_usage", False)),
+                        "validation_strong_network_isolated": bool(result.get("validation_strong_network_isolated", False)),
+                        "measured_prompt_tokens": result["measured_prompt_tokens"],
+                        "measured_completion_tokens": result["measured_completion_tokens"],
+                        "unchanged_tests": result["unchanged_tests"],
+                        "terminal_event": result["terminal_event"],
+                        "host_feedback_checks": result["completion_validation_runs"],
+                        "recovery_observed": passed and result["completion_validation_runs"] > 1,
+                        "fixture_sha256": result["fixture_sha256"],
+                        "trial_protocol_sha256": result.get("trial_protocol_sha256"),
+                    })
     return {
-        "mode": "live", "model": model, "context_window": context_window,
+        "benchmark_schema": "kitt-small-model/2", "mode": "live", "model": model,
+        "context_window": context_window, "repeats": repeats, "wire_format": "shell",
         "passed": bool(rows) and all(row["passed"] for row in rows),
         "completion_rate": sum(row["passed"] for row in rows) / len(rows) if rows else 0.0,
         "wire_model_calls": transport.calls, "scenarios": rows,
@@ -214,13 +249,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--base-url", default="http://127.0.0.1:8080/v1")
     parser.add_argument("--context-window", type=int, choices=(4096, 8192, 16384, 32768), default=8192)
-    parser.add_argument("--only", choices=tuple(SCENARIOS))
+    parser.add_argument("--only", choices=tuple({**SCENARIOS, **EXTENDED_SCENARIOS}))
+    parser.add_argument("--extended", action="store_true", help="Include exact symbol and dependency-impact fixtures")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--repeats", type=int, choices=range(1, 21), default=1)
+    parser.add_argument("--model-sha256", help="Operator-verified checkpoint SHA-256 (all shards if applicable)")
+    parser.add_argument("--environment-id", help="Same non-secret hardware/runtime/settings fingerprint for both arms")
+    parser.add_argument("--cache-condition", choices=("cold", "warm", "uncontrolled"), default="uncontrolled",
+                        help="Declared cache condition; benchmark does not reset the server")
     args = parser.parse_args(argv)
     if not args.live:
         parser.error("Pass --live to run against the selected endpoint")
     try:
-        report = run(args.base_url, args.model, args.context_window, args.only)
+        if args.model_sha256 and not re.fullmatch(r"[0-9a-f]{64}", args.model_sha256):
+            raise ValueError("model SHA-256 must be lowercase hexadecimal")
+        if args.environment_id and not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", args.environment_id):
+            raise ValueError("environment ID must be a short, non-secret identifier")
+        report = run(args.base_url, args.model, args.context_window, args.only, repeats=args.repeats, extended=args.extended)
+        report.update(model_sha256=args.model_sha256, environment_id=args.environment_id,
+                      cache_condition=args.cache_condition, identity_scope="operator_declared")
         encoded = json.dumps(report, indent=2) + "\n"
         if args.output is not None:
             atomic_write_secure(args.output, encoded)

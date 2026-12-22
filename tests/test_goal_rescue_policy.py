@@ -12,7 +12,8 @@ from kitt.core.turn_events import ToolCompleted
 from kitt.core.turn_command import execution_profile_id
 from kitt.domain.entities import ModelProfile
 from kitt.goals.models import ContractItem, Goal
-from kitt.goals.rescue import GoalRescue, RESCUE_PROFILE_ENV, classify_rescue_failure
+from kitt.domain.rescue_protocol import classify_rescue_failure
+from kitt.goals.rescue import GoalRescue, RESCUE_PROFILE_ENV
 from kitt.security.egress import EgressPolicy
 from kitt_protocol import ExecutionBudget
 

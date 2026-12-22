@@ -174,6 +174,11 @@ class SafeRuntimeHandler(ToolHandler):
             approval_payload = result.approval_payload or dict(operation_args)
             affected_paths: list[str] = []
             before_hashes: dict[str, Optional[str]] = {}
+            if operation == "repo.edit_symbol":
+                path = approval_payload.get("path")
+                if isinstance(path, str) and path:
+                    affected_paths = [path]
+                    before_hashes = {path: approval_payload.get("expected_file_hash")}
             if result.resume_tool_name == "apply_patch":
                 try:
                     affected_paths, before_hashes = self._patch_integrity_metadata(
@@ -209,7 +214,7 @@ class SafeRuntimeHandler(ToolHandler):
         }
         if result.success and operation == "repo.edit_symbol" and isinstance(result.data, dict):
             changed_path = str(result.data.get("path") or "").strip()
-            if changed_path:
+            if changed_path and result.data.get("changed"):
                 metadata["changed_paths"] = [changed_path]
         if result.success and operation.startswith("surface.") and isinstance(result.data, dict):
             if operation in {"surface.publish", "surface.patch", "surface.get"}:

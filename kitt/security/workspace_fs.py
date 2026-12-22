@@ -509,6 +509,7 @@ class WorkspaceFileSystem:
         expected_sha256: str | None = None,
         expected_exists: bool | None = None,
         max_bytes: int | None = None,
+        preserve_mode: bool = False,
     ) -> str:
         parts = self._normalize(rel)
         payload = content.encode("utf-8") if isinstance(content, str) else bytes(content)
@@ -615,14 +616,14 @@ class WorkspaceFileSystem:
 
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | int(getattr(os, "O_CLOEXEC", 0))
             temp_fd = os.open(temp_name, flags, 0o600, dir_fd=parent_fd)
-            if self._regular_file_owner is not None and current_st is not None:
-                os.fchmod(temp_fd, current_st.st_mode & 0o777)
             offset = 0
             while offset < len(payload):
                 written = os.write(temp_fd, payload[offset:])
                 if written <= 0:
                     raise OSError("Short workspace write")
                 offset += written
+            if (preserve_mode or self._regular_file_owner is not None) and current_st is not None:
+                os.fchmod(temp_fd, current_st.st_mode & 0o777)
             os.fsync(temp_fd)
             os.close(temp_fd)
             temp_fd = -1
@@ -642,6 +643,8 @@ class WorkspaceFileSystem:
                     raise ValueError("workspace target changed before write")
                 if (current_st.st_dev, current_st.st_ino) != (final_st.st_dev, final_st.st_ino):
                     raise ValueError("workspace target identity changed before write")
+                if preserve_mode and (current_st.st_mode & 0o777) != (final_st.st_mode & 0o777):
+                    raise ValueError("workspace target permissions changed before write")
                 if expected_sha256 is not None:
                     verify_fd = os.open(
                         name,

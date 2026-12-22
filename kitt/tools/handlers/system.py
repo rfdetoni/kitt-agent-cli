@@ -33,11 +33,15 @@ def _token_budget(args: Dict[str, Any], default: int) -> int:
 
 def _optimized_process_output(ctx: ToolContext, argv: list[str], result, token_budget: int):
     from kitt.runtime.output_retention import normalize_terminal_output
-    from kitt.validation.process_diagnostics import source_diagnostics
+    from kitt.validation.process_diagnostics import diagnostic_read_scope, source_diagnostics
 
     root = getattr(ctx.registry, "root_path", None)
     diagnostics = (
-        source_diagnostics(result.stdout, result.stderr, root)
+        source_diagnostics(
+            result.stdout, result.stderr, root,
+            repository_index=getattr(ctx.registry, "repository_index", None),
+            path_allowed=diagnostic_read_scope(ctx.registry, ctx.security_context),
+        )
         if root is not None and result.returncode and (result.stdout or result.stderr) else []
     )
     optimizer = getattr(ctx.registry, "output_optimizer", None)

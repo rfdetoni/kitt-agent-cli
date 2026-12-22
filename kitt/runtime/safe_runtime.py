@@ -12,6 +12,7 @@ from kitt.runtime.read_batch import execute_read_batch, POSITIONAL_DIGEST
 from kitt.runtime.argument_contracts import (
     LEAN_ARGUMENT_CONTRACTS,
     PUBLIC_WEB_ARGUMENT_CONTRACTS,
+    STRUCTURAL_EDIT_ARGUMENTS,
     LIST_DEFAULT_LIMIT,
     LIST_MAX_DEPTH,
     LIST_MAX_ENTRIES,
@@ -310,6 +311,8 @@ class SafeRuntime(_core.SafeRuntime):
                     else []
                 )
                 contract = LEAN_ARGUMENT_CONTRACTS.get(name) or PUBLIC_WEB_ARGUMENT_CONTRACTS.get(name)
+                if name == "repo.edit_symbol":
+                    contract = STRUCTURAL_EDIT_ARGUMENTS
                 if contract is not None:
                     arguments = deepcopy(contract)
                     schema_source = "runtime"

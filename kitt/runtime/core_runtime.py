@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, Optional, Set
 
 from kitt.context_engine.context_map import ContextMapBuilder
+from kitt.edit_format.transaction import workspace_mutation_lock
 from kitt.domain.entities import FileSnapshot
 from kitt.integrations.lsp import LanguageServerClient
 from kitt.runtime.argument_contracts import (
@@ -32,6 +33,7 @@ from kitt.runtime.progressive import apply_progressive_search_view
 from kitt.runtime.recipe_runtime import ReadOnlyRecipeService
 from kitt.runtime.retrieval_guard import RetrievalGuard
 from kitt.runtime.state import RuntimeStateStore
+from kitt.runtime.structural_edits import MAX_SOURCE_BYTES, checked_request, observe_symbol, plan_edit
 from kitt.runtime.workspace_review import WorkspaceReview
 from kitt.security.capabilities import (
     CAP_CONTROL_PLANE_WRITE,
@@ -40,6 +42,7 @@ from kitt.security.capabilities import (
     CAP_REPO_WRITE,
 )
 from kitt.security.control_plane import control_plane_paths, is_private_toolchain_path
+from kitt.security.path_policy import PathPolicy
 from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
 from kitt.security.workspace_scope import WorkspaceScopeRequired, check_requested_workspace_paths
 from kitt.tools.build_detector import BuildDetector
@@ -350,7 +353,7 @@ class SafeRuntime:
         if op == "repo.edit_symbol":
             try:
                 args = self._canonicalize_repo_edit_args(args, security_context)
-            except (KeyError, ValueError, RuntimeError, PermissionError) as exc:
+            except (KeyError, ValueError, RuntimeError, OSError) as exc:
                 return self._result(
                     start, SafeRuntimeResult(False, op, error=f"Structural edit preflight failed: {exc}")
                 )
@@ -645,6 +648,10 @@ class SafeRuntime:
                 if op == "computer.run":
                     # Remote execution always requires an exact, one-use user
                     # grant, even under allow-all or autonomous host policy.
+                    permission = "ASK"
+                if op == "repo.edit_symbol" and approval_grant is not None:
+                    # An explicit structural resume always consumes its exact
+                    # grant, including after the user remembers permission.
                     permission = "ASK"
                 if permission == "ASK" and approval_grant is None and op != "computer.run":
                     review_profile = (
@@ -2262,126 +2269,98 @@ class SafeRuntime:
             },
         )
 
+    def _assert_structural_path_allowed(self, fs, path, security_context) -> None:
+        self._assert_native_path_allowed(security_context, path)
+        policies = [self.registry.path_policy]
+        if not isinstance(policies[0], PathPolicy):
+            # Standalone registries also enforce the production sensitive-path policy.
+            policies.append(PathPolicy(self.root))
+        lexical = fs.absolute_lexical(path)
+        for policy in policies:
+            allowed, canonical, reason = policy.validate_path(path)
+            if not allowed:
+                raise PermissionError(reason or "Structural edit path denied")
+            if canonical != lexical:
+                raise PermissionError("Structural edits require a canonical, symlink-free path")
+
     def _canonicalize_repo_edit_args(self, args: dict, security_context) -> dict:
-        value = str(args.get("symbol_id", args.get("symbol", ""))).strip()
-        replacement = args.get("replacement")
-        if not value or not isinstance(replacement, str):
-            raise ValueError("symbol_id/symbol and replacement are required")
-        engine, found = self._resolve_native_symbol(value, security_context)
-        if engine is None or not found:
-            raise KeyError(f"symbol not found: {value}")
-        symbol = found["symbol"]
-        self._assert_native_path_allowed(security_context, symbol["path"])
-        expected = args.get("expected_hash")
-        if expected is not None and str(expected) != str(symbol["source_hash"]):
-            raise RuntimeError("optimistic edit conflict: supplied symbol hash is stale")
-        normalized = dict(args)
-        normalized["symbol_id"] = symbol["id"]
-        normalized["path"] = symbol["path"]
+        engine = getattr(self.registry, "native_engine", None)
+        if engine is None or security_context is None or getattr(self.registry, "policy", None) is None:
+            raise PermissionError("Structural edits require a workspace principal, symbol engine and policy")
+        fs = WorkspaceFileSystem(self.root, max_file_bytes=MAX_SOURCE_BYTES)
+        normalized = checked_request(fs, args)
+        path = normalized["path"]
+        self._assert_structural_path_allowed(fs, path, security_context)
+        before = fs.read(path)
+        symbol = observe_symbol(engine, normalized, before)
         normalized["expected_hash"] = symbol["source_hash"]
-        normalized.pop("symbol", None)
+        normalized["expected_file_hash"] = before.sha256
         return normalized
 
     def _op_repo_edit_symbol(self, args, turn_id, security_context):
-        symbol_id = str(args.get("symbol_id", "")).strip()
-        replacement = args.get("replacement")
-        expected_hash = str(args.get("expected_hash", "")).strip()
-        expected_path = str(args.get("path", "")).strip()
-        if not symbol_id or not isinstance(replacement, str) or not expected_hash:
-            return SafeRuntimeResult(False, "repo.edit_symbol", error="canonical structural edit arguments missing")
-        engine = getattr(self.registry, "native_engine", None) if self.registry else None
-        if engine is None:
-            return SafeRuntimeResult(False, "repo.edit_symbol", error="native code engine unavailable")
-        found = engine.read_symbol(symbol_id)
-        if not found:
-            return SafeRuntimeResult(False, "repo.edit_symbol", error=f"symbol no longer exists: {symbol_id}")
-        symbol = found["symbol"]
-        path = str(symbol["path"])
-        if expected_path and path != expected_path:
-            return SafeRuntimeResult(False, "repo.edit_symbol", error="structural edit target path changed after approval")
-        self._assert_native_path_allowed(security_context, path)
-        coordinator = getattr(self.registry, "coordinator", None) if self.registry else None
-        if coordinator is not None and security_context is not None and getattr(security_context, "principal_type", "") == "CHILD":
+        op = "repo.edit_symbol"
+        path = args["path"]
+        engine = self.registry.native_engine
+        fs = WorkspaceFileSystem(self.root, max_file_bytes=MAX_SOURCE_BYTES)
+
+        coordinator = getattr(self.registry, "coordinator", None)
+        if coordinator is not None and getattr(security_context, "principal_type", "") == "CHILD":
             coordinator.claim_symbol_for_edit(
-                symbol_id, security_context.principal_id,
-                str(args.get("intent", f"edit {symbol_id}")),
+                args["symbol_id"], security_context.principal_id,
+                args.get("intent", f"edit {args['symbol_id']}"),
             )
 
-        fs = WorkspaceFileSystem(self.root, max_file_bytes=DEFAULT_MAX_FILE_BYTES)
-        try:
-            before = fs.read(path, max_bytes=DEFAULT_MAX_FILE_BYTES)
-            before_text = before.content.decode("utf-8", errors="strict")
-        except Exception as exc:
-            return SafeRuntimeResult(False, "repo.edit_symbol", error=f"structural edit snapshot failed: {exc}")
-
-        result = engine.replace_symbol(
-            symbol_id, replacement, expected_hash=expected_hash,
-            validate_syntax=bool(args.get("validate_syntax", True)),
-        )
-        if not (self.registry and result.get("changed")):
-            return SafeRuntimeResult(True, "repo.edit_symbol", data=result)
-
-        formatting = self.registry.formatting_engine.format_paths([path]).get(path, {})
-        try:
-            final_data = fs.read(path, max_bytes=DEFAULT_MAX_FILE_BYTES)
-            final_text = final_data.content.decode("utf-8", errors="strict")
-        except Exception as exc:
-            return SafeRuntimeResult(False, "repo.edit_symbol", error=f"formatted structural edit could not be read: {exc}")
-
-        report = self.registry.post_edit_validator.validate_paths([path])
-        if not report.ok:
+        with workspace_mutation_lock(self.root):
+            self._assert_structural_path_allowed(fs, path, security_context)
+            before = fs.read(path)
+            symbol = observe_symbol(engine, args, before)
             try:
-                fs.atomic_write(
-                    path,
-                    before_text,
-                    expected_exists=True,
-                    expected_sha256=final_data.sha256,
-                    max_bytes=DEFAULT_MAX_FILE_BYTES,
-                )
-                self.registry._refresh_index([path])
-            except Exception as exc:
+                updated, result = plan_edit(path, before.content, symbol, args)
+            except SyntaxError as exc:
                 return SafeRuntimeResult(
-                    False,
-                    "repo.edit_symbol",
-                    error=f"Post-edit validation failed and rollback failed: {exc}",
+                    False, op, error=f"Structural edit syntax rejected at line {exc.lineno}: {exc.msg}",
                 )
-            failures = [
-                f"{item.path} [{item.validator}]: {item.message}"
-                for item in report.diagnostics if not item.ok
-            ]
-            return SafeRuntimeResult(
-                False,
-                "repo.edit_symbol",
-                error="Post-edit validation failed; structural edit was reverted. " + " | ".join(failures[:8]),
-                metadata={"post_edit_gate": report.as_dict(), "formatting": formatting},
-            )
+            if not result["changed"]:
+                return SafeRuntimeResult(True, op, data=result)
 
-        try:
-            changeset = self.registry.applier.tracker.record_changeset(
-                description=f"repo.edit_symbol {path}",
-                snapshots=[FileSnapshot(path, True, before_text)],
-                workspace_id=self.workspace_id,
-                conversation_id=self.conversation_id,
-                turn_id=turn_id,
-                post_hashes={path: final_data.sha256},
-                post_exists={path: True},
-                post_contents={path: final_text},
+            # Unlike a formatter, this commit changes only the selected
+            # region. Verify the full snapshot, not just the symbol hash.
+            digest = fs.atomic_write(
+                path, updated, expected_exists=True, expected_sha256=before.sha256,
+                preserve_mode=True,
             )
-        except Exception as exc:
             try:
-                fs.atomic_write(
-                    path,
-                    before_text,
-                    expected_exists=True,
-                    expected_sha256=final_data.sha256,
-                    max_bytes=DEFAULT_MAX_FILE_BYTES,
+                report = self.registry.post_edit_validator.validate_paths([path])
+                if not report.ok:
+                    failures = [item.message for item in report.diagnostics if not item.ok]
+                    raise RuntimeError("Post-edit validation failed: " + " | ".join(failures[:4])[:512])
+                if fs.read(path).sha256 != digest:
+                    raise RuntimeError("Structural edit changed during post-edit verification")
+                changeset = self.registry.applier.tracker.record_changeset(
+                    description=f"{op} {path}",
+                    snapshots=[FileSnapshot(path, True, before.content.decode("utf-8", "strict"))],
+                    workspace_id=self.workspace_id,
+                    conversation_id=self.conversation_id,
+                    turn_id=turn_id,
+                    post_hashes={path: digest},
+                    post_exists={path: True},
+                    post_contents={path: updated.decode("utf-8", "strict")},
                 )
-            except Exception:
-                pass
-            return SafeRuntimeResult(False, "repo.edit_symbol", error=f"Undo journal persistence failed: {exc}")
+            except Exception as exc:
+                try:
+                    fs.atomic_write(
+                        path, before.content, expected_exists=True, expected_sha256=digest,
+                        preserve_mode=True,
+                    )
+                except (OSError, ValueError) as rollback:
+                    self.registry._refresh_index([path])
+                    return SafeRuntimeResult(
+                        False, op, error=f"Structural edit failed; rollback refused: {exc}; {rollback}",
+                    )
+                self.registry._refresh_index([path])
+                return SafeRuntimeResult(False, op, error=f"Structural edit reverted: {exc}")
 
-        result["formatting"] = formatting
-        result["post_edit_gate"] = report.as_dict()
+        result["post_edit_gate"] = {"ok": report.ok, "checked": report.checked, "skipped": report.skipped}
         result["changeset_id"] = getattr(changeset, "id", None)
         self.registry._refresh_index([path])
         recorder = getattr(self.registry, "record_changed_paths", None)
@@ -2390,7 +2369,7 @@ class SafeRuntime:
                 conversation_id=self.conversation_id, turn_id=turn_id,
                 changed=[path], kind="native_symbol_edit",
             )
-        return SafeRuntimeResult(True, "repo.edit_symbol", data=result)
+        return SafeRuntimeResult(True, op, data=result)
 
     def _op_memory_correct(self, args):
         if not self.memory or not hasattr(self.memory, "remember_correction"):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kitt-agent-cli"
-version = "2.6.0"
+version = "2.7.0"
 description = "K.I.T.T. autonomous AI coding agent CLI"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -13,7 +13,7 @@ dependencies = [
     "prompt-toolkit>=3.0.52",
     "defusedxml>=0.7.1",
     "zeroconf>=0.132.2",
-    "kitt-protocol @ git+https://github.com/rfdetoni/kitt-protocol.git#subdirectory=sdk/python",
+    "kitt-protocol @ git+https://github.com/rfdetoni/kitt-protocol.git@fd5fa230a4f78b3fed7b62a95a73b179ae33aee4#subdirectory=sdk/python",
 ]
 
 [project.optional-dependencies]

@@ -96,10 +96,10 @@ def _python_symbols(rel: str, text: str) -> list[dict[str, Any]]:
         tree = ast.parse(text)
     except SyntaxError:
         return []
-    lines = text.splitlines(keepends=True)
-    offsets = [0]
-    for line in lines:
-        offsets.append(offsets[-1] + len(line.encode("utf-8")))
+    data = text.encode("utf-8")
+    # Python physical lines do not split on Unicode control/line separators
+    # inside strings/comments. AST columns and symbol hashes are byte based.
+    offsets = [0, *(match.end() for match in re.finditer(rb"\r\n|\r|\n", data)), len(data)]
     out: list[dict[str, Any]] = []
     stack: list[str] = []
 
@@ -108,8 +108,8 @@ def _python_symbols(rel: str, text: str) -> list[dict[str, Any]]:
             start_line = int(getattr(node, "lineno", 1))
             end_line = int(getattr(node, "end_lineno", start_line))
             start_byte = offsets[start_line - 1]
-            end_byte = offsets[min(end_line, len(lines))]
-            raw = text.encode("utf-8")[start_byte:end_byte]
+            end_byte = offsets[end_line]
+            raw = data[start_byte:end_byte]
             qname = "::".join([*stack, name]) if stack else name
             out.append({
                 "id": f"{rel}::{qname}", "path": rel, "name": name,
@@ -192,17 +192,23 @@ def find_symbols(root: Path, query: str, limit: int = 50) -> list[dict[str, Any]
 
 
 def read_symbol(root: Path, symbol_id: str) -> dict[str, Any] | None:
-    rel = symbol_id.split("::", 1)[0]
-    path = root / rel
-    if not path.is_file():
-        return None
     from kitt.security.workspace_fs import WorkspaceFileSystem
-    raw = WorkspaceFileSystem(root).read(rel).content
-    for sym in symbols_in_file(root, rel):
-        if sym["id"] == symbol_id:
-            source = raw[sym["start_byte"]:sym["end_byte"]].decode("utf-8", "replace")
-            return {"symbol": sym, "source": source}
-    return None
+
+    rel = symbol_id.split("::", 1)[0]
+    try:
+        raw = WorkspaceFileSystem(root).read(rel).content
+    except FileNotFoundError:
+        return None
+    text = raw.decode("utf-8", "strict")
+    symbols = _python_symbols(rel, text) if Path(rel).suffix.lower() == ".py" else _generic_symbols(rel, text)
+    matches = [symbol for symbol in symbols if symbol["id"] == symbol_id]
+    if len(matches) != 1:
+        return None
+    symbol = matches[0]
+    return {
+        "symbol": symbol,
+        "source": raw[symbol["start_byte"]:symbol["end_byte"]].decode("utf-8", "strict"),
+    }
 
 
 def references(root: Path, symbol_id: str, limit: int = 100) -> list[dict[str, Any]]:

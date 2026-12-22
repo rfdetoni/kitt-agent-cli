@@ -114,11 +114,13 @@ class VerificationOrchestrator:
         *,
         full_enabled: bool | Callable[[], bool] | None = None,
         authorize_step: Callable[[VerificationStep], str] | None = None,
+        repository_index=None,
     ):
         self.root = Path(root).resolve()
         self.process_runner = process_runner
         self.validator = PostEditValidator(self.root, process_runner)
-        self.detector = BuildDetector(str(self.root))
+        self.repository_index = repository_index
+        self.detector = BuildDetector(str(self.root), repository_index=repository_index)
         self.contracts = VerificationContractManager(self.root)
         self.full_enabled = full_enabled
         self.authorize_step = authorize_step
@@ -130,8 +132,8 @@ class VerificationOrchestrator:
             return bool(self.full_enabled)
         return verification_full_enabled(False)
 
-    def _plan(self, paths: list[str], full: bool) -> list[VerificationStep]:
-        planned = self.detector.plan_verification(paths, full=full)
+    def _plan(self, paths: list[str], full: bool, *, impact: bool = False) -> list[VerificationStep]:
+        planned = self.detector.plan_verification(paths, full=full, impact=impact)
         return self.contracts.apply_plan(planned)
 
     def verify(
@@ -142,6 +144,7 @@ class VerificationOrchestrator:
         cancellation=None,
         force_full: bool = False,
         allow_targeted_project_check: Callable[[VerificationStep], bool] | None = None,
+        diagnostic_path_allowed: Callable[[str], bool] | None = None,
     ) -> VerificationReport:
         unique = list(dict.fromkeys(str(path) for path in paths if path))[:64]
         required = set(check_ids or ())
@@ -158,11 +161,12 @@ class VerificationOrchestrator:
                 full_verification=full,
             )
 
-        plan = self._plan(unique, full)
+        plan = self._plan(unique, full, impact=not full)
         if not full and allow_targeted_project_check is not None:
             plan = [
                 step for step in plan
-                if step.name != "java.compile" or allow_targeted_project_check(step)
+                if step.name not in {"java.compile", "python.targeted-tests"}
+                or allow_targeted_project_check(step)
             ]
         # A contract may require linting after a documentation-only edit.
         # Verify actual workspace Python sources instead of silently marking
@@ -306,7 +310,10 @@ class VerificationOrchestrator:
                 stderr = normalize_terminal_output(str(getattr(result, "stderr", "") or ""))
                 output = (stderr or stdout).strip()[:4000]
                 if not passed:
-                    compiler_diagnostics = source_diagnostics(stdout, stderr, self.root)
+                    compiler_diagnostics = source_diagnostics(
+                        stdout, stderr, self.root,
+                        repository_index=self.repository_index, path_allowed=diagnostic_path_allowed,
+                    )
                 status = "TIMED_OUT" if timed_out else ("CANCELLED" if cancelled else ("PASS" if passed else "FAIL"))
                 if is_maven and status == "FAIL":
                     # Maven often emits build errors on stdout, even when the

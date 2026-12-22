@@ -4,9 +4,10 @@ import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import List, Optional
 
 from kitt.security.workspace_fs import WorkspaceFileSystem
@@ -24,8 +25,9 @@ class VerificationStep:
 class BuildDetector:
     """Detect project toolchains and plan bounded deterministic verification."""
 
-    def __init__(self, root_dir: str = "."):
+    def __init__(self, root_dir: str = ".", *, repository_index=None):
         self.root_path = Path(root_dir).resolve()
+        self.repository_index = repository_index
 
     def _relevant(self, target_files: List[str], suffixes: set[str], manifests: set[str]) -> bool:
         if not target_files:
@@ -52,35 +54,54 @@ class BuildDetector:
             return str(bundled)
         return shutil.which("ruff")
 
-    def _python_targeted(self, target_files: List[str]) -> list[VerificationStep]:
+    def _python_targeted(self, target_files: List[str], *, impact: bool = False) -> list[VerificationStep]:
         """Find real test files, including siblings outside a tests/ package.
 
         Host verification must never report PASS from a model's claimed local
         test execution. These commands still run only via governed process.run.
         """
+        fs = WorkspaceFileSystem(self.root_path)
         paired: set[str] = set()
+
+        def add_candidate(candidate):
+            raw = str(candidate).replace("\\", "/")
+            if raw.startswith("-") or PureWindowsPath(raw).drive or any(c in raw for c in ":\x00\r\n"):
+                return
+            try:
+                # Reject every symlink/reparse component and nonregular file.
+                paired.add(fs.stat_regular(raw).rel_path)
+            except (OSError, ValueError):
+                pass
+
         for raw in target_files:
             path = Path(raw)
+            if path.is_absolute():
+                if not path.is_relative_to(self.root_path):
+                    continue
+                path = path.relative_to(self.root_path)
             if path.suffix.casefold() != ".py":
                 continue
-            candidates = [
-                path.parent / f"test_{path.stem}.py",
-                Path("tests") / f"test_{path.stem}.py",
-            ]
-            if path.name.startswith("test_"):
-                candidates.insert(0, path)
-            for candidate in candidates:
-                located = self.root_path / candidate
-                resolved = located.resolve()
-                if (
-                    resolved.is_relative_to(self.root_path)
-                    and resolved.is_file() and not located.is_symlink()
-                ):
-                    paired.add(str(resolved.relative_to(self.root_path)))
+            if self._python_test_file(path):
+                add_candidate(path)
+            add_candidate(path.parent / f"test_{path.stem}.py")
+            add_candidate(Path("tests") / f"test_{path.stem}.py")
+        pytest_available = importlib.util.find_spec("pytest") is not None
+        index = self.repository_index
+        if (impact and pytest_available and getattr(index, "root_path", None) == self.root_path
+                and all(Path(path).suffix.casefold() == ".py" and not self._python_test_config(path)
+                        for path in target_files)):
+            try:
+                dependents = index.impact_dependents(target_files)
+                graph_tests = [path for path in dependents or () if self._python_test_file(Path(path))]
+                if len(graph_tests) <= 24:
+                    for candidate in graph_tests:
+                        add_candidate(candidate)
+            except (OSError, ValueError, sqlite3.Error):
+                pass
         if not paired:
             return []
         matched = sorted(paired)
-        if importlib.util.find_spec("pytest") is not None:
+        if pytest_available:
             argv = ["python3", "-m", "pytest", "-q", *matched]
         else:
             # stdlib unittest remains available in air-gapped/guest Python.
@@ -96,6 +117,16 @@ class BuildDetector:
                 "python.targeted-tests", argv, 120, scope="paths"
             )
         ]
+
+    @staticmethod
+    def _python_test_file(path: Path) -> bool:
+        return path.suffix.casefold() == ".py" and (
+            path.stem.startswith("test_") or path.stem.endswith("_test")
+        )
+
+    @staticmethod
+    def _python_test_config(path: str) -> bool:
+        return Path(path).name in {"conftest.py", "setup.py", "__init__.py"}
 
     def _project_marker(self, name: str) -> bool:
         path = self.root_path / name
@@ -211,13 +242,14 @@ class BuildDetector:
         target_files: List[str] | None = None,
         *,
         full: bool = False,
+        impact: bool = False,
     ) -> list[VerificationStep]:
         target_files = list(dict.fromkeys(target_files or []))
         if not target_files:
             return []
 
         if not full:
-            steps = self._python_targeted(target_files)
+            steps = self._python_targeted(target_files, impact=impact)
             if self._relevant(target_files, {".java", ".kt", ".kts"}, {"pom.xml"}):
                 steps.extend(step for step in self.maven_steps() if step.kind == "compile")
             return steps

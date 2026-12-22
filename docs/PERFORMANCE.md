@@ -1370,3 +1370,7 @@ an input to a fresh governed execution, never permission to replay a working
 command or a substitute for a fresh validation receipt. Existing models,
 provider permissions and execution wallets remain authoritative. Synthetic
 measurements do not certify task quality on live tiny models.
+
+### Neuro-symbolic execution and measured qualification
+
+See [deterministic symbol edits](STRUCTURAL_EDITS.md) and [test impact / causal diagnostics](IMPACT_VALIDATION.md) for exact host-owned edits and cheap, scoped validation. A focused test is useful feedback, not permission to skip the existing final verification. The [small-model qualification](SMALL_MODEL_QUALIFICATION.md) extends the live synthetic task panel with repeated paired runs that compare independently verified task completion, full validation wall time, provider requests and complete measured token usage. Hardware telemetry and representative workloads remain necessary to certify real deployment gains.

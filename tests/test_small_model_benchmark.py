@@ -97,3 +97,18 @@ def test_fixtures_detect_failure_and_accept_known_correction(tmp_path, name, fil
     (tmp_path / file).write_text(corrected, encoding="utf-8")
     verified = run_unittest()
     assert verified.returncode == 0 and "Ran 0 tests" not in verified.stderr
+
+
+@pytest.mark.parametrize(("name", "file", "corrected"), [
+    ("structural", "billing.py", "class Invoice:\n    def total(self, unit_price, quantity):\n        return unit_price * quantity\n\nclass Credit:\n    def total(self, unit_price, quantity):\n        return unit_price + quantity\n"),
+    ("impact", "tax.py", "def tax_cents(amount_cents):\n    return amount_cents * 5 // 100\n"),
+])
+def test_extended_fixtures_detect_failure_and_accept_fix(tmp_path, name, file, corrected):
+    for relative, content in bench.EXTENDED_SCENARIOS[name].fixture.items():
+        (tmp_path / relative).write_text(content, encoding="utf-8")
+    def run():
+        return subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-v"],
+                              cwd=tmp_path, capture_output=True, text=True, timeout=5, check=False)
+    assert run().returncode == 1
+    (tmp_path / file).write_text(corrected, encoding="utf-8")
+    assert run().returncode == 0

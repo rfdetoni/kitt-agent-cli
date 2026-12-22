@@ -1063,6 +1063,70 @@ class RepositoryIndex:
                 "symbol_hash": row["symbol_hash"],
             }
 
+    def impact_dependents(self, changed_paths: list[str]) -> tuple[str, ...] | None:
+        """Bounded reverse-reference walk. None disables graph-based triage.
+
+        File edges are inferred, not proof of complete test coverage. Never
+        build, reparse or refresh the graph on the post-edit verification path.
+        """
+        limit, depth = 96, 3
+        try:
+            roots = tuple(sorted({self.workspace_fs.relative(path) for path in changed_paths}))
+        except (ValueError, OSError):
+            return None
+        if not roots or len(roots) > 64:
+            return None
+        with self._lock:
+            meta = self.metadata()
+            if meta.get("state") != "READY" or set(self._rows_for_paths_locked(roots)) != set(roots):
+                return None
+            visited = set(roots)
+            found = []
+            layer = roots
+            for _ in range(depth):
+                following = set()
+                for node in layer:
+                    parents = self.graph.rev_adj.get(node, ())
+                    # Avoid sorting or walking a high-fanout adjacency in a
+                    # verification request. Incomplete walks use existing checks.
+                    if len(parents) > limit:
+                        return None
+                    following.update(parent for parent, _ in parents if parent not in visited)
+                    if len(visited) + len(following) > limit:
+                        return None
+                if not following:
+                    return tuple(found)
+                layer = tuple(sorted(following))
+                visited.update(layer)
+                found.extend(layer)
+            if any(
+                len(parents) > limit or any(parent not in visited for parent, _ in parents)
+                for node in layer if (parents := self.graph.rev_adj.get(node))
+            ):
+                return None
+            return tuple(found)
+
+    def diagnostic_index_slice(self, path: str, line: int) -> dict | None:
+        """Snapshot exact source coordinates and inferred call edges separately."""
+        from kitt.index.symbol_graph import traverse
+
+        with self._lock:
+            if self.metadata().get("state") != "READY":
+                return None
+            row = self._conn.execute(
+                """SELECT s.symbol_id, s.qualified_name, s.name, s.start_line,
+                          s.end_line, f.path, f.content_hash
+                   FROM files f JOIN symbols s USING(file_id)
+                   WHERE f.path=? AND s.start_line<=? AND s.end_line>=?
+                   ORDER BY s.end_line-s.start_line, s.start_line DESC, s.symbol_id
+                   LIMIT 1""",
+                (path, line, line),
+            ).fetchone()
+            if row is None:
+                return None
+            span = dict(row)
+            return {"span": span, "edges": traverse(self._conn, [span], "both", depth=2, limit=8)}
+
     def symbol_signatures(self, query: str = "", path: str = "", limit: int = 50, *, exact: bool = False) -> List[Dict[str, Any]]:
         """Return metadata only; do not load source or arbitrary file chunks."""
         from kitt.index.symbol_graph import symbols

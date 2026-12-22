@@ -16,12 +16,26 @@ def concrete_approval_action(metadata, tool_name, tool_args):
     payload = metadata.get("approval_payload")
     if not isinstance(payload, dict):
         payload = tool_args
+    elif (
+        tool_name == "kitt_runtime"
+        and tool_args.get("operation") == "repo.edit_symbol"
+        and metadata.get("operation") == "repo.edit_symbol"
+        and action == "write_file"
+    ):
+        # Replay the structural operation, not a raw write and not the original
+        # unpinned model arguments. Its policy grant binds this exact payload.
+        return action, payload, tool_name, {"operation": "repo.edit_symbol", "arguments": dict(payload)}
     resume_tool = str(metadata.get("resume_tool_name") or tool_name)
     resume_args = dict(payload) if metadata.get("resume_tool_name") else dict(tool_args)
     return action, payload, resume_tool, resume_args
 
 
 def _preconditions(root_path, tool_name, args, metadata):
+    if tool_name == "kitt_runtime" and args.get("operation") == "repo.edit_symbol":
+        payload = args.get("arguments")
+        if not isinstance(payload, dict) or not payload.get("path") or not payload.get("expected_file_hash"):
+            raise ValueError("Structural approval lacks a checked file precondition")
+        return [MutationPrecondition(payload["path"], True, payload["expected_file_hash"])]
     preconditions = capture_preconditions(root_path, tool_name, args)
     if tool_name == "apply_patch" and "before_hashes" in metadata:
         hashes = metadata["before_hashes"]

@@ -31,8 +31,9 @@ from kitt.goals.review_snapshot import paths_from_tool_start
 from kitt.goals.progress import publish_goal_progress
 from kitt.goals.parallel_children import parallel_contract_result, forget_failed_parallel_item
 from kitt.goals.step_verifier import GoalStepVerifier
+from kitt.domain.rescue_protocol import classify_rescue_failure
 from kitt.goals.rescue import (
-    GoalRescue, RESCUE_CHECKPOINT, RESCUE_PROFILE_ENV, classify_rescue_failure, rescue_stop_reason,
+    GoalRescue, RESCUE_CHECKPOINT, RESCUE_PROFILE_ENV, rescue_stop_reason,
 )
 from kitt.security.context import ExecutionSecurityContext
 
@@ -430,6 +431,15 @@ class GoalStepExecutor:
             result["rescue"] = {"status": status, "requested": usage["requested"]}
             if status in {"retry_scheduled", "verified_recipe_retry"}:
                 result.update(status="INCOMPLETE", error=RESCUE_CHECKPOINT, block_reason="RESOLVABLE")
+            elif status == "parallel_verified_edit" and rescue is not None and rescue.trial_proof is not None:
+                # The staged test just qualifies applying the exact bytes. The
+                # ordinary completion verifier still runs on the living workspace.
+                rescue_proof = rescue.trial_proof
+                rescue_retry = True
+                current_review_paths.extend(contract_item.paths)
+                result.update(status="SUCCEEDED", response="Applied the smallest isolated alternative that passed the original check.")
+                result.pop("error", None)
+                result.pop("block_reason", None)
             else:
                 result["error"] = f'{result["error"]} {rescue_stop_reason(status)}'
 
@@ -462,7 +472,9 @@ class GoalStepExecutor:
                 if rescue_retry:
                     self._stop_after_rescue(verified_result)
             elif rescue_retry:
-                verified_result["rescue"] = {"status": "verified_after_retry"}
+                verified_result["rescue"] = {"status": (
+                    "verified_after_parallel" if rescue is not None and rescue.trial_proof else "verified_after_retry"
+                )}
             if rescue_retry:
                 self._remember_rescue(rescue, verified_result, security)
                 self._account_rescue_budget(runtime, command.turn_id, verified_result)

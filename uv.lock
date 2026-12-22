@@ -182,7 +182,7 @@ wheels = [
 
 [[package]]
 name = "kitt-agent-cli"
-version = "2.6.0"
+version = "2.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "defusedxml" },
@@ -209,7 +209,7 @@ requires-dist = [
     { name = "browserless-bap", marker = "extra == 'browserless'", specifier = "==0.5.1" },
     { name = "cryptography", marker = "extra == 'dev'", specifier = ">=44" },
     { name = "defusedxml", specifier = ">=0.7.1" },
-    { name = "kitt-protocol", git = "https://github.com/rfdetoni/kitt-protocol.git?subdirectory=sdk%2Fpython" },
+    { name = "kitt-protocol", git = "https://github.com/rfdetoni/kitt-protocol.git?subdirectory=sdk%2Fpython&rev=fd5fa230a4f78b3fed7b62a95a73b179ae33aee4" },
     { name = "prompt-toolkit", specifier = ">=3.0.52" },
     { name = "prompt-toolkit", marker = "extra == 'tui'", specifier = ">=3.0.52" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
@@ -221,7 +221,7 @@ provides-extras = ["browserless", "tui", "dev"]
 [[package]]
 name = "kitt-protocol"
 version = "0.14.4"
-source = { git = "https://github.com/rfdetoni/kitt-protocol.git?subdirectory=sdk%2Fpython#fd5fa230a4f78b3fed7b62a95a73b179ae33aee4" }
+source = { git = "https://github.com/rfdetoni/kitt-protocol.git?subdirectory=sdk%2Fpython&rev=fd5fa230a4f78b3fed7b62a95a73b179ae33aee4#fd5fa230a4f78b3fed7b62a95a73b179ae33aee4" }
 
 [[package]]
 name = "packaging"

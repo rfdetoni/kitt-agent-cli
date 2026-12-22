@@ -393,6 +393,9 @@ class WriteFileHandler:
                     "indentation and line breaks.",
                 )
             content = prepared.content
+            verified_hash = getattr(ctx, "verified_content_hash", None)
+            if verified_hash is not None and hashlib.sha256(content.encode("utf-8")).hexdigest() != verified_hash:
+                return ToolResult(False, "", "Prepared bytes differ from the isolated verification result.")
             if len(content.encode("utf-8")) > DEFAULT_MAX_FILE_BYTES:
                 return ToolResult(
                     False,
@@ -410,9 +413,10 @@ class WriteFileHandler:
                     expected_exists=existed,
                     expected_sha256=before_hash if existed else None,
                     max_bytes=DEFAULT_MAX_FILE_BYTES,
+                    preserve_mode=verified_hash is not None,
                 )
                 formatting_details = {}
-                if formatting_engine is not None:
+                if formatting_engine is not None and verified_hash is None:
                     formatting_details = formatting_engine.format_paths([relative]).get(
                         relative, {}
                     )

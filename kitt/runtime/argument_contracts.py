@@ -205,6 +205,28 @@ LEAN_ARGUMENT_CONTRACTS: dict[str, dict[str, Any]] = {
 }
 LEAN_ARGUMENT_CONTRACTS["process.run"]["additionalProperties"] = False
 
+# Non-lean operation; disclosed on request rather than in every model prompt.
+STRUCTURAL_EDIT_ARGUMENTS = {
+    **_object({
+        "symbol_id": {"type": "string", "description": "Exact path::qualified_name from repo.inspect_symbol."},
+        "symbol": {"type": "string", "description": "Qualified name, with a workspace-relative path."},
+        "path": {"type": "string"},
+        "action": {"type": "string", "enum": ["replace", "replace_text", "replace_body", "rename_local"],
+                   "default": "replace"},
+        "search": {"type": "string", "description": "Required for replace_text; exactly one match inside the symbol."},
+        "replacement": {"type": "string", "description": "Required for replace, replace_text and replace_body. Body lines use the file's indentation."},
+        "old_name": {"type": "string", "description": "Local Python identifier for rename_local."},
+        "new_name": {"type": "string", "description": "Unused identifier in the same function for rename_local."},
+        "expected_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "expected_file_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "intent": {"type": "string", "maxLength": 512},
+        "validate_syntax": {"const": True},
+    }),
+    "oneOf": [{"required": ["symbol_id"]}, {"required": ["symbol", "path"]}],
+    "additionalProperties": False,
+}
+
+
 # Disclosed on demand; ordinary turns never pay for these schemas in their prompt.
 PUBLIC_WEB_ARGUMENT_CONTRACTS = {
     "web.search": {**_object({"query": {"type": "string", "minLength": 2, "maxLength": 240}}, ("query",)), "additionalProperties": False},

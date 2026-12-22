@@ -609,6 +609,11 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common],
         help="Show evidence-backed optimization candidates",
     )
+    learn_export = learn_sub.add_parser(
+        "export-dataset", parents=[common],
+        help="Export private offline training/evaluation JSONL from host-verified goals",
+    )
+    learn_export.add_argument("--limit", type=int, default=500, help="Maximum completed items to inspect (1-5000)")
     learn_probe = learn_sub.add_parser("probe", parents=[common], help="Compare two bounded local harness completions offline")
     learn_probe.add_argument("manifest", help="Workspace JSON: name, task, expected, candidate, recursion_budget=0")
     learn_probe.add_argument("--profile", required=True, help="Configured local loopback model profile")
@@ -1146,7 +1151,8 @@ def main(argv=None) -> int:
     _configure_debug_log(args)
     _log_runtime_identity()
     # Workspace recommendations must not trigger network update checks.
-    if args.subcommand not in {"setup", "acp", "doctor", "browserless"}:
+    offline_export = args.subcommand == "learn" and args.learn_action == "export-dataset"
+    if not offline_export and args.subcommand not in {"setup", "acp", "doctor", "browserless"}:
         from kitt.update_check import start_update_check
         start_update_check(component="agent-cli")
 

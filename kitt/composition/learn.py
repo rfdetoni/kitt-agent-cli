@@ -154,18 +154,27 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
                 break
         unchanged_layout = actual_paths == set(normalized)
         validation = None
-        if unchanged_tests and unchanged_layout and events and isinstance(events[-1], TurnCompleted):
+        final_snapshot = fixture_snapshot() if unchanged_tests and unchanged_layout else None
+        if final_snapshot is not None and events and isinstance(events[-1], TurnCompleted):
             validation = runner.run(argv,
                 timeout_seconds=30, cwd=root, sandbox_profile="workspace-write", require_strong_sandbox=True)
+        verified_wall_ms = round((time.perf_counter() - started) * 1000.0, 2)
         passed = bool(validation and validation.returncode == 0 and validation.sandbox_strong
                       and not validation.timed_out and not validation.cancelled
-                      and test_count(validation) == test_count(initial))
+                      and test_count(validation) == test_count(initial)
+                      and fixture_snapshot() == final_snapshot)
         changed = {path: fs.read_text(path, max_bytes=16000)[0] for path in normalized if path not in tests}
         budget = processor.execution_budget_snapshots[command.turn_id]
         cache_events = [e.payload for e in ledger_events if e.event_type == "ContextCacheObserved"]
         def _sum_measured(key: str):
-            vals = [p[key] for p in cache_events if type(p.get(key)) is int]
+            vals = [p[key] for p in cache_events if type(p.get(key)) is int and p[key] >= 0]
             return sum(vals) if vals else None
+        # Keep partial totals available for diagnostics, but never certify them
+        # as measured totals when a provider did not report every request.
+        count = budget["usage"]["direct_model_calls"]
+        complete_usage = bool(count and len(cache_events) == count
+            and all(type(p.get(key)) is int and p[key] >= 0 for p in cache_events
+                    for key in ("prompt_tokens", "completion_tokens")))
         started_ops = {e.call_id: (e.args.get("operation") if e.tool_name == "kitt_runtime" else e.tool_name)
                        for e in events if type(e).__name__ == "ToolStarted"}
         completed = [e for e in events if type(e).__name__ == "ToolCompleted"]
@@ -178,8 +187,17 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
         rejected_shell = [e.payload for e in ledger_events if e.event_type == "ShellActionRejected"]
         hallucinations = sum(1 for p in rejected_shell if p.get("error_category") in {"unknown_command", "invalid_flag"})
         terminal_err = str(getattr(events[-1], "error", getattr(events[-1], "reason", "")))[:2000] if events else ""
+        fixture_digest = hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
+        protocol_digest = hashlib.sha256(json.dumps({
+            "fixture_sha256": fixture_digest, "actual_task_message": prompt,
+            "verify_before_final": verify_before_final, "host_check": "python-unittest-discover-v1",
+        }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         return {"validation_ok": passed, "model_calls": budget["usage"]["direct_model_calls"],
             "duration_ms": duration_ms,
+            "verified_wall_ms": verified_wall_ms,
+            "complete_measured_usage": complete_usage,
+            "validation_strong_network_isolated": bool(validation and validation.sandbox_strong
+                and getattr(validation, "sandbox_network_isolated", False)),
             "completion_validation_runs": validation_runs,
             "verify_before_final": verify_before_final,
             "execution_budget": budget,
@@ -200,7 +218,7 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
                 "hallucination_rejections": hallucinations,
                 "terminal_hallucination": int(bool(rejected_shell) and "invalid after one correction" in terminal_err and rejected_shell[-1].get("error_category") in {"unknown_command", "invalid_flag"}),
             },
-            "fixture_sha256": hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest(),
+            "fixture_sha256": fixture_digest, "trial_protocol_sha256": protocol_digest,
             "unchanged_tests": unchanged_tests, "unchanged_layout": unchanged_layout,
             "files": changed, "initial_validation": asdict(initial),
             "validation": asdict(validation) if validation else None,

@@ -28,6 +28,7 @@ from kitt.security.authority_snapshot import (
 )
 from kitt.security.capabilities import CAP_PROCESS_RUN
 from kitt.validation.orchestrator import VerificationOrchestrator
+from kitt.validation.process_diagnostics import diagnostic_read_scope
 from kitt_protocol import ExecutionBudget
 
 TERMINAL = {"COMPLETED", "FAILED", "BLOCKED", "CANCELLED"}
@@ -1123,6 +1124,7 @@ def execute_tool_with_engineering(
                     verifier = VerificationOrchestrator(
                         registry.root_path,
                         registry.process_runner,
+                        repository_index=getattr(registry, "repository_index", None),
                     )
                     registry._agent_verifier = verifier
                 def authorize_targeted_project_check(step):
@@ -1152,6 +1154,7 @@ def execute_tool_with_engineering(
                 report = verifier.verify(
                     paths,
                     allow_targeted_project_check=authorize_targeted_project_check,
+                    diagnostic_path_allowed=diagnostic_read_scope(registry, security_context),
                     cancellation=(
                         tokens.token(turn)
                         if tokens is not None and turn
@@ -1161,6 +1164,9 @@ def execute_tool_with_engineering(
                 result.metadata = dict(getattr(result, "metadata", {}) or {})
                 result.metadata["verification"] = report.as_dict()
                 if not report.ok:
+                    failed_step = next((step for step in getattr(report, "steps", ()) if not step.passed), None)
+                    if failed_step is not None and failed_step.source_diagnostics:
+                        result.metadata["compiler_diagnostics"] = failed_step.source_diagnostics
                     if snapshot is not None and snapshot_service is not None:
                         try:
                             restored = snapshot_service.restore(
@@ -1307,6 +1313,7 @@ def install_agent_engineering(processor, registry) -> None:
     registry._agent_verifier = VerificationOrchestrator(
         registry.root_path,
         registry.process_runner,
+        repository_index=getattr(registry, "repository_index", None),
     )
 
     processor._agent_trace_context = None

@@ -1,5 +1,13 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.7.0 — verified small-model autonomy
+
+- Apply exact symbol-local edits, Python suite replacements and conservative local renames through the existing approval, guarded-write and undo flow.
+- Prioritize registered checks by bounded code impact and return compact causal diagnostics without treating advisory ranking as verification.
+- Try bounded isolated repairs for eligible stalled goals and apply only a candidate that reproduces and fixes the registered failure under host validation.
+- Export verified outcome records and compare reproducible small-model benchmark cohorts without mixing fixture and live results.
+- Pin the existing Protocol SDK commit for both pip and uv installations; no dependency versions changed.
+
 ## 2.6.0 — local-first small-model execution
 - Gate the reproducible local Maven scenario and retain opt-in live observations separately from mock and host estimates.
 - Require exercised isolated host evidence for registered build gates and allow a bounded second opinion only for supported compiler failures.

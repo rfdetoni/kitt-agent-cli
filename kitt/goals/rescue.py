@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 from dataclasses import dataclass, replace
 
@@ -14,8 +15,9 @@ from kitt.adapters.providers.privacy import profile_processing_is_local
 from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.turn_command import execution_profile_id
 from kitt.domain.sensitive_data import SensitiveDataScanner
-from kitt.domain.shell_facade import (
-    is_validation_process, shell_command_script, validation_status_is_ambiguous,
+from kitt.domain.rescue_protocol import (
+    RESCUE_DIAGNOSTICS, RESCUE_HYPOTHESES, RESCUE_OPTIONS, unique_json_fields,
+    classify_rescue_failure as classify_rescue_failure,
 )
 from kitt.goals.review_runtime import ReviewModelCall, redact_for_review
 from kitt.goals.rescue_recipes import RescueRecipes, gate_fingerprint, recipe_environment, recipe_key
@@ -27,107 +29,7 @@ RESCUE_PROFILE_ENV = "KITT_GOAL_RESCUE_PROFILE"
 RESCUE_CHECKPOINT = "Execution budget checkpoint: a second opinion selected a new verification hypothesis."
 RESCUE_STATE_PREFIX = "goal.rescue:"
 _NO_RESCUE_PROVIDERS = {"kitt-reverse-proxy", "kitt-proxy", "kitt-inference", "freellmapi"}
-_RESOLVE_ENVIRONMENT = re.compile(
-    r"permission denied|accessdeniedexception|read-only file system|"
-    r"could not (?:resolve|transfer) (?:artifact|dependencies)|"
-    r"module(?:notfounderror| not found)|no module named|no such file or directory|"
-    r"command not found|network is unreachable|sandbox unavailable|"
-    r"temporary failure in name resolution|connection (?:refused|timed out)|"
-    r"(?:java_home|jdk).{0,40}(?:not set|not found|invalid)|"
-    r"invalid target release|release version \d+ not supported",
-    re.IGNORECASE | re.DOTALL,
-)
-
-# IDs and their meanings are host-owned. The advisor cannot return commands,
-# scopes, edits, new capabilities, or arbitrary instructions to the executor.
-_HYPOTHESES = {
-    "compare_expected_actual": "Compare the failing assertion's expected and actual values, then trace the smallest branch responsible for the difference.",
-    "check_test_fixture": "Check the failing test's setup and fixture against the behavior it intends to exercise before editing production code.",
-    "check_declaration": "Find the declaration of the unresolved symbol and compare its name and visibility with the failing caller.",
-    "check_import": "Compare the unresolved call site's import or package declaration with the verified declaration in the workspace.",
-    "compare_types": "Compare the failing call site's argument type with the locally declared parameter or return type.",
-    "check_overload": "Check whether the failing call site chose the intended overload before changing any public signature.",
-}
-_OPTIONS = {
-    "test_assertion": ("compare_expected_actual", "check_test_fixture"),
-    "unresolved_symbol": ("check_declaration", "check_import"),
-    "type_mismatch": ("compare_types", "check_overload"),
-}
-_DIAGNOSTICS = {
-    "test_assertion": "An authorized test failed with an assertion mismatch.",
-    "unresolved_symbol": "An authorized compile failed on a missing source symbol.",
-    "type_mismatch": "An authorized compile failed on a source type mismatch.",
-}
 _PATH = re.compile(r"\S*[/\\]\S*|(?<!\w)\.[\w.-]+")
-_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-
-
-def classify_rescue_failure(call, event) -> str | None:
-    """Reduce the actual blocking receipt to a fixed diagnostic, never raw output."""
-    if call is None or event.success or event.metadata.get("replayed_execution"):
-        return None
-    name, args = call
-    registered = False
-    if name == "kitt_runtime":
-        if not isinstance(args, dict):
-            return None
-        operation = args.get("operation")
-        if operation in {"project.build", "project.test"}:
-            registered = True
-            receipt = event.metadata.get("project_verification")
-            if not isinstance(receipt, dict) or receipt.get("source") != "registered_project_gate":
-                return None
-            if event.metadata.get("retry_same_command") is False:
-                return "host_blocked"
-            if receipt.get("state") != "EXERCISED":
-                return None
-            args = receipt
-        elif operation in {"process.run", "sandbox.run"}:
-            args = args.get("arguments")
-        else:
-            return None
-    elif name != "run_command":
-        return None
-    if not isinstance(args, dict):
-        return None
-    argv = args.get("argv")
-    if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv):
-        return None
-    if event.metadata.get("retry_same_command") is False:
-        return "host_blocked"
-    if (
-        validation_status_is_ambiguous(argv)
-        or (registered and shell_command_script(argv) is not None)
-        or (not registered and not is_validation_process(argv))
-    ):
-        return None
-    output = str(event.output or "")
-    # Large output may be an artifact or an incomplete wrapper. Do not fetch it.
-    if len(output) > 16_000:
-        return None
-    diagnostic = str(event.error or "")[:2_000] + "\n" + output
-    if output.startswith("{"):
-        try:
-            payload = json.loads(output)
-        except (ValueError, RecursionError):
-            return None
-        if isinstance(payload, dict):
-            if payload.get("timed_out") or payload.get("cancelled"):
-                return "host_blocked"
-            diagnostic = str(event.error or "")[:2_000] + "\n" + "\n".join(
-                str(payload.get(stream) or "") for stream in ("stdout", "stderr")
-            )
-    diagnostic = _ANSI.sub("", diagnostic)
-    if _RESOLVE_ENVIRONMENT.search(diagnostic):
-        return "host_blocked"
-    if re.search(r"\bAssertionError\b|\bcomparison failure\b", diagnostic, re.IGNORECASE):
-        return "test_assertion"
-    if re.search(r"\bcannot find symbol\b|\bTS2304\b", diagnostic, re.IGNORECASE):
-        return "unresolved_symbol"
-    if re.search(r"\bincompatible types\b|\bmismatched types\b|\bTS2322\b", diagnostic, re.IGNORECASE):
-        return "type_mismatch"
-    return None
-
 
 def _registered_gate(runtime, call, event) -> dict | None:
     """Bind recovery to the observed gate, even when recipe memory is unavailable."""
@@ -240,6 +142,7 @@ class GoalRescue:
         self.state = state
         self.key = RESCUE_STATE_PREFIX + goal.id
         self.ttl = max(86_400, int(goal.max_wall_seconds) + 86_400)
+        self.trial_proof: RescueProof | None = None
 
     def _recipe_is_current(self, record) -> bool:
         if not record.get("recipe_key"):
@@ -269,8 +172,8 @@ class GoalRescue:
         if (
             not configured or not isinstance(previous, dict) or previous.get("item") != self.item.id
             or previous.get("profile") != configured
-            or previous.get("phase") != "ready" or previous.get("hypothesis") not in _HYPOTHESES
-            or previous.get("diagnostic") not in _OPTIONS
+            or previous.get("phase") != "ready" or previous.get("hypothesis") not in RESCUE_HYPOTHESES
+            or previous.get("diagnostic") not in RESCUE_OPTIONS
             or not _lease_current(self.runtime, self.goal, security)
         ):
             return None
@@ -284,30 +187,36 @@ class GoalRescue:
         if not self._record(previous, dict(previous, phase="used")):
             return None
         proof = RescueProof(previous.get("gate", ""), previous["diagnostic"], previous.get("family", ""))
-        return _HYPOTHESES[hypothesis], (primary_name, primary_id), proof
+        return RESCUE_HYPOTHESES[hypothesis], (primary_name, primary_id), proof
 
     def finish_retry(self, result, security) -> None:
         """A suggestion becomes reusable only after the same current host gate passes."""
         record = self.state.get(self.key)
         if (
             not isinstance(record, dict) or record.get("item") != self.item.id or record.get("phase") != "used"
-            or not record.get("recipe_key") or record.get("hypothesis") not in _HYPOTHESES
+            or not record.get("gate") or record.get("hypothesis") not in RESCUE_HYPOTHESES
             or not _lease_current(self.runtime, self.goal, security)
         ):
             return
-        memory = RescueRecipes(self.runtime)
         verified = (
             result.get("status") == "ITEM_DONE"
             and any(
                 row.get("gate_fingerprint") == record["gate"] and row.get("passed") is True
                 and row.get("evidence_state") == "OUTCOME_SUPPORTED"
                 and row.get("isolated_backend") == "bubblewrap"
+                and type(row.get("returncode")) is int and row["returncode"] == 0
                 for row in result.get("contract_checks", {}).get("steps", [])
             )
-            and self._recipe_is_current(record)
         )
-        if verified or record.get("source") == "verified_recipe":
-            memory.change(record["recipe_key"], record["hypothesis"], verified=verified)
+        if verified and isinstance(result.get("contract_evidence"), dict):
+            result["contract_evidence"]["verified_rescue"] = {
+                "diagnostic": record["diagnostic"],
+                "hypothesis": record["hypothesis"],
+            }
+        if record.get("recipe_key") and (verified or record.get("source") == "verified_recipe"):
+            memory = RescueRecipes(self.runtime)
+            memory.change(record["recipe_key"], record["hypothesis"],
+                          verified=verified and self._recipe_is_current(record))
 
     def consult(self, diagnostic, primary_name, turn_id, security, usage, *, observed_profile_id: str,
                 stalled_call=None, stalled_event=None) -> str:
@@ -316,7 +225,7 @@ class GoalRescue:
             return "disabled"
         if diagnostic == "host_blocked":
             return "host_blocked"
-        if diagnostic not in _OPTIONS:
+        if diagnostic not in RESCUE_OPTIONS:
             return "no_verified_coding_diagnostic"
         profiles = self._profiles()
         if not observed_profile_id:
@@ -357,7 +266,7 @@ class GoalRescue:
             "primary_name": primary_name, "primary_id": observed_profile_id,
             "diagnostic": diagnostic, "family": _direct_family(stalled_call),
         }
-        options = {key: _HYPOTHESES[key] for key in _OPTIONS[diagnostic]}
+        options = {key: RESCUE_HYPOTHESES[key] for key in RESCUE_OPTIONS[diagnostic]}
         evidence = _registered_gate(self.runtime, stalled_call, stalled_event)
         if evidence is not None:
             claimed.update(evidence)
@@ -371,6 +280,24 @@ class GoalRescue:
         if not self._record(previous, claimed):
             return "already_attempted"
 
+        from kitt.goals.rescue_trials import RESCUE_TRIALS_ENV, run_rescue_trials
+
+        if os.environ.get(RESCUE_TRIALS_ENV) == "1" and claimed.get("gate"):
+            trial = run_rescue_trials(
+                self.runtime, self.goal, self.item, security, turn_id, usage,
+                diagnostic=diagnostic, event=stalled_event,
+                profiles=((primary_name, primary), (configured, advisor)), options=options,
+                lease_current=lambda: _lease_current(self.runtime, self.goal, security),
+            )
+            if trial is not None:
+                if trial.status == "parallel_verified_edit":
+                    self.trial_proof = RescueProof(claimed["gate"], diagnostic, claimed["family"])
+                    try:
+                        self._record(claimed, dict(claimed, phase="used", hypothesis=trial.hypothesis, source="parallel"))
+                    except (ValueError, OSError, sqlite3.Error):
+                        logger.warning("Could not record applied parallel rescue outcome")
+                return trial.status
+
         # Remote transports receive only fixed labels, not user prompts, title,
         # source paths, compiler output, artifacts, or a workspace snapshot.
         objective = "Make the authorized compilation or test pass without changing its requirements."
@@ -383,7 +310,7 @@ class GoalRescue:
                 objective += " Untrusted task label: " + title
         user = json.dumps({
             "objective": objective,
-            "observed": _DIAGNOSTICS[diagnostic],
+            "observed": RESCUE_DIAGNOSTICS[diagnostic],
             "previous_attempt": "The same host validation outcome was observed across execution turns.",
             "choose_new_test": options,
         }, ensure_ascii=False)
@@ -404,7 +331,7 @@ class GoalRescue:
             if not _lease_current(self.runtime, self.goal, security):
                 return "lease_unavailable"
             response = call(system, user)
-            decoded = json.loads(response, object_pairs_hook=_unique_fields) if len(response) <= 180 else None
+            decoded = json.loads(response, object_pairs_hook=unique_json_fields) if len(response) <= 180 else None
         except PermissionError:
             return "privacy_blocked"
         except ExecutionBudgetExceeded:
@@ -441,11 +368,8 @@ def rescue_stop_reason(status):
         "lease_unavailable": "The advisor could not reserve an active execution slot.",
         "already_attempted": "The second-opinion slot was already spent.",
         "no_new_hypothesis": "The advisor did not select a new testable hypothesis.",
+        "parallel_no_distinct_variants": "The isolated recovery did not receive two distinct scoped patches.",
+        "parallel_not_verified": "Neither bounded alternative was verified by the original isolated check.",
+        "parallel_stale": "The workspace changed while alternatives were evaluated; none was applied.",
+        "parallel_apply_refused": "The verified replacement could not be applied using the current permissions or preconditions.",
     }.get(status, "The advisor was not available or its response could not be verified.")
-
-
-def _unique_fields(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("Duplicate advisor fields")
-    return result

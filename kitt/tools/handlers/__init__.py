@@ -19,6 +19,7 @@ class ToolContext:
     security_context: Optional["ExecutionSecurityContext"] = None
     approval_grant: Any = None
     expected_approval_id: Optional[str] = None
+    verified_content_hash: Optional[str] = None
 
 
 class ToolHandler(Protocol):

@@ -753,6 +753,19 @@ def handle_learn_command(args) -> int:
     db = HistoryDatabase(args.root, in_memory=bool(getattr(args, "no_history", False)))
     try:
         identity = resolve_workspace_identity(db, args.root)
+        action = str(getattr(args, "learn_action", "") or "summary").lower()
+        if action == "export-dataset":
+            if getattr(args, "no_history", False):
+                print("Dataset export requires existing local history.", file=sys.stderr)
+                return 2
+            from kitt.learn.verified_dataset import export_verified_dataset
+            try:
+                payload = export_verified_dataset(args.root, db, identity.id, limit=args.limit)
+            except (ValueError, OSError) as exc:
+                print(f"Dataset export refused: {exc}", file=sys.stderr)
+                return 2
+            print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+            return 0
         memory_client = None
         try:
             candidate = KittMemoryClient(timeout=0.2)
@@ -767,8 +780,6 @@ def handle_learn_command(args) -> int:
             identity.id,
             memory_client=memory_client,
         )
-        action = str(getattr(args, "learn_action", "") or "summary").lower()
-
         if action == "summary":
             payload = service.metrics()
         elif action == "probe":
