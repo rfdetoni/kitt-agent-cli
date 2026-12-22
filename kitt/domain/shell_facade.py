@@ -68,15 +68,15 @@ def shell_contract() -> str:
         'Return exactly one JSON object {"type":"shell","content":"script"} '
         'to execute a Unix POSIX shell script with sh -c in the workspace. '
         "Pipes, expansions, redirections and multiline scripts are supported. "
-        "The shell starts in the workspace; use relative paths, not /workspace. It retains cwd, variables and functions. "
-        "Execution uses the host's process permissions and sandbox. "
+        "Start at workspace root; use relative paths, not /workspace. Cwd, variables and functions persist. "
+        "Respect host permissions and sandbox. "
         "Reuse files already in context instead of rereading them. "
-        "Repository evidence is selected automatically; use its paths and ranges to verify source before edits. Inferred call relationships are hints. "
+        "Verify source using selected evidence paths and ranges; inferred calls are hints. "
         "Batch small related reads into one shell script (use targeted sed -n A,Bp ranges for larger files), "
         "then apply focused edits and verify in as few shell actions as possible. "
-        "Run build/test commands alone: output pipelines can hide failure status. For Maven, use a standalone "
-        "mvn or ./mvnw command so the sandbox can supply a writable workspace cache. "
-        "Missing dependencies are environment blockers, not source defects. Never fabricate, copy or rename dependency artifacts, downgrade versions or skip tests to pass. Request approved provisioning and rerun offline. "
+        "Run build/test commands alone: output pipelines can hide failure status. Missing dependencies are "
+        "environment blockers. Request approved provisioning and rerun offline. Never fabricate, copy or rename "
+        "artifacts, downgrade versions or skip tests to pass. Use standalone mvn or ./mvnw for the workspace cache. "
         'When finished, return {"type":"final","content":"summary"}. '
         'Escape newlines and quotes in JSON strings.'
     )
