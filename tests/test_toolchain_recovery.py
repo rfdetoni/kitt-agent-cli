@@ -165,3 +165,29 @@ def test_literal_manual_cache_corruption_not_ordinary_work():
     assert not manual_cache_mutation(["cp", "src/a", "src/b"])
     assert not manual_cache_mutation(["sh", "-c", "cat .mvn-local/repo/g/b/3/b.pom"])
     assert not manual_cache_mutation(["mvn", "test", "-Dmaven.repo.local=.mvn-local/repo"])
+
+
+@pytest.mark.parametrize("probe", ("which mvn && ", "command -v mvn && ", ""))
+def test_log_command_is_recovered_without_losing_surefire_or_test_selector(probe):
+    argv = ["sh", "-c", f"{probe}mvn test -Dtest=CnpjValidatorTest -Dsurefire.useFile=false 2>&1 | tail -40"]
+    recipe = _recipe(argv, "pom.xml")
+    assert recipe.offline_argv == (
+        "mvn", "-o", "-q", "-Dmaven.repo.local=.kitt-maven-cache/repository",
+        "-Dtest=CnpjValidatorTest", "-Dsurefire.useFile=false", "test",
+    )
+    assert _recipe(recipe.offline_argv, "pom.xml") == recipe
+    assert environment_retry_identity(argv) == ("mvn", "test", "-Dtest=CnpjValidatorTest", "-Dsurefire.useFile=false")
+    assert _recipe(["sh", "-c", "which java && mvn test"], "pom.xml") is None
+    assert _recipe(["sh", "-c", "which mvn && mvn test && echo ok"], "pom.xml") is None
+    assert _recipe(["mvn", "test", "-Dsurefire.useFile=false", "-Dsurefire.useFile=true"], "pom.xml") is None
+
+
+@pytest.mark.parametrize(("exe", "args", "files"), (
+    ("cargo", "test --locked", ("Cargo.toml", "Cargo.lock")),
+    ("npm", "run test", ("package.json", "package-lock.json")),
+    ("uv", "run --locked --offline pytest", ("pyproject.toml", "uv.lock")),
+))
+def test_same_executable_probe_is_language_agnostic(exe, args, files):
+    assert _recipe(["sh", "-c", f"which {exe} && {exe} {args} 2>&1 | tail -30"], *files) == _recipe(
+        [exe, *args.split()], *files,
+    )

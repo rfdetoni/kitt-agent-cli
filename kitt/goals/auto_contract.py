@@ -432,6 +432,7 @@ def resolve_goal_approval(runtime, grant) -> GoalApprovalResolution:
         affected_paths: list[str] = []
         error = ""
         success = False
+        validation_failed = False
         for event in runtime.processor.continue_turn(grant.turn_id, grant):
             if isinstance(event, EditApplied):
                 affected_paths.extend(
@@ -450,13 +451,19 @@ def resolve_goal_approval(runtime, grant) -> GoalApprovalResolution:
                 error = event.reason
             elif isinstance(event, TurnFailed):
                 error = event.error
+                if event.recoverable and event.recovery_action == "resume_goal_after_prepare":
+                    # The approved host action ran, but the original offline
+                    # validation failed. Continue the goal with that evidence,
+                    # not a false success and not another network grant.
+                    validation_failed = True
+                    response = event.error
             elif isinstance(event, TurnCancelled):
                 error = event.reason
 
     finally:
         state.delete(active_key)
 
-    if not success:
+    if not success and not validation_failed:
         runtime.goals.block_waiting_contract(
             goal_id,
             error or "Approved contract action did not complete successfully.",
@@ -473,6 +480,7 @@ def resolve_goal_approval(runtime, grant) -> GoalApprovalResolution:
         goal_resume_key(goal_id),
         {
             "tool_output": response,
+            "validation_failed": validation_failed,
             "affected_paths": list(dict.fromkeys(affected_paths)),
         },
         ttl_seconds=_AUTO_CONTRACT_TTL_SECONDS,

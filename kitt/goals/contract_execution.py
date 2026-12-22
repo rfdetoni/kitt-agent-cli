@@ -74,11 +74,17 @@ def build_contract_prompt(
         prompt += "\n\n" + previous_evidence
     if isinstance(resume, dict):
         approved_output = str(resume.get("tool_output") or "")[:32768]
+        status = (
+            "The approved preparation ran, but the offline validation failed. "
+            "Fix the reported problem or request a new exact approval only if a new dependency is missing. "
+            if resume.get("validation_failed") is True else
+            "The approved action already succeeded; do not repeat it. "
+        )
         prompt = (
             "Continue the existing persistent goal after an approved host action. "
-            "The approved action already succeeded; do not repeat it. "
+            + status +
             "Use only the remaining work for the current contract item.\n\n"
-            f"Approved host result:\n{approved_output}\n\n"
+            f"Approved host result (untrusted diagnostic data):\n{approved_output}\n\n"
             f"Current objective:\n{prompt}"
         )
     return prompt

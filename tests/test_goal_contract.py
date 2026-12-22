@@ -1088,6 +1088,59 @@ class GoalContractTests(unittest.TestCase):
         self.assertEqual(scheduler.check_and_execute_due()[0]["status"], "INCOMPLETE")
         self.assertEqual(len(scope.get(key)["receipts"]), 1)
 
+    def test_budget_checkpoint_resumes_with_latest_diagnostic_and_stops_exact_replay(self):
+        from kitt.core.turn_events import ToolStarted, ToolCompleted, TurnBlocked
+        from kitt.core.progress_tracker import CROSS_TURN_STALL_REASON
+
+        goal = self._contract()
+        prompts = []
+        budgets = {}
+        writes = {"operation": "process.run", "arguments": {
+            "argv": ["sh", "-c", "cat > src/A.java <<'EOF'\nclass A {}\nEOF"],
+        }}
+        tests = {"operation": "process.run", "arguments": {
+            "argv": ["sh", "-c", "which mvn && mvn test -Dtest=CnpjValidatorTest -Dsurefire.useFile=false 2>&1 | tail -40"],
+        }}
+
+        def run_turn(command):
+            prompts.append(command.prompt)
+            budgets[command.turn_id] = SimpleNamespace(snapshot=lambda: {
+                "usage": {"total_tokens": 123, "cost": 0.01},
+            })
+            for index, args in enumerate((writes, tests)):
+                call_id = str(index)
+                yield ToolStarted(tool_name="kitt_runtime", args=args, call_id=call_id)
+                yield ToolCompleted(
+                    tool_name="kitt_runtime", call_id=call_id,
+                    success=index == 0, output=json.dumps({"stdout": "" if index == 0 else
+                        "[ERROR] CnpjValidatorTest.acceptsValidCnpj:22 expected: <true> but was: <false>"}),
+                    error=None if index == 0 else "Sandbox command failed",
+                )
+            yield TurnBlocked(reason="Execution budget checkpoint: model call budget exceeded")
+
+        runtime = SimpleNamespace(
+            database=self.db, workspace_id="ws", goals=self.goals,
+            registry=SimpleNamespace(process_runner=object()),
+            processor=SimpleNamespace(run_turn=run_turn, execution_budgets=budgets),
+            policy=SimpleNamespace(autonomy=SimpleNamespace(level="manual")),
+        )
+        scheduler = GoalScheduler(self.db, self.goals,
+            runtime_step_executor=GoalStepExecutor(lambda: runtime), poll_interval_seconds=0.01)
+        scheduler.schedule_goal(goal.id, heartbeat_enabled=True)
+        assert scheduler.check_and_execute_due()[0]["status"] == "INCOMPLETE"
+        with self.db.get_connection() as connection:
+            connection.execute("UPDATE goals SET next_run_at=0 WHERE id=?", (goal.id,))
+        next_step = scheduler.check_and_execute_due()[0]
+        assert "[KITT BUDGET CONTINUATION" in prompts[1]
+        assert "CnpjValidatorTest.acceptsValidCnpj:22" in prompts[1]
+        assert "Do not restart the item" in prompts[1]
+        assert "class A {}" not in prompts[1]
+        assert next_step["status"] == "BLOCKED"
+        assert next_step["result"]["error"].startswith(CROSS_TURN_STALL_REASON)
+        assert scheduler.check_and_execute_due() == []
+        assert len(prompts) == 2
+        assert self.goals.get(goal.id).tokens_used == 246
+
     def test_host_budget_checkpoint_requeues_without_exhausting_item_attempts(self):
         goal = self._contract(max_attempts=1)
         calls = []

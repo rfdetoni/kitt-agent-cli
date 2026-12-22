@@ -182,7 +182,7 @@ def _maven_download_argv(gate, output):
     # go-offline does not necessarily discover providers loaded dynamically by
     # test plugins. The exact unresolved coordinate is an untrusted suggestion,
     # never authority: it must appear in the one-use approval, not a shell.
-    if gate.toolchain == "maven":
+    if gate.toolchain == "maven" and "Non-resolvable parent POM" not in output[:32768]:
         for line in output[:32768].splitlines():
             if "The following artifacts could not be resolved:" not in line:
                 continue
@@ -395,6 +395,7 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
     ok = _receipt(verified, isolated=True) and verified.returncode == 0
     raw_output = f"{verified.stderr or ''}\n{verified.stdout or ''}"
     output = redact(raw_output.strip())[-2400:]
+    can_continue = False
     if _receipt(verified, isolated=True):
         failure = classify_toolchain_failure(args["offline_argv"], raw_output, network_isolated=True, returncode=verified.returncode) if not ok else None
         try:
@@ -404,7 +405,7 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
                         and set(artifacts) - set(record.get("artifacts", {}))):
                     # The previous download made progress; a later turn may
                     # request a NEW exact approval for the newly missing artifact.
-                    runtime.state.delete(gate.key)
+                    can_continue = runtime.state.delete(gate.key)
                 else:
                     updated = {
                         **record, "artifacts": _artifact_stamp(gate.workspace, artifacts),
@@ -413,6 +414,11 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
                     runtime.state.set(gate.key, updated, ttl_seconds=86400, expected_value=record)
             else:
                 runtime.state.delete(gate.key)
+                # The download succeeded and the actual isolated validator
+                # ran. A compiler/assertion failure is model work, not an
+                # approval failure. Never continue on a missing executable,
+                # timeout, cancellation, or the same unresolved cache.
+                can_continue = not ok and failure is None and verified.returncode > 0
         except (ValueError, sqlite3.Error):
             pass
     receipt = {
@@ -425,6 +431,7 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
         error=None if ok else "Dependencies were downloaded, but the offline project check failed. " + output,
         metadata={
             "project_verification": receipt, "returncode": verified.returncode,
+            "resume_goal_after_prepare": can_continue,
             "timed_out": verified.timed_out, "cancelled": verified.cancelled,
             "sandbox": {
                 "profile": verified.sandbox_profile, "backend": verified.sandbox_backend,

@@ -1843,7 +1843,17 @@ class TurnProcessor(
                     edit_result=None,
                 )
         elif res is not None:
-            yield TurnFailed(error=f"Execution failed: {res.error or res.output}")
+            continue_goal = (
+                pa.tool_name == "kitt_runtime"
+                and pa.normalized_args.get("operation") == "project.prepare"
+                and sec_ctx.principal_type == "GOAL"
+                and res.metadata.get("resume_goal_after_prepare") is True
+            )
+            yield TurnFailed(
+                error=f"Execution failed: {res.error or res.output}",
+                recoverable=continue_goal,
+                recovery_action="resume_goal_after_prepare" if continue_goal else "",
+            )
 
         self.pending_actions.pop(turn_id, None)
         from kitt.core.tool_approval import release_pending_cache

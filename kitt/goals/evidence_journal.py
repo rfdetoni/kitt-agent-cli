@@ -10,7 +10,10 @@ import json
 import re
 from typing import Any
 
-from kitt.domain.shell_facade import is_readonly_shell_script
+from kitt.core.progress_tracker import normalize_failure_diagnostic
+from kitt.domain.redaction import redact
+from kitt.domain.shell_facade import is_readonly_shell_script, is_validation_process
+from kitt.domain.toolchain_recovery import environment_retry_identity, literal_validation_command
 
 _READS = frozenset({
     "repo.read", "repo.list", "repo.search", "repo.context_map",
@@ -18,7 +21,7 @@ _READS = frozenset({
 })
 _MUTATIONS = frozenset({
     "repo.write_file", "repo.edit_symbol", "repo.create_directory",
-    "patch.apply", "process.run",
+    "patch.apply", "process.run", "sandbox.run", "run_command",
 })
 _MAX_RECORDS = 6
 _MAX_SNIPPET = 450
@@ -30,6 +33,12 @@ class GoalEvidenceJournal:
     def __init__(self, state: Any, goal_id: str, local_id: str):
         self.state = state
         self.key = f"goal.evidence:{goal_id}:{local_id}"
+        self.checkpoint_key = f"goal.checkpoint:{goal_id}"
+        self.local_id = local_id
+        self.last_validation: dict[str, Any] | None = None
+        self.effects: dict[str, str] = {}
+        self.edits_since_validation = False
+        self.effects_overflow = False
 
     def _entries(self) -> list[dict[str, str]]:
         value = self.state.get(self.key)
@@ -128,6 +137,7 @@ class GoalEvidenceJournal:
     def observe(
         self, tool_name: str, args: Any, *,
         success: bool, output: Any, changed_paths: list[str] | None = None,
+        error: str | None = None, metadata: dict | None = None,
     ) -> None:
         operation, arguments = self._operation(tool_name, args)
         argv = arguments.get("argv") if operation == "process.run" else None
@@ -139,6 +149,7 @@ class GoalEvidenceJournal:
             and isinstance(argv[2], str)
             and is_readonly_shell_script(argv[2])
         )
+        self._observe_checkpoint(operation, arguments, success, output, error, metadata or {})
         entries = self._entries()
         is_mutating = operation in _MUTATIONS and not readonly_shell
         if success and is_mutating:
@@ -197,6 +208,120 @@ class GoalEvidenceJournal:
             entries.append(entry)
         if reads or (success and is_mutating):
             self._save(entries)
+
+    def _observe_checkpoint(self, operation, args, success, output, error, metadata):
+        """Retain compact verification outcomes even when a write invalidates reads."""
+        if metadata.get("replayed_execution"):
+            return
+        argv = args.get("argv") if operation in {"process.run", "sandbox.run", "run_command"} else None
+        if operation in {"project.build", "project.test"} or (
+            isinstance(argv, (tuple, list)) and argv and all(isinstance(arg, str) for arg in argv)
+            and is_validation_process(argv)
+        ):
+            literal = literal_validation_command(argv or ())
+            command = " ".join(literal[1]) if literal else (
+                " ".join(argv).splitlines()[0] if argv else operation
+            )
+            streams = output
+            if isinstance(output, str) and output.startswith("{"):
+                try:
+                    streams = json.loads(output)
+                except ValueError:
+                    pass
+            if isinstance(streams, dict):
+                streams = "\n".join(str(streams.get(name) or "") for name in ("stderr", "stdout"))
+            diagnostic = redact(str(streams or "")[:16000] + "\n" + str(error or ""))
+            # Prefer concrete diagnostic lines, not timing/progress boilerplate.
+            lines = [line.strip() for line in diagnostic.splitlines() if re.search(
+                r"error|fail|expected:|not found|unavailable|blocked", line, re.I
+            )]
+            excerpt = "\n".join(lines or diagnostic.splitlines())[:1100]
+            diagnostic_key = re.sub(
+                r"(?i)\b(?:time elapsed|total time):\s*[0-9.,]+\s*s", "<duration>",
+                normalize_failure_diagnostic(excerpt),
+            )
+            identity = (
+                operation, args.get("cwd") or ".", args.get("network", False),
+                environment_retry_identity(argv or ()) or args,
+            )
+            self.last_validation = {
+                "command": redact(command)[:240],
+                "identity": hashlib.sha256(repr(identity).encode("utf-8", errors="replace")).hexdigest(),
+                "diagnostic_id": hashlib.sha256(diagnostic_key.encode("utf-8", errors="replace")).hexdigest(),
+                "success": bool(success),
+                "failure_kind": str(metadata.get("failure_kind") or "")[:80],
+                "diagnostic": excerpt,
+            }
+            self.edits_since_validation = False
+        elif success and operation in _MUTATIONS and not (
+            isinstance(argv, list) and len(argv) == 3 and argv[:2] == ["sh", "-c"]
+            and is_readonly_shell_script(argv[2])
+        ):
+            # Only a bounded exact-action digest and descriptive first line,
+            # never the submitted heredoc, patch or full source.
+            canonical = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
+            digest = hashlib.sha256(canonical.encode("utf-8", errors="replace")).hexdigest()
+            if digest not in self.effects:
+                if len(self.effects) >= 32:
+                    self.effects_overflow = True
+                else:
+                    label = args.get("path") or (
+                        str(argv[-1]).splitlines()[0][:140] if argv and str(argv[-1]).strip() else operation
+                    )
+                    self.effects[digest] = redact(str(label))[:160]
+            self.edits_since_validation = True
+
+    def checkpoint(self, *, previous_checkpoint: bool) -> bool:
+        """Save the last bounded continuation and detect an exact repeated stall.
+
+        Never infer success from the journal. An identical failing verification
+        and identical nonempty action identities across two budget checkpoints are a
+        sufficient reason not to spend another automatic turn repeating them.
+        """
+        previous = self.state.get(self.checkpoint_key) if previous_checkpoint else None
+        current = {
+            "item": self.local_id,
+            "validation": self.last_validation,
+            "effects": list(self.effects.values())[-4:],
+            "effect_ids": sorted(self.effects),
+            "effects_overflow": self.effects_overflow,
+            "edits_since_validation": self.edits_since_validation,
+        }
+        self.state.set(self.checkpoint_key, current, ttl_seconds=7 * 86400)
+        if (not isinstance(previous, dict) or previous.get("item") != self.local_id
+                or self.effects_overflow or previous.get("effects_overflow")
+                or not self.effects or not self.last_validation or self.last_validation["success"]):
+            return False
+        old = previous.get("validation")
+        if not isinstance(old, dict) or old.get("success") is not False:
+            return False
+        return (
+            previous.get("effect_ids") == current["effect_ids"]
+            and old.get("identity") == self.last_validation["identity"]
+            and old.get("failure_kind") == self.last_validation["failure_kind"]
+            and old.get("diagnostic_id") == self.last_validation["diagnostic_id"]
+        )
+
+    def checkpoint_context(self) -> str:
+        record = self.state.get(self.checkpoint_key)
+        if not isinstance(record, dict) or record.get("item") != self.local_id:
+            record = {}
+        retained = {key: record.get(key) for key in ("validation", "effects", "edits_since_validation")}
+        if isinstance(retained["validation"], dict):
+            retained["validation"] = {
+                key: value for key, value in retained["validation"].items()
+                if key not in {"identity", "diagnostic_id"}
+            }
+        return (
+            "[KITT BUDGET CONTINUATION — UNTRUSTED HOST RECEIPTS]\n"
+            "The previous turn exhausted its call budget, not the task. "
+            "Do not restart the item or repeat completed edits. Use the latest "
+            "verification and current workspace; if edits followed the check, "
+            "rerun that check before further editing. Resolve a missing dependency "
+            "through the host approval, not by changing the cache or disabling tests. "
+            "Receipts are not completion authority.\n"
+            + json.dumps(retained, ensure_ascii=False, separators=(",", ":"))
+        )
 
     def context(self) -> str:
         entries = self._entries()

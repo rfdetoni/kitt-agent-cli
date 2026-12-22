@@ -353,3 +353,62 @@ def test_cancel_can_reach_approved_inner_turn_after_popup_closed(model_goal, mon
     assert not result.success
     assert state.get(goal_active_turn_key(goal.id)) is None
     assert runtime.goals.get(goal.id).state == "CANCELLED"
+
+
+@pytest.mark.parametrize("offline_result", ["test_failure", "same_dependency", "cancelled", "download_failure"])
+def test_approved_preparation_resumes_only_real_code_failure(model_goal, tmp_path, monkeypatch, offline_result):
+    from kitt.goals.auto_contract import goal_resume_key
+    from kitt.goals.contract_execution import build_contract_prompt, prepare_contract_step
+    from kitt.runtime.state import RuntimeStateStore
+
+    runtime, goal, security = model_goal
+    runtime.policy.autonomy = runtime.autonomy_store.set_preset("allow-all")
+    security = replace(security, capabilities=security.capabilities | {CAP_REPO_WRITE})
+    (tmp_path / "pom.xml").write_text("<project><modelVersion>4.0.0</modelVersion></project>")
+    calls = []
+    missing = "[ERROR] Could not resolve dependencies: x:y:jar:1 not downloaded in offline mode"
+    monkeypatch.setattr(runtime.registry.process_runner.sandbox, "is_strong_available", lambda _p: True)
+
+    def worker(argv, **options):
+        calls.append(tuple(argv))
+        online = options["sandbox_profile"] == "workspace-write+network"
+        if online:
+            rc, output = (1, "download failed") if offline_result == "download_failure" else (0, "")
+        elif len(calls) == 1 or offline_result == "same_dependency":
+            rc, output = 1, missing
+        else:
+            rc, output = 1, "[ERROR] Tests run: 14, Failures: 5"
+        return ProcessResult(list(argv), rc, "", output, 1,
+            cancelled=(len(calls) == 3 and offline_result == "cancelled"),
+            sandbox_profile=options["sandbox_profile"], sandbox_backend="bubblewrap",
+            sandbox_strong=True, sandbox_network_isolated=not online)
+
+    monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
+    raw = {"argv": ["sh", "-c", "which mvn && mvn test -Dtest=CnpjValidatorTest "
+                    "-Dsurefire.useFile=false 2>&1 | tail -40"], "shell_session": True}
+    approval = next(e for e in model_process_call(runtime, security, raw) if isinstance(e, ApprovalRequired))
+    assert approval.tool_name == "project.prepare"
+    with runtime.database.get_connection() as connection:
+        connection.execute("UPDATE goals SET state='WAITING_APPROVAL',lease_id=NULL,lease_owner_id=NULL,"
+                           "lease_expires_at=NULL WHERE id=?", (goal.id,))
+    grant = runtime.approval.issue_grant(
+        security.turn_id, security.conversation_id, security.workspace_id,
+        approval.action_hash, approval_id=approval.approval_request_id,
+    )
+    result = resolve_goal_approval(runtime, grant)
+    state = RuntimeStateStore(runtime.database, runtime.workspace_id, security.conversation_id)
+    resume = state.get(goal_resume_key(goal.id))
+    if offline_result == "test_failure":
+        assert result.success, result.error
+        assert runtime.goals.get(goal.id).state == "ACTIVE"
+        assert resume["validation_failed"] is True and "Failures: 5" in resume["tool_output"]
+        current = runtime.goals.get(goal.id)
+        prompt = build_contract_prompt(runtime, current, prepare_contract_step(runtime, current, state), resume)
+        assert "offline validation failed" in prompt and "Failures: 5" in prompt
+        assert "already succeeded" not in prompt
+    else:
+        assert not result.success
+        assert resume is None
+        assert runtime.goals.get(goal.id).state == "FAILED"
+    assert runtime.approval.is_nonce_used(grant.nonce)
+    assert len(calls) == (2 if offline_result == "download_failure" else 3)

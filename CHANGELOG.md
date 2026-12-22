@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.7.5 — resume budgeted work and recover compound validation
+
+- Recognize a literal executable probe before the same validator and preserve benign Maven Surefire report options and selected tests; reject arbitrary shell chains.
+- Warm the project for an unresolved parent POM. An approved download followed by a real offline compiler/test failure resumes the current goal with that failure, never a false pass.
+- Preserve bounded validation and effect receipts at budget checkpoints, charge the actual model wallet, and stop exact repeated failing continuations rather than restarting the item.
+- Reserve goal continuation, evidence and active-operation state from generic model writes.
+
 ## 2.7.4 — exact approval shortcuts
 
 - A/Y approves the displayed request; G selects explicit workspace-wide Allow-all only where available.

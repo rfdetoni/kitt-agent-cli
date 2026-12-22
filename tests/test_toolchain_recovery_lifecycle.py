@@ -251,3 +251,58 @@ def test_dynamic_provider_exact_download_approval_and_real_status(workspace, mon
         events = list(runtime.processor.continue_turn(sec.turn_id, grant))
     assert any(isinstance(event, TurnCompleted) and "offline check passed" in event.response for event in events)
     assert len(calls) == 3 and calls[0][0] == calls[2][0]
+
+
+def test_exact_log_shape_requests_approval_and_propagates_real_test_failure(workspace, monkeypatch):
+    runtime, sec, calls, jar = workspace
+    def worker(argv, **options):
+        calls.append((tuple(argv), options))
+        online = options["sandbox_profile"] == "workspace-write+network"
+        if online:
+            jar.write_bytes(b"fixture")
+        return ProcessResult(
+            list(argv), 0 if online else 1, "",
+            "" if online else ("[ERROR] Tests run: 14, Failures: 5" if jar.exists() else _BAD_MAVEN), 1,
+            sandbox_profile=options["sandbox_profile"], sandbox_backend="bubblewrap",
+            sandbox_strong=True, sandbox_network_isolated=not online,
+        )
+    monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
+    raw = {"argv": ["sh", "-c", "which mvn && mvn test -Dtest=CnpjValidatorTest "
+        "-Dsurefire.useFile=false 2>&1 | tail -40"], "shell_session": True}
+    approval = _from_model(runtime, sec, raw=raw)
+    assert approval.tool_name == "project.prepare"
+    assert calls[0][0] == (
+        "mvn", "-o", "-q", "-Dmaven.repo.local=.kitt-maven-cache/repository",
+        "-Dtest=CnpjValidatorTest", "-Dsurefire.useFile=false", "test",
+    )
+    assert len(calls) == 1
+    grant = runtime.approval.issue_grant(
+        sec.turn_id, sec.conversation_id, sec.workspace_id, approval.action_hash,
+        approval_id=approval.approval_request_id,
+    )
+    assert grant is not None
+    result = _call(runtime, sec, approval.args, operation="project.prepare", grant=grant,
+                   approval_id=approval.approval_request_id)
+    assert not result.success and not result.requires_approval
+    assert "Failures: 5" in result.error
+    assert len(calls) == 3 and calls[0][0] == calls[2][0]
+
+
+def test_missing_parent_warms_project_instead_of_only_fetching_parent(workspace, monkeypatch):
+    runtime, sec, calls, _ = workspace
+    def worker(argv, **options):
+        calls.append((tuple(argv), options))
+        return ProcessResult(list(argv), 1, "",
+            "[FATAL] Non-resolvable parent POM: The following artifacts could not be resolved: "
+            "org.springframework.boot:spring-boot-starter-parent:pom:4.1.2 (absent): "
+            "Cannot access central in offline mode", 1,
+            sandbox_profile=options["sandbox_profile"], sandbox_backend="bubblewrap",
+            sandbox_strong=True, sandbox_network_isolated=True)
+
+    monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
+    approval = _from_model(runtime, sec, raw={"argv": ["sh", "-c",
+        "./mvnw test -pl . -Dtest=CnpjValidatorTest -Dsurefire.useFile=false 2>&1 | tail -40"],
+        "shell_session": True})
+    assert approval.args["argv"][-1].endswith(":go-offline")
+    assert calls[0][0][0] == "mvn"
+    assert len(calls) == 1

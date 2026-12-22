@@ -169,9 +169,15 @@ class GoalStepExecutor:
             GoalEvidenceJournal(state, goal.id, contract_item.local_id)
             if contract_item is not None else None
         )
+        previous_checkpoint = bool(contract_item is not None and str(
+            contract_item.last_feedback or ""
+        ).startswith("Execution budget checkpoint:") and contract_item.last_feedback != RESCUE_CHECKPOINT)
+        previous_evidence = evidence_journal.context() if evidence_journal else ""
+        if previous_checkpoint and evidence_journal is not None:
+            previous_evidence += "\n\n" + evidence_journal.checkpoint_context()
         prompt = build_contract_prompt(
             runtime, goal, contract_step, resume,
-            previous_evidence=evidence_journal.context() if evidence_journal else "",
+            previous_evidence=previous_evidence,
         )
         shell_wire = False
         try:
@@ -298,7 +304,7 @@ class GoalStepExecutor:
                         if evidence_journal is not None and call is not None:
                             evidence_journal.observe(
                                 call[0], call[1], success=bool(event.success),
-                                output=event.output,
+                                output=event.output, error=event.error, metadata=event.metadata,
                                 changed_paths=paths if event.success else None,
                             )
                         if rescue is not None and call is not None and event.success and not event.metadata.get("replayed_execution"):
@@ -328,7 +334,6 @@ class GoalStepExecutor:
                             approval_id=event.approval_request_id,
                         )
                         if rescue_retry:
-                            self._account_rescue_budget(runtime, command.turn_id, result)
                             result["rescue"] = {"status": "waiting_for_approval"}
                         return result
                     elif isinstance(event, TurnCompleted):
@@ -380,6 +385,7 @@ class GoalStepExecutor:
                 raise
             result.update(status="BLOCKED", error=f"Retry execution failed ({type(exc).__name__}).")
         finally:
+            self._account_execution_budget(runtime, command.turn_id, result)
             state.delete(active_turn_key)
             if progress_history is not None:
                 receipts = progress_history.snapshot()
@@ -401,6 +407,21 @@ class GoalStepExecutor:
                         # replace the existing authoritative execution journal.
                         logger.warning("Could not persist cross-turn progress for the current contract item")
                         effects_durable = not effects_changed
+
+        if (
+            evidence_journal is not None and result["status"] == "INCOMPLETE"
+            and str(result.get("error") or "").startswith("Execution budget checkpoint:")
+        ):
+            try:
+                if evidence_journal.checkpoint(previous_checkpoint=previous_checkpoint):
+                    diagnostic = (evidence_journal.last_validation or {}).get("diagnostic", "")
+                    result.update(
+                        status="BLOCKED", block_reason="NO_PROGRESS",
+                        error=CROSS_TURN_STALL_REASON + (" Last validation: " + diagnostic if diagnostic else ""),
+                    )
+            except (ValueError, sqlite3.Error):
+                result.update(status="BLOCKED", block_reason="ENVIRONMENT",
+                              error="Could not persist the budget continuation. Inspect host receipts before resuming.")
 
         if not effects_durable and result["status"] != "SUCCEEDED":
             result.update(
@@ -427,7 +448,7 @@ class GoalStepExecutor:
             result["tokens"] += usage["tokens"]
             result["cost"] += usage["cost"]
             if rescue is not None:
-                self._account_rescue_budget(runtime, command.turn_id, result)
+                self._account_execution_budget(runtime, command.turn_id, result)
             result["rescue"] = {"status": status, "requested": usage["requested"]}
             if status in {"retry_scheduled", "verified_recipe_retry"}:
                 result.update(status="INCOMPLETE", error=RESCUE_CHECKPOINT, block_reason="RESOLVABLE")
@@ -477,12 +498,12 @@ class GoalStepExecutor:
                 )}
             if rescue_retry:
                 self._remember_rescue(rescue, verified_result, security)
-                self._account_rescue_budget(runtime, command.turn_id, verified_result)
+                self._account_execution_budget(runtime, command.turn_id, verified_result)
             return verified_result
         if rescue_retry:
             self._remember_rescue(rescue, result, security)
             self._stop_after_rescue(result)
-            self._account_rescue_budget(runtime, command.turn_id, result)
+            self._account_execution_budget(runtime, command.turn_id, result)
         if contract_item is not None:
             forget_failed_parallel_item(state, goal.id, contract_item.local_id)
         return result
@@ -496,7 +517,7 @@ class GoalStepExecutor:
             logger.warning("Could not reconcile a verified rescue recipe")
 
     @staticmethod
-    def _account_rescue_budget(runtime, turn_id, result):
+    def _account_execution_budget(runtime, turn_id, result):
         # Blocked turns may never reach MetricsRecorded; their wallet still
         # reports real model usage. Reconcile, rather than double charge.
         budget = getattr(runtime.processor, "execution_budgets", {}).get(turn_id)

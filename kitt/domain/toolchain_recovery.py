@@ -15,6 +15,7 @@ WORKSPACE_CACHE_DIR = ".kitt-toolchain-cache"
 _MAVEN_REPOSITORY = "-Dmaven.repo.local="
 _MAVEN_WARM = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:go-offline"
 _PLAIN_SHELL = re.compile(r"[A-Za-z0-9_./=:@+, \t-]+")
+_EXECUTABLE_PROBE = re.compile(r"(?:which|command[ \t]+-v)[ \t]+([a-zA-Z0-9_-]+)[ \t]*&&[ \t]+")
 _OUTPUT_TAIL = re.compile(r"[ \t]+2>&1[ \t]*\|[ \t]*tail[ \t]+(?:-[0-9]{1,4}|-n[ \t]+[0-9]{1,4})$")
 _MAVEN_TEST = re.compile(r"-Dtest=[A-Za-z0-9_.$-]{1,160}(?:,[A-Za-z0-9_.$-]{1,160})*")
 _CACHE_SEGMENTS = frozenset({
@@ -72,6 +73,15 @@ def _literal_command(argv: Sequence[str]) -> tuple[str, ...]:
         # original validator directly and obtains its real exit status.
         script = _OUTPUT_TAIL.sub("", script.strip(" \t"))
         script = re.sub(r"[ \t]+2>&1$", "", script)
+        # A literal executable-presence check followed by the same executable
+        # adds no side effect. Do not strip arbitrary conditional prefixes.
+        probe = _EXECUTABLE_PROBE.match(script)
+        if probe:
+            executable = probe.group(1)
+            remainder = script[probe.end():]
+            if executable not in _TOOLCHAINS or remainder.split(None, 1)[:1] != [executable]:
+                return ()
+            script = remainder
         if not _PLAIN_SHELL.fullmatch(script):
             return ()
         argv = script.split()
@@ -196,6 +206,13 @@ def _maven_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> R
             return None
         argv = (*argv[:index], *argv[index + 2:])
     tests = tuple(arg for arg in argv[1:] if _MAVEN_TEST.fullmatch(arg))
+    # Surefire's display-only setting changes report presentation, not
+    # discovery or pass/fail semantics. Preserve it on the offline replay.
+    display = tuple(arg for arg in argv[1:] if arg in {
+        "-Dsurefire.useFile=false", "-Dsurefire.useFile=true",
+    })
+    if len(display) > 1:
+        return None
     if len(tests) > 1:
         return None
     phases = [arg for arg in argv[1:] if arg in {"test", "compile"}]
@@ -205,11 +222,11 @@ def _maven_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> R
         return None
     phase = phases[0]
     cache = repo_flags[0].removeprefix(_MAVEN_REPOSITORY) if repo_flags else f"{MAVEN_CACHE_DIR}/repository"
-    if ((phase == "test" and skip) or (phase != "test" and tests)
+    if ((phase == "test" and skip) or (phase != "test" and (tests or display))
             or cache not in {f"{MAVEN_CACHE_DIR}/repository", ".mvn-local/repo"}):
         return None
     if set(argv[1:]) - {
-        phase, *repo_flags, *tests, "-DskipTests", "-o", "--offline", "-q", "--quiet", "-B", "--batch-mode", "-ntp", "--no-transfer-progress",
+        phase, *repo_flags, *tests, *display, "-DskipTests", "-o", "--offline", "-q", "--quiet", "-B", "--batch-mode", "-ntp", "--no-transfer-progress",
     }:
         return None
     project = "pom.xml"
@@ -227,7 +244,7 @@ def _maven_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> R
     repo = _MAVEN_REPOSITORY + cache
     return RecoveryRecipe(
         "maven", project, cache, ("mvn", "-B", "-ntp", repo, _MAVEN_WARM),
-        (offline_tool, "-o", "-q", repo, *tests, *(("-DskipTests",) if skip else ()), phase),
+        (offline_tool, "-o", "-q", repo, *tests, *display, *(("-DskipTests",) if skip else ()), phase),
         tuple(required), "java.selected_tests" if tests else "java.tests" if phase == "test" else "java.compile",
     )
 
