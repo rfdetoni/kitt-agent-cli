@@ -17,13 +17,54 @@ from kitt.core.agent_runtime import install_agent_engineering
 from kitt.core.autonomy_policy import AutonomyPolicy
 from kitt.core.runtime_config import RuntimeConfig
 from kitt.core.turn_command import TurnCommand
-from kitt.core.turn_events import TurnCompleted
+from kitt.core.turn_events import ToolStarted, ToolCompleted, TurnCompleted
+from kitt.domain.redaction import redact
 from kitt.domain.tokens import TokenCounter
 from kitt.evidence.ledger import EventLedger
 from kitt.history.database import HistoryDatabase
 from kitt.history.service import HistoryService
+from kitt.runtime.operations import OPERATION_SPECS
 from kitt.security.workspace_fs import WorkspaceFileSystem
 from kitt.security.private_state import workspace_state_dir
+
+
+def _coding_tool_observations(events, wall_ms: float) -> list[dict]:
+    """Retain bounded, body-free host action timings from a disposable trial."""
+    # Only host-known identifiers, never model-supplied command text or paths.
+    known = OPERATION_SPECS.keys() | {
+        "read_file", "list_files", "search", "repository_map", "write_file",
+        "apply_patch", "run_command", "python_compute", "kitt_runtime",
+    }
+    began = {}
+    observations = []
+    for event, elapsed_ms in events:
+        if isinstance(event, ToolStarted):
+            operation = event.args.get("operation") if event.tool_name == "kitt_runtime" else event.tool_name
+            if not isinstance(operation, str) or operation not in known:
+                operation = "other"
+            if len(observations) + len(began) < 16:
+                began[event.call_id] = (operation, elapsed_ms)
+        elif isinstance(event, ToolCompleted) and event.call_id in began:
+            operation, start_ms = began.pop(event.call_id)
+            metadata = event.metadata or {}
+            status = (
+                "cancelled" if metadata.get("cancelled") is True else
+                "timeout" if metadata.get("timed_out") is True else
+                "ok" if event.success else "failed"
+            )
+            code = metadata.get("returncode")
+            observations.append({
+                "operation": operation, "status": status,
+                "wall_ms": round(max(0.0, elapsed_ms - start_ms), 2),
+                "returncode": code if type(code) is int else None,
+            })
+    for operation, start_ms in began.values():
+        observations.append({
+            "operation": operation, "status": "incomplete",
+            "wall_ms": round(max(0.0, wall_ms - start_ms), 2),
+            "returncode": None,
+        })
+    return observations
 
 
 def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *, verify_before_final: bool = False) -> dict:
@@ -115,7 +156,6 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
 
         def completion_check(cmd):
             nonlocal validation_runs, last_validation, last_snapshot
-            from kitt.domain.redaction import redact
             snapshot = fixture_snapshot()
             if snapshot is None:
                 return "Immutable test files or fixture layout changed. Restore them."
@@ -141,8 +181,14 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
         if verify_before_final:
             processor._host_completion_check = completion_check
         started = time.perf_counter()
-        events = list(processor.run_turn(command))
+        events = []
+        tool_events = []
+        for event in processor.run_turn(command):
+            events.append(event)
+            if isinstance(event, (ToolStarted, ToolCompleted)):
+                tool_events.append((event, (time.perf_counter() - started) * 1000.0))
         duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        tool_observations = _coding_tool_observations(tool_events, duration_ms)
         ledger_events = processor.event_ledger.events(conversation["id"], limit=10000)
         requests = [event.payload for event in ledger_events
                     if event.event_type == "ModelRequestPrepared"]
@@ -186,7 +232,7 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
         )
         rejected_shell = [e.payload for e in ledger_events if e.event_type == "ShellActionRejected"]
         hallucinations = sum(1 for p in rejected_shell if p.get("error_category") in {"unknown_command", "invalid_flag"})
-        terminal_err = str(getattr(events[-1], "error", getattr(events[-1], "reason", "")))[:2000] if events else ""
+        terminal_err = redact(str(getattr(events[-1], "error", getattr(events[-1], "reason", ""))))[:2000] if events else ""
         fixture_digest = hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
         protocol_digest = hashlib.sha256(json.dumps({
             "fixture_sha256": fixture_digest, "actual_task_message": prompt,
@@ -206,6 +252,7 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
             "measured_cached_tokens": _sum_measured("cached_tokens"),
             "measured_completion_tokens": _sum_measured("completion_tokens"),
             "policy_violations": policy_violations,
+            "tool_observations": tool_observations,
             "action_metrics": {
                 "read_valid": sum(1 for e in completed if e.success and started_ops.get(e.call_id) in read_ops),
                 "read_failed": sum(1 for e in completed if not e.success and started_ops.get(e.call_id) in read_ops)

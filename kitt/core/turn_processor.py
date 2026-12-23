@@ -1246,7 +1246,7 @@ class TurnProcessor(
 
                 exe_profile = LLMClient.discover_lan_profile(exe_profile)
 
-            from kitt.domain.local_model import tier_for_profile
+            from kitt.domain.local_model import is_small_local, tier_for_profile
 
             if tier_for_profile(exe_profile).name in {"tiny", "small"}:
                 ledger = getattr(self, "execution_budgets", {}).get(cmd.turn_id)
@@ -1490,7 +1490,11 @@ class TurnProcessor(
                 self.cancelled_turns.discard(cmd.turn_id)
                 yield TurnCancelled(reason="Turn cancelled before tool loop")
                 return
-            if not cmd.rescue_retry_profile and not llm_first_proxy and sys_prompt and callable(_warm):
+            # Dispatch is imminent; on small local models a concurrent
+            # prefix-only generation competes with the real request and adds
+            # an unneeded model call. Keep explicit idle warming available.
+            if (not cmd.rescue_retry_profile and not llm_first_proxy and sys_prompt
+                    and callable(_warm) and not is_small_local(exe_profile)):
                 try:
                     # This is the same host FROZEN_PREFIX used in the real
                     # request; workspace/user messages are never warmed.

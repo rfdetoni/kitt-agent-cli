@@ -168,7 +168,11 @@ class ManagedProcessManager:
                 and sandbox_profile in {"workspace-write", "workspace-write+network"}
             ):
                 script = workspace_maven_script(script, Path("/workspace"))
-            command = ("eval " + shlex.quote(script) + "; " + status_var + "=$?; "
+            # The parent shell reads its control frames from stdin. Keep that
+            # pipe private from each noninteractive action (otherwise e.g.
+            # bare cat/read blocks until the whole tool deadline), while
+            # explicit input redirections and pipelines still work.
+            command = ("eval " + shlex.quote(script) + " </dev/null; " + status_var + "=$?; "
                        + "command printf '\\036KITT_" + token + ":%s\\037' \"$" + status_var + "\" >&8; "
                        + "command printf '\\036KITT_" + token + "\\037' >&9; unset " + status_var + "\n")
             self._validate_control(session, security_context)

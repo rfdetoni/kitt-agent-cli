@@ -288,3 +288,23 @@ def test_coding_trial_can_correct_failed_completion_within_original_budget(tmp_p
     assert result["completion_validation_runs"] == 2
     assert result["model_calls"] == 4
     assert result["unchanged_tests"] and result["unchanged_layout"]
+
+
+def test_coding_trial_tool_observations_capture_timeout_without_payloads():
+    from kitt.composition.learn import _coding_tool_observations
+    from kitt.core.turn_events import ToolCompleted, ToolStarted
+
+    events = [
+        (ToolStarted(tool_name="kitt_runtime", call_id="a",
+                     args={"operation": "process.run", "arguments": {"argv": ["secret"]}}), 12.0),
+        (ToolCompleted(tool_name="kitt_runtime", call_id="a", success=False,
+                       metadata={"timed_out": True, "returncode": -1}, error="secret"), 120012.0),
+        (ToolStarted(tool_name="kitt_runtime", call_id="b", args={"operation": "repo.read"}), 120013.0),
+        (ToolCompleted(tool_name="kitt_runtime", call_id="b", success=True), 120015.0),
+        (ToolStarted(tool_name="secret", call_id="c"), 120016.0),
+    ]
+    assert _coding_tool_observations(events, 120017.0) == [
+        {"operation": "process.run", "status": "timeout", "wall_ms": 120000.0, "returncode": -1},
+        {"operation": "repo.read", "status": "ok", "wall_ms": 2.0, "returncode": None},
+        {"operation": "other", "status": "incomplete", "wall_ms": 1.0, "returncode": None},
+    ]

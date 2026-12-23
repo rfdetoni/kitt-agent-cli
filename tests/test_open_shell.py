@@ -87,6 +87,16 @@ def test_persistent_shell_keeps_state_per_conversation(tmp_path):
         with pytest.raises(PermissionError):
             manager.read(private_process, security_context=different_principal, _private_shell=True)
         assert run("greet", later).stdout == "hello"
+        # A tiny model may omit a filename or launch a command which reads
+        # stdin. It must see EOF rather than block on the shell control pipe.
+        result = run("cat", later)
+        assert result.returncode == 0 and not result.timed_out and result.stdout == ""
+        result = run("read unused", later)
+        assert result.returncode == 1 and not result.timed_out
+        # Explicit input, pipes, and parent shell state still work.
+        assert run("cat <<'EOF'\nprovided input\nEOF", later).stdout == "provided input\n"
+        assert run("printf pipe | cat", later).stdout == "pipe"
+        assert run("greet", later).stdout == "hello"
         assert run("exit 7", later).returncode == 7
         assert run("printf '%s' \"${VALUE-unset}\"", later).stdout == "unset"
         timed = manager.run_shell(["sh", "-c", "sleep 10"], conversation_id="one",
@@ -94,6 +104,23 @@ def test_persistent_shell_keeps_state_per_conversation(tmp_path):
                                   sandbox_profile="full-access", timeout_seconds=1)
         assert timed.timed_out and timed.returncode != 0
         assert run("printf recovered", later).stdout == "recovered"
+        from threading import Timer
+        from kitt.core.cancellation import CancellationToken
+
+        token = CancellationToken()
+        timer = Timer(0.1, token.cancel)
+        timer.start()
+        try:
+            cancelled = manager.run_shell(
+                ["sh", "-c", "sleep 10"], conversation_id="one", turn_id="t2",
+                security_context=later, sandbox_profile="full-access",
+                timeout_seconds=3, cancellation=token,
+            )
+            assert cancelled.cancelled and not cancelled.timed_out and cancelled.returncode != 0
+        finally:
+            timer.cancel()
+            timer.join()
+        assert run("printf recovered-again", later).stdout == "recovered-again"
     finally:
         manager.close()
         registry.close()

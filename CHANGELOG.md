@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.1 — reliable shell execution and benchmark diagnostics
+
+- Isolate persistent shell action stdin from the control channel; report timeout and cancellation accurately.
+- Skip redundant immediate prewarm calls for small local models, retaining explicit idle warming.
+- Separate actual model readiness from inference TTFT, reuse a dedicated private compiled-kernel cache, and report verified provider capabilities.
+- Preserve bounded coding-trial diagnostics and model/host timings.
+
 ## 2.9.0 — bounded inference and verified local-model benchmarks
 
 - Same-revision, isolated worktree comparisons with strict evidence and replay prevention.

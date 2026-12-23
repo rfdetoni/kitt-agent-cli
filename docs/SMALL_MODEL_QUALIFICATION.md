@@ -16,8 +16,14 @@ The identifier is an operator declaration, not remote hardware attestation.
 This harness does not reset model or KV cache. For `cold` comparisons, provide
 an actually cold/disabled-cache setup for every repetition; otherwise use a
 controlled warm setup, or leave `--cache-condition uncontrolled` (no comparative
-qualification). The report does not include prompt, patch, credentials, or raw
-stdout. Use an isolated test server, not a production conversation.
+qualification). The optional one-token background prewarm is deliberately disabled for
+qualification, so every generation is accounted for and the declared cache
+condition is not modified by an unmetered request. This policy is part of the
+trial protocol digest; do not compare with a historical receipt that lacks it.
+The report includes the measured call timeline, host action counters, bounded
+diagnostic observations, sanitized terminal errors and initial/final validation
+status. It does not include prompt, patch, commands, credentials or raw stdout.
+Use an isolated test server, not a production conversation.
 
 ```sh
 python benchmarks/small_model_e2e.py --live --model MODEL --extended --repeats 5 \

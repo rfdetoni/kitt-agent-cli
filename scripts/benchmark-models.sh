@@ -13,6 +13,7 @@ import platform
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -95,6 +96,11 @@ def download(name):
     part.rename(dest)
     return dest
 
+class EndpointHTTPError(RuntimeError):
+    def __init__(self, status, path):
+        self.status = status
+        super().__init__(f"HTTP {status} em {path}")
+
 def endpoint(port, path, payload=None, timeout=5):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
@@ -102,14 +108,100 @@ def endpoint(port, path, payload=None, timeout=5):
                      None if payload is None else json.dumps(payload), {"Content-Type": "application/json"})
         res = conn.getresponse()
         if res.status != 200:
-            raise RuntimeError(f"HTTP {res.status} em {path}: {res.read(512)!r}")
-        return json.loads(res.read())
+            raise EndpointHTTPError(res.status, path)
+        body = res.read(1024 * 1024 + 1)
+        if len(body) > 1024 * 1024:
+            raise RuntimeError(f"Resposta de metadados excede 1 MiB em {path}")
+        try:
+            data = json.loads(body)
+        except ValueError as exc:
+            raise RuntimeError(f"Metadados JSON inválidos em {path}; requer Inference >= 0.2.4") from exc
+        if not isinstance(data, dict):
+            raise RuntimeError(f"Metadados inválidos em {path}; requer Inference >= 0.2.4")
+        return data
     finally:
         conn.close()
 
+def ready_metadata(proc, port, alias, started):
+    # Discovery includes the loading alias. Require explicit readiness before
+    # timing the first generation; a slow kernel compile belongs to startup.
+    deadline = started + a.startup_timeout
+    last_state = "sem resposta"
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"Inference terminou: {proc.returncode}; consulte inference.log")
+        try:
+            timeout = max(0.001, min(5, deadline - time.monotonic()))
+            status = endpoint(port, "/v1/status", timeout=timeout)
+            last_state = status.get("state")
+            if last_state not in ("ready", "loading", "busy", "idle_unloaded", "unavailable"):
+                raise RuntimeError("Estado ausente ou inválido em /v1/status; requer Inference >= 0.2.4")
+            if last_state == "ready":
+                timeout = max(0.001, min(5, deadline - time.monotonic()))
+                listing = endpoint(port, "/v1/models", timeout=timeout)
+                entries = listing.get("data")
+                if not isinstance(entries, list) or not all(isinstance(m, dict) for m in entries):
+                    raise RuntimeError("Listagem de modelos inválida; requer Inference >= 0.2.4")
+                model = next((m for m in entries if m.get("id") == alias), None)
+                if model is not None and type(model.get("loaded")) is not bool:
+                    raise RuntimeError("Modelo sem indicador loaded; requer Inference >= 0.2.4")
+                if model is not None and model["loaded"]:
+                    timeout = max(0.001, min(5, deadline - time.monotonic()))
+                    props = endpoint(port, "/props", timeout=timeout)
+                    if props.get("provider") != "kitt-inference" or props.get("loaded_model") != alias:
+                        raise RuntimeError("Metadados não correspondem ao modelo local carregado")
+                    if (status.get("boot_id") and props.get("boot_id")
+                            and status["boot_id"] != props["boot_id"]):
+                        raise RuntimeError("Servidor mudou durante o startup")
+                    if (model.get("model_fingerprint") and props.get("model_fingerprint")
+                            and model["model_fingerprint"] != props["model_fingerprint"]):
+                        raise RuntimeError("Identidade do modelo mudou durante o startup")
+                    if proc.poll() is None and time.monotonic() < deadline:
+                        return props
+        except EndpointHTTPError as exc:
+            if exc.status in (401, 403, 404, 405):
+                raise RuntimeError(f"{exc}; verifique Inference >= 0.2.4 e consulte inference.log") from exc
+            last_state = str(exc)
+        except (OSError, http.client.HTTPException):
+            pass
+        time.sleep(max(0, min(0.25, deadline - time.monotonic())))
+    raise RuntimeError(f"Modelo indisponível no prazo ({last_state}); consulte inference.log")
+
+def validate_inference(props):
+    backend = props.get("backend")
+    if backend != a.backend:
+        raise RuntimeError(f"Backend solicitado {a.backend!r}, efetivo {backend!r}; "
+                           "atualize para Inference >= 0.2.4 se a informação estiver ausente. Nenhum fallback.")
+    if props.get("context_window") != a.ctx:
+        raise RuntimeError(f"Contexto solicitado {a.ctx}, efetivo {props.get('context_window')!r}")
+    if a.agent_provider == "kitt-inference":
+        caps = props.get("capabilities")
+        required = {"full_chat", "grammar", "json_schema"}
+        if not isinstance(caps, list) or not required <= {c for c in caps if isinstance(c, str)}:
+            raise RuntimeError(f"Inference nativo sem capacidades {sorted(required)}; "
+                               "atualize o Inference ou escolha explicitamente --agent-provider openai-compatible.")
+
+def private_cubin_cache():
+    # Only this benchmark cache is reused. Never point it at the user's
+    # personal cache (calibration/profiles), HOME or XDG config/data/cache.
+    parent = root.stat()
+    if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+        raise RuntimeError("Diretório de benchmark deve pertencer ao usuário e não permitir escrita de terceiros")
+    directory = root / "inference-cubins"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError("Cache de cubins deve ser diretório privado do usuário, sem symlink")
+    for entry in directory.iterdir():
+        info = entry.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise RuntimeError("Entrada não privada ou link no cache de cubins")
+    return directory
+
 def stream(port, model):
-    # Same prompt and deterministic settings; first request to fresh process =
-    # cold process/cache, NOT cold operating-system page cache.
+    # First generation after explicit readiness; the second repeats the same
+    # prompt. Neither implies cold OS page or compiled kernel caches.
     req = {"model": model, "messages": [{"role":"user", "content":"Write Python code for a stable merge sort, with brief comments. Code only."}],
            "temperature": 0, "max_tokens": 128, "stream": True,
            "stream_options": {"include_usage": True}, "chat_template_kwargs": {"enable_thinking": False}}
@@ -221,7 +313,7 @@ def finish():
     (run/"report.json").write_text(json.dumps({"backend_requested":a.backend,"context_window":a.ctx,
         "host":{"platform":platform.system(),"machine":platform.machine(),"cpu_count":os.cpu_count()},
         "results":results,"errors":errors},indent=2)+"\n")
-    cols = ["model","status","cold_ttft_s","warm_ttft_s","cold_native_tps","warm_native_tps","agent_completion_rate",
+    cols = ["model","status","startup_s","backend_actual","inference_version","cold_ttft_s","warm_ttft_s","cold_native_tps","warm_native_tps","agent_completion_rate",
             "agent_calls","agent_input_tokens","agent_output_tokens","agent_duration_s"]
     with (run/"report.csv").open("w",newline="") as f:
         writer = csv.DictWriter(f,fieldnames=cols)
@@ -231,7 +323,8 @@ def finish():
             agent = row.get("agent",{})
             scenarios = agent.get("scenarios",[])
             complete = bool(scenarios) and all(s.get("complete_measured_usage") is True for s in scenarios)
-            writer.writerow({"model":row["model"],"status":row["status"],"cold_ttft_s":cold.get("ttft_s"),
+            writer.writerow({"model":row["model"],"status":row["status"],"startup_s":row.get("startup_s"),
+                "backend_actual":row.get("backend_actual"),"inference_version":row.get("inference_version"),"cold_ttft_s":cold.get("ttft_s"),
                 "warm_ttft_s":warm.get("ttft_s"),"cold_native_tps":(cold.get("native_timings") or {}).get("predicted_per_second"),
                 "warm_native_tps":(warm.get("native_timings") or {}).get("predicted_per_second"),
                 "agent_completion_rate":agent.get("completion_rate"),"agent_calls":agent.get("wire_model_calls"),
@@ -260,6 +353,7 @@ try:
             raise RuntimeError("kitt-inference não encontrado; use --inference /caminho/binário")
         source, py, rev, dirty = agent_setup()
         fingerprint = sha256(Path(binary).resolve())
+        cubins = private_cubin_cache() if a.backend == "cuda" else None
         for name, model_path in paths.items():
             row = {"model":name,"sha256":CATALOG[name][-1],"revision":CATALOG[name][1],"agent_commit":rev,"agent_dirty":dirty,"inference_binary_sha256":fingerprint,"status":"error"}
             results.append(row)
@@ -267,6 +361,11 @@ try:
             sub = run / name
             sub.mkdir()
             env = local_env(sub/"home")
+            inference_env = env.copy()
+            if cubins is not None:
+                inference_env["KITT_INFERENCE_CUBIN_CACHE_DIR"] = str(cubins)
+                row["kernel_cache"] = {"policy":"private_persistent_cubins",
+                                       "entries_before":sum(1 for _ in cubins.glob("*.cubin"))}
             # Reserve a likely free port, then require the owned server to remain
             # alive and advertise the exact run-unique alias before any request.
             with socket.socket() as sock:
@@ -277,20 +376,20 @@ try:
             argv += ["--fast-cpu"] if a.backend == "cpu" else ["--gpu","--backend",a.backend]
             try:
                 started = time.monotonic()
-                proc = launch(argv,env,sub/"inference.log")
-                while time.monotonic()-started < a.startup_timeout:
-                    if proc.poll() is not None:
-                        raise RuntimeError(f"Inference terminou: {proc.returncode}")
-                    try:
-                        ids = [m["id"] for m in endpoint(port,"/v1/models").get("data",[])]
-                        if alias in ids and proc.poll() is None:
-                            break
-                    except (OSError, RuntimeError, ValueError):
-                        pass
-                    time.sleep(1)
-                else:
-                    raise RuntimeError("Modelo indisponível no prazo")
+                proc = launch(argv,inference_env,sub/"inference.log")
+                props = ready_metadata(proc,port,alias,started)
                 row["startup_s"] = time.monotonic()-started
+                row["inference_version"] = props.get("build_info")
+                row["inference_build_revision"] = props.get("build_revision")
+                row["cpu_avx2"] = props.get("cpu_avx2")
+                row["backend_actual"] = props.get("backend")
+                row["device_actual"] = props.get("device")
+                row["context_window_actual"] = props.get("context_window")
+                row["capabilities"] = props.get("capabilities")
+                row["model_fingerprint"] = props.get("model_fingerprint")
+                validate_inference(props)
+                if cubins is not None:
+                    row["kernel_cache"]["entries_ready"] = sum(1 for _ in cubins.glob("*.cubin"))
                 row["cold"] = stream(port,alias)
                 row["warm"] = stream(port,alias)
                 report = sub/"agent.json"
@@ -304,7 +403,9 @@ try:
                 if report.exists():
                     row["agent"] = json.loads(report.read_text())
                 if rc not in (0,1) or not row.get("agent"):
-                    raise RuntimeError(f"Agent indisponível: exit {rc}; consulte agent.log")
+                    detail = row.get("agent", {}).get("error")
+                    raise RuntimeError(f"Agent indisponível: exit {rc}; consulte agent.log"
+                                       + (f": {detail}" if isinstance(detail, str) else ""))
                 if rc == 0 and row["agent"].get("passed") and all(s.get("validation_strong_network_isolated") for s in row["agent"]["scenarios"]):
                     row["status"] = "passed"
                 else:

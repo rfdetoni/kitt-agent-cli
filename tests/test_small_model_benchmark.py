@@ -52,15 +52,26 @@ def test_benchmark_reports_a_mixed_run_using_the_exact_model(tmp_path, monkeypat
     def trial(client, fixture, prompt, harness, *, verify_before_final):
         assert client.profile.supports_tools and client.profile.wire_format == "shell"
         assert client.retry_policy.config.max_retries == 0
+        assert client.warm_session_cache() == {"warmed": False, "reason": bench.PREWARM_POLICY}
         assert client.chat([{"role": "user", "content": "test"}]) == "reply"
         if "invoices.py" in fixture:
             fallback = bench.LLMClient(ModelProfile(backend="local", model="fallback"))
             with fallback, pytest.raises(RuntimeError, match="off-profile"):
                 list(fallback.chat_stream([{"role": "user", "content": "test"}]))
         return dict(
-            validation_ok=True, model_calls=1, duration_ms=1, measured_prompt_tokens=10,
+            validation_ok=True, validation_strong_network_isolated=True,
+            model_calls=1, duration_ms=1, measured_prompt_tokens=10,
             measured_completion_tokens=1, unchanged_tests=True, terminal_event="TurnCompleted",
             completion_validation_runs=2 if verify_before_final else 0, fixture_sha256="hash",
+            trial_protocol_sha256="a"*64, terminal_error="password=VerySecret\nTool timeout",
+            action_metrics={"read_valid": 1, "write_valid": 0},
+            tool_observations=[{"operation": "process.run", "status":"timeout", "wall_ms":120000,"returncode":None}],
+            wire_observations=[{"event":"ShellActionRejected", "payload":{
+                "error_category":"invalid_action", "command":"sensitive command", "error":"sensitive output"}},
+                {"event":"ContextCacheObserved","payload":{"prompt_tokens":10,"completion_tokens":1,
+                "timings":{"predicted_ms":40,"sensitive":"do not report"}}}],
+            initial_validation={"returncode": 1, "stdout":"private initial", "duration_ms": 1},
+            validation={"returncode": 0, "stderr":"private final"},
         )
 
     monkeypatch.setattr(bench, "secure_urlopen", wire)
@@ -74,6 +85,21 @@ def test_benchmark_reports_a_mixed_run_using_the_exact_model(tmp_path, monkeypat
     assert [row["passed"] for row in report["scenarios"]] == [True, False, True]
     assert report["scenarios"][1]["blocked_off_profile_requests"] == 1
     assert report["scenarios"][2]["recovery_observed"] is True
+    assert report["prewarm_policy"] == bench.PREWARM_POLICY
+    assert report["request_timeout_s"] == 120
+    first = report["scenarios"][0]
+    assert first["model_timeline"][0]["status"] == "complete"
+    assert first["model_timeline"][0]["gap_before_ms"] is None
+    assert first["wire_http_requests"] == 2  # Includes local /props probe.
+    assert first["terminal_error"].endswith("\nTool timeout") and "VerySecret" not in first["terminal_error"]
+    assert first["action_metrics"]["read_valid"] == 1
+    assert first["tool_observations"][0]["status"] == "timeout"
+    assert first["wire_observations"][0] == {"event":"ShellActionRejected","error_category":"invalid_action"}
+    assert first["wire_observations"][1]["native_timings"] == {"predicted_ms":40}
+    assert first["initial_validation"] == {"returncode":1,"duration_ms":1}
+    assert first["final_validation"] == {"returncode":0}
+    assert first["trial_protocol_sha256"] != "a"*64 and len(first["trial_protocol_sha256"]) == 64
+    assert "private initial" not in output.read_text() and "sensitive command" not in output.read_text()
 
 
 @pytest.mark.parametrize(("name", "file", "corrected"), [
@@ -220,3 +246,62 @@ def test_native_benchmark_refuses_unqualified_props_before_model_call(monkeypatc
     monkeypatch.setattr(bench, "secure_urlopen", wire)
     with pytest.raises(ValueError, match="exact loaded model|full-chat grammar"):
         bench.run("http://127.0.0.1:8080/v1", "small-model", 8192, "edit", provider="kitt-inference")
+
+
+def test_benchmark_preserves_setup_failure_in_json(monkeypatch, tmp_path, capsys):
+    def fail(*args, **kwargs):
+        raise RuntimeError("token=VerySecret\nmissing capability")
+
+    monkeypatch.setattr(bench, "run", fail)
+    output = tmp_path / "failed.json"
+    assert bench.main(["--live", "--model", "small-model", "--output", str(output)]) == 2
+    report = json.loads(output.read_text())
+    assert report["status"] == "unavailable" and not report["passed"]
+    assert "VerySecret" not in report["error"] and report["error"].endswith("\nmissing capability")
+    assert "VerySecret" not in capsys.readouterr().err
+
+
+def test_transport_counts_only_exact_local_metadata_and_model_requests(monkeypatch):
+    def wire(request, *, local_only, **kwargs):
+        assert local_only is True
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(bench, "secure_urlopen", wire)
+    endpoint = "http://127.0.0.1:8080"
+    gate = bench.SingleModelTransport(endpoint+"/v1", "small-model")
+    gate(urllib.request.Request(endpoint+"/props"), local_only=False)
+    gate(urllib.request.Request(endpoint+"/tokenize", b'{"content":"test","add_special":false}'))
+    gate(urllib.request.Request(endpoint+"/v1/chat/completions", b'{"model":"small-model"}'))
+    assert gate.calls == 1 and gate.http_requests == 3
+    with pytest.raises(RuntimeError, match="off-profile"):
+        gate(urllib.request.Request(endpoint+"/tokenize", b'{"content":"test","add_special":false,"model":"fallback"}'))
+    assert gate.calls == 1 and gate.http_requests == 3 and gate.rejected == 1
+
+
+def test_model_timeline_reports_host_gap_between_completed_calls(monkeypatch):
+    import time
+
+    def wire(request, **kwargs):
+        if request.get_method() == "GET":
+            return io.BytesIO(b'{"data":[{"id":"small-model"}]}')
+        obj = {"choices":[{"delta":{"content":"reply"},"finish_reason":"stop"}]}
+        return io.BytesIO(b"data: " + json.dumps(obj).encode() + b"\n\ndata: [DONE]\n\n")
+
+    def trial(client, fixture, prompt, harness, *, verify_before_final):
+        assert client.chat([{"role":"user","content":"test"}]) == "reply"
+        time.sleep(0.03)  # Host work between provider invocations.
+        assert client.chat([{"role":"user","content":"test"}]) == "reply"
+        return dict(validation_ok=True, validation_strong_network_isolated=True,
+                    model_calls=2, duration_ms=45, measured_prompt_tokens=10,
+                    measured_completion_tokens=2, unchanged_tests=True,
+                    terminal_event="TurnCompleted", completion_validation_runs=0, fixture_sha256="hash")
+
+    monkeypatch.setattr(bench, "secure_urlopen", wire)
+    monkeypatch.setattr(bench, "run_coding_trial", trial)
+    report = bench.run("http://127.0.0.1:8080/v1", "small-model", 8192, "edit")
+    timeline = report["scenarios"][0]["model_timeline"]
+    assert len(timeline) == 2
+    assert timeline[0]["gap_before_ms"] is None
+    assert timeline[1]["gap_before_ms"] >= 25
+    assert all(item["status"] == "complete" for item in timeline)
+    assert timeline[1]["start_ms"] > timeline[0]["start_ms"]

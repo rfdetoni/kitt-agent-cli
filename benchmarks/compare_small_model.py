@@ -14,7 +14,8 @@ if __package__ in (None, ""):
 
 from kitt.security.credentials import atomic_write_secure
 
-MAX_REPORT_BYTES = 512 * 1024
+# Up to 100 scenarios retain bounded host/model timelines and observations.
+MAX_REPORT_BYTES = 2 * 1024 * 1024
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _LABEL = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 

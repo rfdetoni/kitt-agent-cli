@@ -249,3 +249,39 @@ def test_gain_gates_mode_is_explicit(monkeypatch):
         lambda **kw: {"ok": True, "gates": []})
     assert "gates" in render_gain(SimpleNamespace(), "conv", "gates")
     assert "Usage: /gain" in render_gain(SimpleNamespace(), "conv", "bogus")
+
+
+@pytest.mark.parametrize("window, expected_warms", [(4096, 0), (8192, 0), (32768, 1)])
+def test_imminent_turn_skips_warm_for_small_local_model(tmp_path, window, expected_warms):
+    from dataclasses import asdict
+
+    from kitt.composition.turn import build_turn_processor
+    from kitt.core.runtime_config import RuntimeConfig
+    from kitt.core.turn_command import TurnCommand
+    from kitt.domain.providers import FinalResponse
+    from tests.test_shell_wire import Client
+
+    client = Client([FinalResponse("Done.")], wire_format="json")
+    client.profile = ModelProfile(
+        backend="local", protocol="openai-compatible", model="fixture",
+        base_url="http://127.0.0.1:1234/v1", context_window=window,
+        supports_json=True, supports_tools=True, wire_format="json",
+    )
+    calls = []
+    client.warm_session_cache = lambda **kwargs: calls.append(kwargs)
+    profile = asdict(client.profile)
+    (tmp_path / ".kitt-router.json").write_text(json.dumps({
+        "profiles": {"context": profile, "execute": profile},
+        "routing": {"chat": "execute", "context-gather": "execute"},
+    }), encoding="utf-8")
+    processor = build_turn_processor(
+        root_dir=str(tmp_path), execution_client=client, context_client=client,
+        config=RuntimeConfig(history_enabled=False, persistence_enabled=False, semantic_mode="local"),
+    )
+    try:
+        list(processor.run_turn(TurnCommand("conv", "What is 2+2?", no_history=True)))
+        assert len(client.requests) == 1
+        assert len(calls) == expected_warms
+    finally:
+        processor.close()
+        processor.registry.close()

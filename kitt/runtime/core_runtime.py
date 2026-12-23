@@ -1309,7 +1309,12 @@ class SafeRuntime:
         )
 
         success = result.returncode == 0 and not result.timed_out and not result.cancelled
-        error = None if success else "Sandbox command failed; inspect the exit status and output"
+        if result.cancelled:
+            error = "Sandbox command cancelled"
+        elif result.timed_out:
+            error = f"Sandbox command timed out after {timeout}s; inspect the command and its partial output"
+        else:
+            error = None if success else "Sandbox command failed; inspect the exit status and output"
         metadata = {}
         if success and is_validation_process(argv) and validation_status_is_ambiguous(argv):
             # Report the real shell return code separately. It is not proof

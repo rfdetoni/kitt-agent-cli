@@ -1,4 +1,4 @@
-# K.I.T.T. Agent CLI 2.9.0
+# K.I.T.T. Agent CLI 2.9.1
 
 Veja o [guia de instalação e uso](README.md) e o [histórico da versão](CHANGELOG.md#270--verified-small-model-autonomy).
 
@@ -342,20 +342,30 @@ bash scripts/benchmark-models.sh --backend cpu --repeats 3 --data-dir ./bench-re
 
 Se o binário não estiver no PATH, passe `--inference /caminho/kitt-inference`.
 Opcionalmente, `--agent-source /checkout/kitt-agent-cli` e `--agent-python /venv/bin/python`.
-O fluxo nativo requer Inference 0.2.3 ou posterior; para comparar a interface genérica use `--agent-provider openai-compatible`.
+Requer Inference 0.2.4 ou posterior, que informa backend efetivo e capacidades
+em `/props`. Para comparar a interface genérica use explicitamente `--agent-provider openai-compatible`;
+isso muda apenas o protocolo do Agent, não o requisito de versão do Inference.
+O script nunca troca o backend ou protocolo automaticamente.
 Por padrão, a suite usa o checkout do próprio script; isoladamente, clona o
 Agent e registra o SHA. Os artefatos de download e cada execução ficam no
 diretório escolhido. Não altera o estado pessoal do usuário e não precisa
 abrir portas à rede externa. Somente o download dos modelos e eventual
 provisionamento das dependências/checkout fazem uso da internet.
 
-O relatório CSV/JSON registra tempo de carregamento, TTFT observado
-(primeiro conteúdo/reasoning), primeiro texto, tokens e tempos nativos
-quando disponíveis. O frio significa processo/cache novos, não cache do SO
-expurgado; quente repete o mesmo pedido. O backend solicitado não certifica
-que toda a inferência rodou na GPU; confira o log. A etapa Agent invoca o harness
+O relatório CSV/JSON registra startup até o modelo estar efetivamente pronto
+(incluindo eventual compilação dos kernels), TTFT observado (primeiro
+conteúdo/reasoning), primeiro texto, tokens e tempos nativos quando disponíveis.
+Em CUDA, somente cubins são reutilizados em `inference-cubins/`, um cache
+privado do benchmark, por chave do compilador e código do kernel; os demais
+arquivos (HOME/XDG, configurações e KV) continuam isolados por execução.
+O frio é a primeira geração depois de pronto, não cache de SO expurgado;
+o quente repete o pedido. O backend efetivo informado pelo servidor precisa
+corresponder ao solicitado, mas não certifica que toda a inferência rodou na GPU. A etapa Agent invoca o harness
 de avaliação do runtime real (não a TUI), com cinco tarefas Python ou uma em
 modo rápido, verificadas por testes predefinidos que não podem ser alterados.
-Registra taxa de conclusão, requisições e tokens completos quando mensurados;
-dados ausentes ficam vazios. Falha real, falta de sandbox ou desconexão gera
+Registra taxa de conclusão, requisições e tokens completos quando mensurados,
+duração por chamada e intervalo entre chamadas, ações e verificação do host
+sem comandos/patches ou stdout bruto. O prewarm opcional em background é
+desabilitado explicitamente na qualificação, para não esconder uma geração
+extra não contabilizada. Dados ausentes ficam vazios. Falha real, falta de sandbox ou desconexão gera
 código de saída não zero e logs; não relaxe a segurança para obter resultado.

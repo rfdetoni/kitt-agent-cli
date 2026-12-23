@@ -1,13 +1,15 @@
-"""Run the coding-trial harness against one explicitly selected local model."""
+"""Run the metered coding-trial harness against one explicitly selected local model."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 from typing import NamedTuple
 from unittest.mock import patch
 import urllib.parse
@@ -16,13 +18,15 @@ import urllib.request
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from kitt.adapters.providers.backends import kitt_inference, openai_chat
+from kitt.adapters.providers.backends import kitt_inference, local_server, openai_chat
+from kitt.adapters.providers import client as provider_client
 from kitt.adapters.providers.client import LLMClient
 from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
 from kitt.adapters.providers.http_security import secure_urlopen
 from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
 from kitt.composition.learn import run_coding_trial
 from kitt.domain.entities import ModelProfile
+from kitt.domain.redaction import redact
 from kitt.security.credentials import atomic_write_secure
 
 
@@ -131,10 +135,9 @@ def loopback_endpoint(raw: str) -> str:
 class SingleModelTransport:
     """Check each wire request before sending; retain counts, not prompt bodies."""
 
-    def __init__(self, endpoint: str, model: str, *, native: bool = False):
+    def __init__(self, endpoint: str, model: str):
         self.endpoint = endpoint
         self.model = model
-        self.native = native
         self.calls = 0
         self.http_requests = 0
         self.rejected = 0
@@ -145,19 +148,82 @@ class SingleModelTransport:
         if request.has_header("Authorization"):
             self.rejected += 1
             raise RuntimeError("Credentials are not allowed in the local benchmark")
+        # Every provider helper (including local discovery/tokenization) is
+        # scoped to this origin. No request may override loopback-only policy.
+        kwargs["local_only"] = True
         if method == "POST" and url == f"{self.endpoint}/chat/completions":
-            if json.loads(request.data).get("model") == self.model:
+            data = json.loads(request.data)
+            if isinstance(data, dict) and data.get("model") == self.model:
                 self.calls += 1
                 self.http_requests += 1
-                return secure_urlopen(request, local_only=True, **kwargs)
+                return secure_urlopen(request, **kwargs)
         elif method == "GET" and (
             url == f"{self.endpoint}/models"
-            or (self.native and url in {f"{self.endpoint[:-3]}/props", f"{self.endpoint}/status"})
+            or url in {f"{self.endpoint[:-3]}/props", f"{self.endpoint}/status"}
         ):
             self.http_requests += 1
-            return secure_urlopen(request, local_only=True, **kwargs)
+            return secure_urlopen(request, **kwargs)
+        elif method == "POST" and url == f"{self.endpoint[:-3]}/tokenize":
+            data = json.loads(request.data)
+            if (isinstance(data, dict) and set(data) <= {"content", "add_special"}
+                    and isinstance(data.get("content"), str) and type(data.get("add_special")) is bool):
+                self.http_requests += 1
+                return secure_urlopen(request, **kwargs)
         self.rejected += 1
         raise RuntimeError("Benchmark blocked an off-profile provider request")
+
+
+# The operator declares the server cache condition; a background one-token
+# prewarm is an unaccounted generation that would change it and invalidate
+# measured usage. This fixture intentionally measures metered turn requests.
+PREWARM_POLICY = "disabled_for_qualification"
+
+
+def _no_prewarm(_client, *_args, **_kwargs):
+    return {"warmed": False, "reason": PREWARM_POLICY}
+
+
+def diagnostic_text(value):
+    # Preserve line breaks; redact before escaping terminal controls.
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", redact(str(value or "")))
+
+
+def validation_summary(value):
+    if not isinstance(value, dict):
+        return None
+    keys = ("returncode", "duration_ms", "timed_out", "cancelled", "sandbox_strong",
+            "sandbox_network_isolated")
+    result = {key: value[key] for key in keys if key in value}
+    summary = re.search(r"^Ran ([1-9][0-9]*) tests? in", str(value.get("stderr", "")) +
+                        "\n" + str(value.get("stdout", "")), re.MULTILINE)
+    if summary:
+        result["test_count"] = int(summary[1])
+    return result
+
+
+def wire_summary(events):
+    # Report facts, never prompts, patch, shell argv, raw tool output or
+    # provider identities. Metering values are numeric or boolean.
+    result = []
+    for event in events:
+        kind, data = event.get("event"), event.get("payload", {})
+        if kind == "ContextCacheObserved":
+            keys = ("cached_tokens", "prompt_tokens", "completion_tokens", "new_prefill_tokens",
+                    "prompt_ms", "ttft_ms")
+            row = {key: data[key] for key in keys
+                   if key in data and (data[key] is None or type(data[key]) in (int, float))}
+            timing = data.get("timings")
+            if isinstance(timing, dict):
+                row["native_timings"] = {key: timing[key] for key in
+                    ("prompt_ms", "prompt_n", "predicted_ms", "predicted_n", "predicted_per_second", "cache_n")
+                    if key in timing and type(timing[key]) in (int, float)}
+        elif kind in {"ShellActionMapped", "ShellActionRejected"}:
+            row = {key: diagnostic_text(data[key]) for key in ("operation", "recovery", "error_category")
+                   if isinstance(data.get(key), str)}
+        else:
+            continue
+        result.append({"event": kind, **row})
+    return result
 
 
 def run(endpoint: str, model: str, context_window: int, only: str | None = None, *, repeats: int = 1, extended: bool = False, provider: str = "openai-compatible") -> dict:
@@ -169,33 +235,56 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
     if provider not in {"kitt-inference", "openai-compatible"}:
         raise ValueError("Unsupported benchmark provider")
     native = provider == "kitt-inference"
-    transport = SingleModelTransport(endpoint, model, native=native)
+    transport = SingleModelTransport(endpoint, model)
     request = urllib.request.Request(f"{endpoint}/models")
     with transport(request, timeout=5, max_body_bytes=1024 * 1024) as response:
         listing = json.load(response)
     entries = listing.get("data") if isinstance(listing, dict) else None
     if not isinstance(entries, list):
         raise ValueError("Local server returned an invalid model listing")
-    if not any(isinstance(entry, dict) and entry.get("id") == model for entry in entries):
+    selected = next((entry for entry in entries if isinstance(entry, dict) and entry.get("id") == model), None)
+    if selected is None:
         raise ValueError(f"Model {model!r} is not advertised; no model was loaded or switched")
+    if selected.get("loaded") is False:
+        raise ValueError(f"Model {model!r} is still loading; wait for the selected model to be ready")
 
     caps = set()
     if native:
         with transport(urllib.request.Request(f"{endpoint[:-3]}/props"), timeout=5, max_body_bytes=1024 * 1024) as response:
             props = json.load(response)
-        if props.get("provider") != "kitt-inference" or props.get("loaded_model") != model:
+        if not isinstance(props, dict) or props.get("provider") != "kitt-inference" or props.get("loaded_model") != model:
             raise ValueError("Native Inference must advertise the exact loaded model")
-        caps = set(props.get("capabilities", ()))
+        advertised = props.get("capabilities")
+        if isinstance(advertised, list):
+            caps = {c for c in advertised if isinstance(c, str) and len(c) <= 64}
         if not {"full_chat", "grammar", "json_schema"} <= caps:
-            raise ValueError("Native benchmark requires full-chat grammar and JSON schema capabilities")
+            raise ValueError("Native benchmark requires full-chat grammar and JSON schema capabilities; "
+                             f"advertised: {sorted(caps)}. Update Inference or explicitly select openai-compatible.")
     chat_stream = LLMClient.chat_stream
+    model_timeline = []
+    trial_started = trial_previous_end = None
 
     def pinned_chat_stream(client, *args, **kwargs):
         profile = client.profile
         if (profile.model, profile.base_url, profile.protocol) != (model, endpoint, provider):
             transport.rejected += 1
             raise RuntimeError("Benchmark blocked an off-profile model client")
-        return chat_stream(client, *args, **kwargs)
+        nonlocal trial_previous_end
+        start = time.perf_counter()
+        status = "failed"
+        try:
+            yield from chat_stream(client, *args, **kwargs)
+            status = "complete"
+        finally:
+            end = time.perf_counter()
+            model_timeline.append({
+                "start_ms": round((start - trial_started) * 1000, 2),
+                "duration_ms": round((end - start) * 1000, 2),
+                "gap_before_ms": None if trial_previous_end is None else
+                    round(max(0, start - trial_previous_end) * 1000, 2),
+                "status": status,
+            })
+            trial_previous_end = end
 
     scenarios = {**SCENARIOS, **EXTENDED_SCENARIOS} if extended or only in EXTENDED_SCENARIOS else SCENARIOS
     rows = []
@@ -211,7 +300,9 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
         },
     ), patch.object(openai_chat, "secure_urlopen", transport), patch.object(
         kitt_inference, "secure_urlopen", transport,
-    ), patch.object(
+    ), patch.object(local_server, "secure_urlopen", transport), patch.object(
+        provider_client, "secure_urlopen", transport,
+    ), patch.object(LLMClient, "warm_session_cache", _no_prewarm), patch.object(
         LLMClient, "chat_stream", pinned_chat_stream,
     ):
         trust = ProviderEndpointTrustStore()
@@ -230,32 +321,49 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
                     if only and name != only:
                         continue
                     started = transport.calls
+                    http_started = transport.http_requests
                     rejected = transport.rejected
+                    model_timeline.clear()
+                    trial_started = time.perf_counter()
+                    trial_previous_end = None
                     result = run_coding_trial(
                         client, case.fixture, case.prompt, "Inspect the sources and make a minimal change.",
                         verify_before_final=case.verify_before_final,
                     )
                     calls = transport.calls - started
                     off_profile = transport.rejected - rejected
-                    passed = result["validation_ok"] and calls > 0 and off_profile == 0
+                    passed = (result["validation_ok"] and calls > 0 and off_profile == 0
+                              and result.get("validation_strong_network_isolated") is True)
                     rows.append({
                         "scenario": name, "repetition": repetition + 1,
                         "passed": passed,
                         "wire_model_calls": calls,
+                        "wire_http_requests": transport.http_requests - http_started,
+                        "model_timeline": list(model_timeline),
                         "runtime_direct_model_calls": result["model_calls"],
                         "blocked_off_profile_requests": off_profile,
                         "duration_ms": result["duration_ms"],
                         "verified_wall_ms": result.get("verified_wall_ms"),
-                        "complete_measured_usage": bool(result.get("complete_measured_usage", False)),
+                        "complete_measured_usage": (bool(result.get("complete_measured_usage", False))
+                                                    and calls == result["model_calls"]),
                         "validation_strong_network_isolated": bool(result.get("validation_strong_network_isolated", False)),
                         "measured_prompt_tokens": result["measured_prompt_tokens"],
                         "measured_completion_tokens": result["measured_completion_tokens"],
                         "unchanged_tests": result["unchanged_tests"],
                         "terminal_event": result["terminal_event"],
+                        "terminal_error": diagnostic_text(result.get("terminal_error")),
+                        "action_metrics": result.get("action_metrics", {}),
+                        "policy_violations": result.get("policy_violations"),
+                        "tool_observations": result.get("tool_observations", []),
+                        "wire_observations": wire_summary(result.get("wire_observations", [])),
+                        "initial_validation": validation_summary(result.get("initial_validation")),
+                        "final_validation": validation_summary(result.get("validation")),
                         "host_feedback_checks": result["completion_validation_runs"],
                         "recovery_observed": passed and result["completion_validation_runs"] > 1,
                         "fixture_sha256": result["fixture_sha256"],
-                        "trial_protocol_sha256": result.get("trial_protocol_sha256"),
+                        "trial_protocol_sha256": (
+                            hashlib.sha256((result["trial_protocol_sha256"] + ":" + PREWARM_POLICY).encode()).hexdigest()
+                            if result.get("trial_protocol_sha256") else None),
                     })
     return {
         "benchmark_schema": "kitt-small-model/2", "mode": "live", "model": model,
@@ -263,7 +371,8 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
         "passed": bool(rows) and all(row["passed"] for row in rows),
         "completion_rate": sum(row["passed"] for row in rows) / len(rows) if rows else 0.0,
         "wire_model_calls": transport.calls, "wire_http_requests": transport.http_requests,
-        "provider": provider, "scenarios": rows,
+        "provider": provider, "scenarios": rows, "prewarm_policy": PREWARM_POLICY,
+        "request_timeout_s": profile.request_timeout_seconds,
     }
 
 
@@ -297,7 +406,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.output is not None:
             atomic_write_secure(args.output, encoded)
     except (OSError, RuntimeError, ValueError) as exc:
-        print(f"Small-model benchmark unavailable: {exc}", file=sys.stderr)
+        detail = diagnostic_text(exc)
+        print(f"Small-model benchmark unavailable: {detail}", file=sys.stderr)
+        if args.output is not None:
+            try:
+                atomic_write_secure(args.output, json.dumps({
+                    "benchmark_schema": "kitt-small-model/2", "mode": "live",
+                    "provider": args.provider, "passed": False, "status": "unavailable",
+                    "error": detail, "scenarios": [],
+                }, indent=2) + "\n")
+            except OSError:
+                print("Unable to write failure report", file=sys.stderr)
         return 2
     print(encoded, end="")
     return 0 if report["passed"] else 1
