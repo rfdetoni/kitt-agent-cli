@@ -186,7 +186,7 @@ class RepositoryIndex:
         migrated = self._conn.execute(
             "SELECT value FROM index_meta WHERE key='metadata_discovery_version'"
         ).fetchone()
-        if migrated is not None and migrated[0] == "1":
+        if migrated is not None and migrated[0] == "2":
             return
         # Older releases could index the router profile via a full scan and
         # any metadata via targeted refresh. Purge before exposing cached FTS,
@@ -203,7 +203,7 @@ class RepositoryIndex:
         self._conn.executemany("DELETE FROM modules WHERE module_id=?", [(item,) for item in modules])
         if files or modules:
             self._advance_generation_locked()
-        self._set_meta_locked("metadata_discovery_version", "1")
+        self._set_meta_locked("metadata_discovery_version", "2")
 
     def _capabilities(self) -> Dict[str, bool]:
         return {

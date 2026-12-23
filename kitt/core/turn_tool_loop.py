@@ -33,6 +33,7 @@ from kitt.core.turn_helpers import (
     _reverse_proxy_identity,
     detect_chat_limit_message,
 )
+from kitt.application.project_budget import PromptTooLargeError
 from kitt.domain.entities import ModelProfile
 from kitt.domain.providers import FinalResponse, ShellResponse
 from kitt.domain.shell_facade import (
@@ -338,6 +339,11 @@ class TurnToolLoopMixin:
                     threshold = max(1, int(effective_window) - compaction_reserve(effective_window))
                     if compaction is not None and (current >= int(threshold * 0.65) or current >= int(available_input * 0.65)):
                         compaction.request_compaction(cmd.conversation_id, keep_recent=self.config.compaction_keep_recent)
+                reserve_input = None
+                if (_reverse_proxy_identity(exe_profile) is None and ledger_fn is not None
+                        and effective_window <= 4096 and request.enabled_tools
+                        and not host_results and current >= available_input - 256):
+                    reserve_input = available_input - 256
                 self._rebudget_execution_messages(
                     execution_messages,
                     request.system_prompt,
@@ -345,6 +351,9 @@ class TurnToolLoopMixin:
                     tool_definitions=request.tool_definitions,
                     tool_definitions_json=schema_json,
                     precomputed_estimate=precomputed,
+                    **({"max_input_tokens": reserve_input} if reserve_input is not None else {}),
+                    protected_tail=max(2, len(host_results) - consumed_host_count + 1),
+                    protect_latest=bool(host_results[consumed_host_count:]),
                     conversation_id=cmd.conversation_id, turn_id=cmd.turn_id,
                 )
                 if [(id(m), len(str(m.get("content") or ""))) for m in execution_messages] != pre_rebudget_sig:
@@ -429,7 +438,7 @@ class TurnToolLoopMixin:
                     )
             except Exception as exc:
                 from kitt.domain.context_projection import ContextBudgetExceeded
-                if isinstance(exc, ContextBudgetExceeded):
+                if isinstance(exc, (ContextBudgetExceeded, PromptTooLargeError)):
                     yield TurnFailed(
                         error="The user request and current tool evidence exceed the model context budget. "
                               "Use a larger context window or shorten the request and retry.",
@@ -948,6 +957,7 @@ class TurnToolLoopMixin:
                     "seen_reads": seen_reads,
                     "round_num": max(1, model_rounds),
                     "schema_json": schema_json,
+                    "consumed_host_count": consumed_host_count,
                 }
                 packed_outcome = yield from self._execute_packed_calls(
                     cmd, request, exe_profile, workspace_id, security_context,
@@ -1630,6 +1640,7 @@ class TurnToolLoopMixin:
                 if shell_action is not None
                 else min(int(self.config.max_tool_output_chars), _window_char_cap)
             )
+            retained_id = None
             if len(output_str) > _output_char_limit and operation in {
                 "artifacts.read", "artifact_read", "artifacts.hydrate", "artifacts.retrieve"
             }:
@@ -1657,6 +1668,7 @@ class TurnToolLoopMixin:
                 finally:
                     self.turn_guard.end(cmd.turn_id)
                 output_str = retained.preview
+                retained_id = retained.artifact_id
             operation = _runtime_operation_name(tool_name, tool_args)
             is_environment_discovery = _is_environment_discovery(operation, tool_args)
             if is_environment_discovery:
@@ -1724,17 +1736,24 @@ class TurnToolLoopMixin:
                     "command or a minor argument variation unchanged; change approach, "
                     "inspect new evidence, or report the blocker."
                 )
-            output_str = self._fit_tool_output(
-                request.system_prompt,
-                execution_messages,
-                output_str,
-                exe_profile,
-                wrapper_prefix=tool_prefix,
-                wrapper_suffix=tool_suffix,
-                tool_definitions=request.tool_definitions,
-                tool_definitions_json=schema_json,
-                conversation_id=cmd.conversation_id,
-            )
+            try:
+                output_str = self._fit_tool_output(
+                    request.system_prompt,
+                    execution_messages,
+                    output_str,
+                    exe_profile,
+                    wrapper_prefix=tool_prefix,
+                    wrapper_suffix=tool_suffix,
+                    tool_definitions=request.tool_definitions,
+                    tool_definitions_json=schema_json,
+                    conversation_id=cmd.conversation_id,
+                    turn_id=cmd.turn_id, host_results=host_results[:consumed_host_count],
+                    returncode=(tool_result.metadata or {}).get("returncode"), retained_id=retained_id,
+                )
+            except PromptTooLargeError as exc:
+                yield TurnFailed(error=str(exc), turn_id=cmd.turn_id, conversation_id=cmd.conversation_id,
+                                 recoverable=True), None, None
+                return
 
             host_result_message = {
                 "role": "user", "content": tool_prefix + output_str + tool_suffix
@@ -2109,6 +2128,7 @@ class TurnToolLoopMixin:
                 finally:
                     self.turn_guard.end(cmd.turn_id)
             operation = _runtime_operation_name(name, args)
+            retained_id = None
             if len(output_str) > per_action_char_limit:
                 artifact_tools = getattr(self.registry, "artifact_tools", None)
                 if artifact_tools:
@@ -2127,6 +2147,7 @@ class TurnToolLoopMixin:
                     finally:
                         self.turn_guard.end(cmd.turn_id)
                     output_str = retained.preview
+                    retained_id = retained.artifact_id
                 else:
                     output_str = output_str[:per_action_char_limit] + (
                         "\n[Packed result truncated to its share of the "
@@ -2142,14 +2163,22 @@ class TurnToolLoopMixin:
                 state["discovery_streak"], state["tool_calls"], operation)
             script = _shell_script_from_args(args)
             tool_suffix += _pipeline_feedback(script, tool_result)
-            output_str = self._fit_tool_output(
-                request.system_prompt, execution_messages, output_str,
-                exe_profile, wrapper_prefix=tool_prefix,
-                wrapper_suffix=tool_suffix,
-                tool_definitions=request.tool_definitions,
-                tool_definitions_json=state.get("schema_json"),
-                conversation_id=cmd.conversation_id,
-            )
+            try:
+                output_str = self._fit_tool_output(
+                    request.system_prompt, execution_messages, output_str,
+                    exe_profile, wrapper_prefix=tool_prefix,
+                    wrapper_suffix=tool_suffix,
+                    tool_definitions=request.tool_definitions,
+                    tool_definitions_json=state.get("schema_json"),
+                    conversation_id=cmd.conversation_id,
+                    turn_id=cmd.turn_id, host_results=host_results[:state.get("consumed_host_count", 0)],
+                    returncode=(tool_result.metadata or {}).get("returncode"), retained_id=retained_id,
+                    protected_tail=max(2, len(host_results) - state.get("consumed_host_count", 0) + 2),
+                )
+            except PromptTooLargeError as exc:
+                yield TurnFailed(error=str(exc), turn_id=cmd.turn_id, conversation_id=cmd.conversation_id,
+                                 recoverable=True), None, None
+                return "return"
             host_result_message = {
                 "role": "user",
                 "content": tool_prefix + output_str + tool_suffix,

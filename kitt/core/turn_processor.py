@@ -408,6 +408,11 @@ class TurnProcessor(
         tool_definitions=(),
         tool_definitions_json: str | None = None,
         conversation_id: Optional[str] = None,
+        turn_id: str | None = None,
+        host_results=(),
+        returncode: int | None = None,
+        retained_id: str | None = None,
+        protected_tail: int = 2,
     ) -> str:
         if _reverse_proxy_identity(profile) is not None:
             return output
@@ -434,13 +439,76 @@ class TurnProcessor(
         # One result never eats more than its window fraction, even when
         # the model asked for a huge max_tokens.
         remaining = min(remaining, tool_output_token_cap(_window))
-        if remaining <= 0:
-            raise PromptTooLargeError("No context budget remains for the unconsumed tool result")
-        if TokenCounter.count_tokens(output) <= remaining:
+        if ledger.count_text(output) <= remaining and remaining > 0:
             return output
-        truncated = prompt_budget._truncate_to_tokens(output, remaining)
-        return truncated + "\n[tool output truncated to window budget]" \
-            if truncated and "truncated" not in truncated[-40:] else truncated
+
+        from kitt.domain.context_projection import ContextBudgetExceeded
+        from kitt.domain.redaction import redact
+        from kitt.runtime.output_retention import extract_compact_diagnostics
+
+        if turn_id is None or not messages:
+            if remaining <= 0:
+                raise PromptTooLargeError("No context budget remains for the unconsumed tool result")
+            marker = "\n[tool output truncated to window budget]"
+            return prompt_budget._truncate_to_tokens(output, max(0, remaining - ledger.count_text(marker))) + marker
+
+        # The observed action is already complete. Only consumed evidence can
+        # be compacted. Fit the newest complete host frame using the canonical
+        # message projector, then retain a bounded observation if needed.
+        if host_results and getattr(self, "artifact_store", None) is not None:
+            self._compact_consumed_tool_results(
+                messages, profile, conversation_id=conversation_id, turn_id=turn_id,
+                host_results=list(host_results), min_tokens=48, max_excerpt_chars=120,
+            )
+
+        def fit(body: str) -> bool:
+            candidate = list(messages) + [{"role": "user", "content": wrapper_prefix + body + wrapper_suffix}]
+            try:
+                self._rebudget_execution_messages(
+                    candidate, system_prompt, profile,
+                    tool_definitions=tool_definitions, tool_definitions_json=tool_definitions_json,
+                    conversation_id=conversation_id, turn_id=turn_id,
+                    max_input_tokens=max_allowed - 80, protect_latest=True, protected_tail=protected_tail,
+                )
+            except (ContextBudgetExceeded, PromptTooLargeError):
+                return False
+            if ledger.estimate_request(system_prompt, candidate, schema) > max_allowed - 80:
+                return False
+            messages[:] = candidate[:-1]
+            return True
+
+        if ledger.count_text(output) <= tool_output_token_cap(_window) and fit(output):
+            return output
+
+        store = getattr(self, "artifact_store", None)
+        if retained_id is None and store is not None and conversation_id:
+            try:
+                clean = redact(output)
+                artifact = store.put(
+                    self.workspace_id, clean, "TOOL_OUTPUT", "Tool output under context pressure",
+                    conversation_id=conversation_id, turn_id=turn_id, sensitivity="PRIVATE",
+                    metadata={"recovery": "EXACT" if clean == output else "REDACTED"},
+                )
+                retained_id = artifact.id
+            except Exception:
+                logger.debug("Unable to retain current tool output", exc_info=True)
+        if not retained_id:
+            raise PromptTooLargeError(
+                "Cannot fit the unconsumed tool result; completed action was not replayed. "
+                "Retained evidence is unavailable. Review the tool log before continuing."
+            )
+        status = f" returncode={returncode}" if type(returncode) is int else ""
+        access = "host retained; not shell-readable" if shell_wire_enabled(profile) else "recover via artifacts.hydrate"
+        receipt = f"[KITT OUTPUT RECEIPT{status}; artifact_id={retained_id}; {access}]"
+        excerpt = extract_compact_diagnostics(output, max_chars=360) or output[:360]
+        for body in (receipt + "\n" + excerpt, receipt + "\n" + excerpt[:120], receipt):
+            if fit(body):
+                return body
+        raise PromptTooLargeError(
+            f"Protected user intent and current tool receipt exceed the context budget "
+            f"(artifact_id={retained_id}). Review the completed action; shorten the request "
+            "or select a larger context before continuing."
+        )
 
     def _fold_middle_messages(
         self,
@@ -514,6 +582,8 @@ class TurnProcessor(
         *, tool_definitions=(), tool_definitions_json: str | None = None,
         max_input_tokens: int | None = None, precomputed_estimate: int | None = None,
         conversation_id: str | None = None, turn_id: str | None = None,
+        protect_latest: bool = False,
+        protected_tail: int = 2,
     ) -> None:
         """Project whole historical messages; never truncate a protocol frame."""
         if _reverse_proxy_identity(profile) is not None:
@@ -550,7 +620,7 @@ class TurnProcessor(
                 fixed_tokens=fixed,
                 max_input_tokens=available,
                 count=counter,
-                message_costs=costs,
+                message_costs=costs, protected_tail=protected_tail, evict_first_consumed_pair=protect_latest,
             )
 
         # Proactive range folding (billion-context style) when nearing budget.
@@ -561,7 +631,7 @@ class TurnProcessor(
                 else ledger.estimate_request(system_prompt, working, schema)
             )
             if initial_total >= int(available * 0.70):
-                protected = set(range(min(2, len(working)))) | set(range(max(0, len(working) - 2), len(working)))
+                protected = set(range(min(2, len(working)))) | set(range(max(0, len(working) - max(2, protected_tail)), len(working)))
                 for idx in range(len(working) - 1, -1, -1):
                     msg_content = str(working[idx].get("content") or "")
                     if (
@@ -627,7 +697,7 @@ class TurnProcessor(
             except ValueError:
                 # Step B: trim oversized live tool result body while preserving host header.
                 if (
-                    working
+                    not protect_latest and working
                     and working[-1].get("role") == "user"
                     and " result from the host." in str(working[-1].get("content") or "")[:512].casefold()
                 ):
@@ -676,7 +746,21 @@ class TurnProcessor(
             insert_pos = min(2, len(candidate))
             candidate.insert(insert_pos, folded)
             if ledger.estimate_request(system_prompt, candidate, schema) > available:
-                raise PromptTooLargeError("Cannot project context: recovery summary exceeds input budget")
+                # Preserve the durable fold locator before the optional summary.
+                candidate[insert_pos] = {**folded, "content": "\n".join(folded["content"].splitlines()[:2])}
+                if ledger.estimate_request(system_prompt, candidate, schema) > available:
+                    # The original synthetic context is recoverable from its
+                    # context envelope, unlike the newest host observation.
+                    if (protect_latest and len(candidate) > protected_tail + 1
+                            and candidate[0].get("role") == "user"
+                            and candidate[1].get("role") == "user"
+                            and not str(candidate[1].get("content") or "").startswith(("[KITT ", "[HOST "))
+                            and str(candidate[0].get("content") or "").startswith(HOST_MESSAGE_MARKER)
+                            and not str(candidate[0].get("content") or "").startswith(HOST_MESSAGE_MARKER + "\n[KITT FOLDED CONTEXT")
+                            and " result from the host." not in str(candidate[0].get("content") or "")[:512].casefold()):
+                        candidate.pop(0)
+                    if ledger.estimate_request(system_prompt, candidate, schema) > available:
+                        raise PromptTooLargeError("Cannot project context: recovery summary exceeds input budget")
             final_messages = candidate
             folded_count += len(evicted)
 

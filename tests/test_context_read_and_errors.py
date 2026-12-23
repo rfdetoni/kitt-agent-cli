@@ -419,7 +419,8 @@ def test_rebudget_preserves_dict_identity_and_atomic_rollback(tmp_path):
         history.close()
 
 
-def test_tool_loop_never_evicts_unconsumed_result_before_model_sees_it(tmp_path):
+@pytest.mark.parametrize("large_initial_context", [False, True])
+def test_tool_loop_never_evicts_unconsumed_result_before_model_sees_it(tmp_path, large_initial_context):
     from kitt.artifacts.store import ArtifactStore
     from kitt.core.execution_request import ExecutionRequest
     from kitt.domain.providers import ShellResponse
@@ -471,8 +472,11 @@ def test_tool_loop_never_evicts_unconsumed_result_before_model_sees_it(tmp_path)
 
         cmd = TurnCommand(conversation_id=conv, prompt="inspect two files")
         req = ExecutionRequest(
-            system_prompt="sys " * 900,
-            messages=[{"role": "user", "content": "inspect two files"}],
+            system_prompt="sys " * (460 if large_initial_context else 900),
+            messages=([
+                {"role": "user", "content": HOST_MESSAGE_MARKER + "\n" + "repo context " * 400},
+                {"role": "user", "content": "inspect two files " + "requirement " * 500},
+            ] if large_initial_context else [{"role": "user", "content": "inspect two files"}]),
             enabled_tools=["kitt_runtime"],
             tool_definitions=[],
             agent_route="code-generation",
@@ -498,9 +502,14 @@ def test_tool_loop_never_evicts_unconsumed_result_before_model_sees_it(tmp_path)
 
         # Round 3: FIRST_PAYLOAD (now consumed) was compacted, while brand-new SECOND_PAYLOAD stays verbatim.
         contents_r3 = [m["content"] for m in seen_batches[2]]
-        assert any("[KITT TOOL RECEIPT]" in c for c in contents_r3)
+        assert any("[KITT TOOL RECEIPT]" in c or "[KITT FOLDED CONTEXT" in c for c in contents_r3)
         assert "SECOND_PAYLOAD" in seen_batches[2][-1]["content"]
         assert "[KITT TOOL RECEIPT]" not in seen_batches[2][-1]["content"]
+        if large_initial_context:
+            ledger = processor._calibrated_token_ledger(FakeClient.profile, conv)
+            assert all(ledger.estimate_request(req.system_prompt, batch) <= 3072 for batch in seen_batches)
+            assert all(req.messages[-1] in batch for batch in seen_batches)
+            assert sum(isinstance(event, ToolCompleted) for event in events) == 2
     finally:
         processor.close()
         processor.registry.close()

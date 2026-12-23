@@ -92,7 +92,7 @@ class RepositoryScanner:
                 return None
             out = subprocess.check_output(
                 ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-                 "--exclude=.kitt", "--exclude=.kitt-router.json"],
+                 "--exclude=.kitt", "--exclude=.kitt-router.json", "--exclude=.kitt-toolchain-cache"],
                 cwd=str(self.root_path),
                 stderr=subprocess.DEVNULL,
                 timeout=timeout,

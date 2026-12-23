@@ -24,7 +24,7 @@ class MessageProjection:
 
 def project_messages(
     messages: list[dict[str, Any]], *, fixed_tokens: int,
-    max_input_tokens: int, count: Callable[[str], int], message_costs: list[int] | None = None,
+    max_input_tokens: int, count: Callable[[str], int], message_costs: list[int] | None = None, protected_tail: int = 2, evict_first_consumed_pair: bool = False,
 ) -> MessageProjection:
     """Preserve first two, latest typed user and live pair; evict whole units.
 
@@ -35,7 +35,13 @@ def project_messages(
     if len(costs) != len(messages):
         raise ValueError("Message cost count does not match history")
     before = fixed_tokens + sum(costs)
-    protected = set(range(min(2, len(messages)))) | set(range(max(0, len(messages) - 2), len(messages)))
+    protected = set(range(min(2, len(messages)))) | set(range(max(0, len(messages) - max(2, protected_tail)), len(messages)))
+    if (evict_first_consumed_pair and len(messages) > max(3, protected_tail + 1)
+            and messages[1].get("role") == "assistant" and messages[2].get("role") == "user"
+            and (" result from the host." in str(messages[2].get("content", ""))[:512].casefold()
+                 or str(messages[2].get("content", "")).startswith("[KITT TOOL RECEIPT]"))
+            and 2 < len(messages) - protected_tail):
+        protected.discard(1)
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         content = str(message.get("content") or "")

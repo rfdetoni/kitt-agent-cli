@@ -18,7 +18,7 @@ from kitt.security.workspace_fs import WorkspaceFileSystem
 from kitt.security.workspace_mutations import list_entries
 
 VISIBLE = {"main.py", "nested/visible.py", "nested/.kitt-router.json.example"}
-HIDDEN = {".kitt-router.json", ".kitt/state.py", "nested/.kitt-router.json", "nested/.kitt/state.py"}
+HIDDEN = {".kitt-router.json", ".kitt/state.py", "nested/.kitt-router.json", "nested/.kitt/state.py", ".kitt-toolchain-cache/npm/cache.py", "nested/.kitt-toolchain-cache/cache.py"}
 
 
 def project(root: Path):
@@ -98,7 +98,7 @@ def test_existing_index_migrates_metadata_rows_fts_modules_graph_before_search(t
         old.setattr(repository, "is_metadata_path", lambda _path: False)
         with RepositoryIndex(tmp_path) as index:
             index.update_paths(sorted(VISIBLE | HIDDEN))
-            index._conn.execute("DELETE FROM index_meta WHERE key='metadata_discovery_version'")
+            index._conn.execute("UPDATE index_meta SET value='1' WHERE key='metadata_discovery_version'")
             index._conn.execute("INSERT INTO modules(root_path, kind, manifest_path) VALUES ('.kitt','python','.kitt/pyproject.toml')")
             index._conn.commit()
             assert index.symbol_signatures("internal_needle")

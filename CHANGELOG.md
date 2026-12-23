@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.9 — context-safe tool results in tight model windows
+
+- Reserve space before the first tool-enabled request at 4k context; reclaim consumed history and retain sanitized tool evidence before compacting the current result into a bounded status-preserving receipt. Do not replay completed actions.
+- Keep unconsumed packed observations and original user intent intact. Report irreducible context pressure as a recoverable failure.
+- Exclude internal `.kitt-toolchain-cache` from automatic discovery and migrate cached indexes without restricting explicit file access.
+
 ## 2.9.8 — negotiated inference context and private repository metadata
 
 - Refresh the actual allocated context of the selected ready KITT Inference alias on trusted literal loopback/private endpoints before turn budgeting, including custom OpenAI-compatible profiles; never use a catalog or training limit as server capacity.

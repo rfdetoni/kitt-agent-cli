@@ -18,6 +18,35 @@ class ToolResultEvidenceRegressionTests(unittest.TestCase):
         with self.assertRaisesRegex(PromptTooLargeError, "unconsumed tool result"):
             processor._fit_tool_output("system " * 5000, [], "critical result", profile)
 
+    def test_receipt_retains_full_failure_status_and_raw_evidence(self):
+        from kitt.application.token_ledger import TokenLedger
+        from tests.test_tool_result_receipts import MemoryArtifacts
+
+        processor = TurnProcessor.__new__(TurnProcessor)
+        processor._workspace_id = "ws"
+        ledger = TokenLedger()
+        processor._calibrated_token_ledger = lambda *_: ledger
+        processor.artifact_store = MemoryArtifacts()
+        profile = ModelProfile(backend="local", model="fixture", context_window=4096,
+                               max_output_tokens=1024, wire_format="shell")
+        intent = {"role": "user", "content": "Preserve the objective"}
+        action = {"role": "assistant", "content": '{"type":"shell","content":"test"}'}
+        messages = [intent, action]
+        output = "ERROR: missing dependency\n" + "long build output\n" * 2000
+        prefix = _host_tool_prefix("kitt_runtime", "error")
+        fitted = processor._fit_tool_output(
+            "fixed system contract", messages, output, profile, wrapper_prefix=prefix,
+            wrapper_suffix="\nDo not retry unchanged.", conversation_id="conv", turn_id="turn", returncode=42,
+        )
+        self.assertIn("returncode=42", fitted)
+        self.assertIn("missing dependency", fitted)
+        aid, saved = next(iter(processor.artifact_store.contents.items()))
+        self.assertIn(aid, fitted)
+        self.assertEqual(saved, output)
+        self.assertEqual(messages, [intent, action])
+        self.assertLessEqual(ledger.estimate_request("fixed system contract", messages + [
+            {"role": "user", "content": prefix + fitted + "\nDo not retry unchanged."}]), 3072)
+
     def test_reverse_proxy_keeps_current_tool_observation_when_local_budget_is_full(self):
         processor = TurnProcessor.__new__(TurnProcessor)
         profile = ModelProfile(
