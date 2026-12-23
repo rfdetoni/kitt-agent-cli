@@ -265,11 +265,13 @@ class SafeRuntime:
 
         try:
             if op in {"process.run", "sandbox.run"} and self.registry is not None:
-                from kitt.security.external_files import literal_cat_target
+                from kitt.security.external_files import external_read_plan
 
-                if (external := literal_cat_target(self.root, args)) is not None:
+                if external_read_plan(self.root, args) is not None:
+                    # The registry evaluates the same bounded plan and enforces
+                    # the exact external-file broker's principal and path checks.
                     return self._result(start, self._op_registry_tool(
-                        op, "read_file", {"path": str(external)}, turn_id, origin, security_context,
+                        op, "run_command", args, turn_id, origin, security_context,
                     ))
             if op in {"repo.read", "repo.write_file"} and self.registry is not None:
                 from kitt.security.external_files import requested_external_file
@@ -846,7 +848,9 @@ class SafeRuntime:
                 from kitt.runtime.toolchain_recovery import attach_literal_gate_receipt, offer
 
                 if result.success and approval_grant is None:
-                    attach_literal_gate_receipt(recovery_gate, args["argv"], result.metadata)
+                    if error := attach_literal_gate_receipt(recovery_gate, args["argv"], result.metadata):
+                        result.success = False
+                        result.error = error
                 result = offer(self, recovery_gate, result, turn_id)
             if op == "repo.search":
                 result = apply_progressive_search_view(

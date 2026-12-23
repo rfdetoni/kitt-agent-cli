@@ -51,7 +51,7 @@ class Client:
 @pytest.fixture
 def shell_execution(monkeypatch):
     from kitt.core.autonomy_policy import AutonomyPolicy
-    from kitt.security.execution_sandbox import ExecutionSandbox, SandboxPlan
+    from kitt.security.execution_sandbox import ExecutionSandbox, SandboxPlan, shell_pipeline_argv
     from kitt.tools.policy_engine import PolicyEngine
     from kitt.tools.process_runner import ProcessRunner
 
@@ -62,7 +62,7 @@ def shell_execution(monkeypatch):
         return real_run(self, argv, **kwargs)
     monkeypatch.setattr(ExecutionSandbox, "is_strong_available", lambda *args: True)
     monkeypatch.setattr(ExecutionSandbox, "plan", lambda self, argv, cwd, **kw:
-                        SandboxPlan(list(argv), kw.get("profile", "workspace-write"),
+                        SandboxPlan(shell_pipeline_argv(argv), kw.get("profile", "workspace-write"),
                                     "test", True, True, cwd))
     monkeypatch.setattr(ProcessRunner, "run", run_in_test_workspace)
     original_init = PolicyEngine.__init__
@@ -131,10 +131,45 @@ def test_default_model_profile_uses_shell_first_contract(tmp_path):
 
 
 def test_successful_pipeline_warns_model_status_may_hide_failure(tmp_path, shell_execution):
-    client = Client([ShellResponse("false | cat"), ShellResponse('final_response "Done."')])
-    run_turn(tmp_path, client, prompt="Inspect the command result.")
+    client = Client([ShellResponse("printf result | cat"), ShellResponse('final_response "Done."')])
+    events = run_turn(tmp_path, client, prompt="Inspect the command result.")
+    assert any(isinstance(event, ToolCompleted) and event.success for event in events)
     assert len(client.requests) >= 2
     assert any("[KITT PIPELINE STATUS]" in message.get("content", "")
+               for message in client.requests[1][0])
+
+
+def test_upstream_failure_reaches_model_after_pipeline(tmp_path, shell_execution, monkeypatch):
+    import os
+    # Real external executable; no network or npm required. The failure
+    # matches the operator's npx log and is merged into stdout by the pipe.
+    npx = tmp_path / "npx"
+    npx.write_text("#!/bin/sh\nprintf '%s\\n' 'npm error code EAI_AGAIN' >&2\nexit 7\n")
+    npx.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    client = Client([
+        ShellResponse("npx -y @angular/cli@21 --version 2>&1 | tail -20"),
+        ShellResponse('final_response "Blocked."'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Execute Angular CLI version check.")
+    result = next(event for event in events if isinstance(event, ToolCompleted))
+    assert not result.success
+    assert result.metadata["returncode"] == 7
+    assert "EAI_AGAIN" in result.output
+    assert any("EAI_AGAIN" in message.get("content", "") for message in client.requests[1][0])
+
+
+def test_early_reader_pipeline_has_clear_non_success_hint(tmp_path, shell_execution):
+    import shutil
+
+    if shutil.which("yes") is None:
+        pytest.skip("POSIX yes unavailable")
+    client = Client([ShellResponse("yes | head -1"), ShellResponse('final_response "Done."')])
+    events = run_turn(tmp_path, client, prompt="Inspect the command result.")
+    result = next(event for event in events if isinstance(event, ToolCompleted))
+    assert result.metadata["returncode"] == 141
+    assert not result.success
+    assert any("[KITT PIPELINE SIGPIPE]" in message.get("content", "")
                for message in client.requests[1][0])
 
 

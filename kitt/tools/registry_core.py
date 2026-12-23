@@ -961,7 +961,22 @@ class ToolRegistry:
 
         from kitt.security.external_files import (
             EXTERNAL_FILE_WRITE_TOOL, execute_external_file, requested_external_file,
+            execute_external_shell_reads, external_read_plan,
         )
+
+        if tool_name == "run_command":
+            try:
+                if (reads := external_read_plan(self.root_path, args)) is not None:
+                    require_workspace_path(self.root_path, args.get("cwd"))
+                    self._validate_goal_fence(security_context)
+                    return execute_external_shell_reads(
+                        self, reads, context=security_context, turn_id=turn_id,
+                        conversation_id=conversation_id, workspace_id=workspace_id,
+                    )
+            except WorkspaceScopeRequired as exc:
+                return ToolResult(False, "", str(exc), metadata=exc.metadata)
+            except (ValueError, PermissionError, OSError) as exc:
+                return ToolResult(False, "", f"External file access refused: {exc}")
 
         if tool_name in {"read_file", "write_file", EXTERNAL_FILE_WRITE_TOOL}:
             try:

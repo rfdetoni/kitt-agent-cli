@@ -25,7 +25,7 @@ from kitt.security.broker_client import (
     SOCKET_ENV,
     send,
 )
-from kitt.security.execution_sandbox import _TOOLCHAIN_IMAGES, ExecutionSandbox
+from kitt.security.execution_sandbox import _TOOLCHAIN_IMAGES, ExecutionSandbox, shell_pipeline_argv
 from kitt.security.toolchain_profile import (
     CONTAINER_HOME_ENV,
     container_env_arguments,
@@ -237,7 +237,7 @@ class DockerBroker:
             # The model supplies argv and relative cwd, never Docker arguments.
             command = [
                 self.docker, "exec", "-w", str(PurePosixPath("/workspace") / cwd),
-                *container_env_arguments(tool_env), name, *argv,
+                *container_env_arguments(tool_env), name, *shell_pipeline_argv(argv),
             ]
             result = self.runner.run(
                 command, cwd=self.root, timeout_seconds=raw_timeout,

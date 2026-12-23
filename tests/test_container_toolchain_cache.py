@@ -122,3 +122,18 @@ def test_manifest_discovery_is_bounded_and_does_not_reroute_generic_docker(tmp_p
         (tmp_path / str(i)).touch()
     assert detect_toolchains(tmp_path, tmp_path) == ("go", "python")
     assert detect_toolchains(tmp_path, tmp_path, ["dotnet", "test"]) == ("dotnet", "go", "python")
+
+
+def test_pipeline_wrapper_keeps_original_node_image_cache_and_isolation(tmp_path, monkeypatch):
+    from kitt.security.execution_sandbox import shell_pipeline_argv
+
+    sandbox = ExecutionSandbox(tmp_path, auto_detect=False)
+    monkeypatch.setattr(sandbox, "_ensure_toolchain_image", lambda *_a, **_kw: None)
+    argv = ["sh", "-c", "npx -y @angular/cli@21 new kitt-app --defaults --skip-git --skip-install 2>&1 | tail -20"]
+    command = shell_pipeline_argv(argv)
+    plan = sandbox._docker_plan("docker", "prepared:image", "workspace-write", argv, tmp_path)
+    assert plan.argv[-len(command):] == command
+    assert plan.argv[-len(command) - 1] == "node:lts"
+    assert plan.toolchains == ("npm",)
+    assert _env(plan.argv)["npm_config_offline"] == "true"
+    assert plan.network_isolated and plan.strong

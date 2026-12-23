@@ -263,7 +263,7 @@ class RunCommandHandler:
             return ToolResult(False, "", "process.run timeout_seconds must be an integer.")
         timeout_seconds = max(PROCESS_MIN_TIMEOUT_SECONDS, min(timeout_seconds, PROCESS_MAX_TIMEOUT_SECONDS))
 
-        from kitt.domain.toolchain_recovery import manual_cache_mutation
+        from kitt.domain.toolchain_recovery import NPM_BOOTSTRAP_STEP, manual_cache_mutation
         from kitt.runtime.toolchain_recovery import (
             attach_literal_gate_receipt, blocked, candidate, context_for_tool, effective_args, offer,
         )
@@ -320,7 +320,7 @@ class RunCommandHandler:
                 # authorization to expose the host filesystem.
                 require_strong_sandbox=True,
                 **({"prefer_docker_toolchain": True, "preinstalled_toolchain_only": not network_requested}
-                   if validation_toolchain else {}),
+                   if validation_toolchain or (gate is not None and gate.step == NPM_BOOTSTRAP_STEP) else {}),
                 **({"cancellation": ctx.registry.cancellation_registry.token(ctx.turn_id)}
                    if getattr(ctx.registry, "cancellation_registry", None) is not None and ctx.turn_id else {}),
             )
@@ -384,7 +384,7 @@ class RunCommandHandler:
                 metadata.update(failure_kind=kind, remediation_hint=hint, retry_same_command=False)
                 command_error += ". " + hint
         if gate is not None and not command_error and ctx.approval_grant is None:
-            attach_literal_gate_receipt(gate, argv, metadata)
+            command_error = attach_literal_gate_receipt(gate, argv, metadata)
         if gate is not None and command_error:
             from kitt.runtime.models import SafeRuntimeResult
 

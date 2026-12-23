@@ -222,8 +222,11 @@ def _workspace_cache_environment(
     if "gradle" in toolchains:
         env["GRADLE_USER_HOME"] = str(cache / "gradle")
     if "npm" in toolchains:
+        # npm 11 refuses the same path for user and global config. Both
+        # paths are non-injectable in POSIX workers: /dev/null is a device,
+        # and a child under that device cannot exist (ENOTDIR is ignored).
         env.update(npm_config_cache=str(cache / "npm"), npm_config_userconfig="/dev/null",
-                   npm_config_globalconfig="/dev/null", npm_config_color="false")
+                   npm_config_globalconfig="/dev/null/kitt", npm_config_color="false")
     if "cargo" in toolchains:
         env.update(CARGO_HOME=str(cache / "cargo"), CARGO_TERM_COLOR="never")
     if "python" in toolchains:

@@ -26,6 +26,22 @@ _EXEC_FAILURE = re.compile(
     r"(?:execvp\s+[^\s:]+:\s*(?:no such file or directory|permission denied)"
     r"|(?:^|\n)[^\r\n]{0,200}:\s*command not found(?:\r?\n|$))",
 )
+# Bootstrap only an explicit public registry package with a bounded numeric
+# version selector (including a requested major such as @21). No tags, URLs,
+# git, aliases, local paths, semver operators, or implicit latest.
+_NPM_BOOTSTRAP_SPEC = re.compile(
+    r"(?:(?:@[a-z0-9][a-z0-9._-]{0,50})/)?[a-z0-9][a-z0-9._-]{0,80}"
+    r"@[0-9]{1,5}(?:\.[0-9]{1,5}){0,2}(?:-[a-zA-Z0-9][a-zA-Z0-9.-]{0,48})?"
+)
+_NPM_BOOTSTRAP_TARGET = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
+_NPM_BOOTSTRAP_FLAGS = frozenset({
+    "--defaults", "--skip-git", "--skip-install", "--no-git", "--no-install",
+    "--no-interactive", "--yes", "--silent",
+})
+_NPM_BOOTSTRAP_RESTRICTIONS = (
+    "--allow-git=none", "--allow-file=none", "--allow-directory=none", "--allow-remote=none",
+)
+NPM_BOOTSTRAP_STEP = "node.bootstrap"
 _NPM_SCRIPT_MISSING = re.compile(
     r"(?:^|\n)(?:/bin/)?sh(?:: \d+)?: "
     r"(?:tsc|vue-tsc|vite|vitest|jest|tsx|webpack|next|ng|mocha|svelte-check): not found(?:\r?\n|$)",
@@ -112,6 +128,9 @@ def environment_retry_identity(argv: Sequence[str]) -> tuple[str, ...] | None:
     command = literal_validation_command(argv)
     if command:
         family, literal = command
+        if literal[0] == "npx":
+            words = literal[1:]
+            return ("npx", *(words[1:] if words[:1] == ("--offline",) else words))
         ignored = _RETRY_PRESENTATION_FLAGS.get(family)
         if ignored:
             switches = ignored | _RETRY_LITERAL_SWITCHES[family]
@@ -143,14 +162,25 @@ def classify_toolchain_failure(
     bounded = output if len(output) <= 32768 else output[:16384] + "\n" + output[-16384:]
     literal = literal_validation_command(argv)
     family = literal[0] if literal else ""
+    clean = _TERMINAL_CSI.sub("", bounded).casefold()
+    # npm may append a secondary log-file write failure to a genuine package
+    # resolver error. The resolver diagnostic determines recovery, not logging.
+    npm_resolution_missing = (
+        network_isolated and family == "npm" and returncode not in {0, 127}
+        and literal[1][0] in {"npm", "npx"} and "npm err" in clean
+        and (
+            "enotcached" in clean
+            or (any(code in clean for code in ("eai_again", "enotfound"))
+                and ("registry.npmjs.org" in clean or "getaddrinfo" in clean))
+        )
+    )
     if family == "maven" or is_maven_validation(argv, shell_command_script(argv)):
         maven = maven_environment_blocker(bounded, network_isolated=network_isolated, home=home)
         if maven and (returncode != 127 or maven[0] != "MAVEN_DEPENDENCIES_UNAVAILABLE"):
             return maven
-    elif (home_blocker := sandbox_home_cache_blocker(bounded, home=home)) is not None:
+    elif not npm_resolution_missing and (home_blocker := sandbox_home_cache_blocker(bounded, home=home)) is not None:
         return home_blocker
 
-    clean = _TERMINAL_CSI.sub("", bounded).casefold()
     if network_isolated:
         uv_runner_missing = (
             family == "python" and literal[1][:2] == ("uv", "run")
@@ -160,6 +190,7 @@ def classify_toolchain_failure(
         cache_missing = {
             "gradle": "no cached version" in clean and "available for offline mode" in clean,
             "npm": ("enotcached" in clean and ("npm err" in clean or "cache mode" in clean))
+            or npm_resolution_missing
             or (returncode == 127 and _NPM_SCRIPT_MISSING.search(clean) is not None),
             "cargo": ("using offline mode" in clean or "in offline mode" in clean) and (
                 "no matching package named" in clean or "failed to download" in clean
@@ -251,7 +282,45 @@ def _maven_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> R
     )
 
 
+def _npm_bootstrap_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> RecoveryRecipe | None:
+    if not argv or argv[0] != "npx":
+        return None
+    words = argv[1:]
+    if words[:1] == ("--offline",):
+        words = words[1:]
+    if len(words) < 3 or words[0] not in {"-y", "--yes"} or not _NPM_BOOTSTRAP_SPEC.fullmatch(words[1]):
+        return None
+    yes, package, *arguments = words
+    if arguments[:1] == ["new"]:
+        arguments = arguments[1:]
+    elif not package.rsplit("@", 1)[0].rsplit("/", 1)[-1].startswith("create-"):
+        return None
+    if (
+        not arguments or not _NPM_BOOTSTRAP_TARGET.fullmatch(arguments[0])
+        or ".." in arguments[0] or set(arguments[1:]) - _NPM_BOOTSTRAP_FLAGS
+    ):
+        return None
+    target = arguments[0]
+    # The root must not already select a package manager project; an absent
+    # manifest is normal for a generator. Directories/symlinks are rejected
+    # by the runtime's anchored target probe.
+    if any(is_regular(path) for path in (
+        "package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc",
+        "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "node_modules", target,
+    )):
+        return None
+    return RecoveryRecipe(
+        "npm", target, f"{WORKSPACE_CACHE_DIR}/npm",
+        ("npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-save",
+         "--package-lock=false", "--registry=https://registry.npmjs.org",
+         "--fetch-retries=0", *_NPM_BOOTSTRAP_RESTRICTIONS, package),
+        ("npx", "--offline", yes, package, *words[2:]), (), NPM_BOOTSTRAP_STEP,
+    )
+
+
 def _npm_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> RecoveryRecipe | None:
+    if argv[0] == "npx":
+        return _npm_bootstrap_recipe(argv, is_regular)
     words = tuple(arg for arg in argv[1:] if arg not in {"--offline", "--silent", "-s"})
     if argv[0] != "npm" or words not in {("test",), ("run", "test"), ("run", "build")}:
         return None

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
+from dataclasses import dataclass
 from pathlib import Path
 
-from kitt.domain.shell_facade import readonly_shell_progress_key, shell_command_script
+from kitt.domain.shell_facade import shell_command_script
 from kitt.security.capabilities import CAP_REPO_READ, CAP_REPO_WRITE
 from kitt.security.path_policy import FORBIDDEN_EXTS, FORBIDDEN_NAMES
-from kitt.security.workspace_fs import WorkspaceFileSystem
+from kitt.security.workspace_fs import WorkspaceFileSystem, WorkspaceNonRegularFile
 from kitt.security.workspace_scope import EXTERNAL_WRITE as EXTERNAL_FILE_WRITE_TOOL
 from kitt.tools.models import ToolResult
 
@@ -37,24 +39,136 @@ def requested_external_file(workspace: Path, value: object) -> Path | None:
     if path.is_relative_to(workspace) or not raw.is_absolute():
         return None  # Only explicit absolute paths (including ~/...) can select an external item.
     # No symlink or parent traversal is normalized into a different approval target.
-    if ".." in raw.parts or not path.name:
+    if ".." in raw.parts or not path.name or (os.name == "posix" and "\\" in value):
+        # WorkspaceFileSystem uses portable separators. Reject a POSIX literal
+        # backslash rather than authorizing one spelling and opening another.
         raise PermissionError("External access requires an exact absolute file path")
     return path
 
 
-def literal_cat_target(workspace: Path, args: dict) -> Path | None:
-    """Recognize one exact literal cat, not shell syntax or a mount request."""
+@dataclass(frozen=True)
+class ExternalRead:
+    path: Path
+    end_line: int = 120
+    stat_only: bool = False
+
+
+# A tiny literal, non-executing grammar, not a shell renderer. Preserve token
+# boundaries and distinguish quoted words from real operators. No expansions,
+# redirection, executable paths, environment variables or shell functions.
+_UNQUOTED = re.compile(r"[\w./~@%:+,-]+")
+_HEAD_COUNT = re.compile(r"-([1-9][0-9]{0,2})")
+
+
+def _literal_segments(script: str) -> list[list[str | None]] | None:
+    if not script or len(script) > 8192 or any(ord(c) < 32 and c != "\t" for c in script):
+        return None
+    segments: list[list[str | None]] = [[]]
+    i = 0
+    while i < len(script):
+        if script[i] in " \t":
+            i += 1
+            continue
+        if script.startswith("&&", i):
+            if not segments[-1]:
+                return None
+            segments.append([])
+            i += 2
+            continue
+        if script[i] == "|":
+            # None is a genuine pipeline separator, never a quoted word.
+            segments[-1].append(None)
+            i += 1
+            continue
+        if script[i] in "'\"":
+            quote = script[i]
+            end = script.find(quote, i + 1)
+            if end < 0:
+                return None
+            word = script[i + 1:end]
+            if quote == '"' and any(ch in word for ch in "$`\\"):
+                return None
+            i = end + 1
+        else:
+            match = re.match(r"[^ \t&|]+", script[i:])
+            if not match or not _UNQUOTED.fullmatch(match[0]):
+                return None
+            word = match[0]
+            i += len(word)
+        if i < len(script) and script[i] not in " \t&|":
+            return None  # Reject concatenated quoted/unquoted words.
+        if not segments[-1] and word not in {"cat", "head", "ls"}:
+            return None
+        segments[-1].append(word)
+        if len(segments) > 4 or len(segments[-1]) > 10:
+            return None
+    return segments if all(segments) else None
+
+
+def _head_end(words: list[str | None]) -> tuple[int, list[str | None]] | None:
+    if not words or words[0] != "head":
+        return None
+    args = words[1:]
+    if args and isinstance(args[0], str) and (match := _HEAD_COUNT.fullmatch(args[0])):
+        return min(int(match[1]), 120), args[1:]
+    if len(args) >= 2 and args[0] == "-n" and isinstance(args[1], str) and args[1].isdigit() and len(args[1]) <= 3 and int(args[1]) > 0:
+        return min(int(args[1]), 120), args[2:]
+    return 10, args
+
+
+def external_read_plan(workspace: Path, args: dict) -> tuple[ExternalRead, ...] | None:
+    """Recognize only exact external file cat/head/ls reads, optionally &&/cat|head."""
     argv = args.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(item, str) for item in argv):
         return None
-    script = shell_command_script(argv)
-    words = readonly_shell_progress_key(script) if script is not None else argv
-    if (
-        not words or len(words) != 2 or words[0] != "cat"
-        or (script is not None and any(ch in words[1] for ch in "~$`*?["))
-    ):
+    if (args.get("network", False) is not False
+            or set(args) - {"argv", "cwd", "timeout_seconds", "network", "shell_session"}
+            or type(args.get("shell_session", False)) is not bool):
         return None
-    return requested_external_file(workspace, words[1])
+    script = shell_command_script(argv)
+    if args.get("shell_session") and (script is None or argv[:2] != ["sh", "-c"]):
+        return None
+    try:
+        if not 1 <= int(args.get("timeout_seconds", 120)) <= 3600:
+            return None
+    except (TypeError, ValueError):
+        return None
+    segments = _literal_segments(script) if script is not None else [argv]
+    if not segments:
+        return None
+    result = []
+    for words in segments:
+        if words[0] not in {"cat", "head", "ls"}:
+            return None
+        stat_only = words[0] == "ls"
+        end_line = 120
+        if words[0] == "head":
+            head = _head_end(words)
+            if head is None:
+                return None
+            end_line, paths = head
+        else:
+            paths = words[1:]
+        if None in paths:
+            if words[0] != "cat" or paths.count(None) != 1:
+                return None
+            pipe = paths.index(None)
+            head = _head_end(paths[pipe + 1:])
+            if head is None or head[1]:
+                return None
+            end_line, paths = head[0], paths[:pipe]
+        if paths[:1] == ["--"]:
+            paths = paths[1:]
+        if len(paths) != 1 or not isinstance(paths[0], str):
+            return None
+        raw = paths[0]
+        if any(ord(c) < 32 for c in raw) or (script is not None and any(ch in raw for ch in "~$`*?[")):
+            return None
+        target = requested_external_file(workspace, raw)
+        if target is None:
+            return None  # Never emulate a script that also performs workspace actions.
+        result.append(ExternalRead(target, end_line, stat_only))
+    return tuple(result)
 
 
 def _file_system(path: Path) -> tuple[WorkspaceFileSystem, Path]:
@@ -84,6 +198,7 @@ def _file_system(path: Path) -> tuple[WorkspaceFileSystem, Path]:
 def execute_external_file(
     registry, tool_name: str, path: Path, args: dict, *,
     context, grant, expected_approval_id, turn_id: str, conversation_id: str, workspace_id: str,
+    stat_only: bool = False,
 ) -> ToolResult:
     """Read or replace precisely one user-owned file; save exact authority after explicit approval."""
     write = tool_name != "read_file"
@@ -101,6 +216,15 @@ def execute_external_file(
     try:
         fs, relative = _file_system(path)
         if not write:
+            if stat_only:
+                try:
+                    fs.stat_regular(relative)
+                except WorkspaceNonRegularFile as exc:
+                    raise PermissionError(
+                        "External shell reads require regular files. Select the exact "
+                        "directory as a workspace to list it."
+                    ) from exc
+                return ToolResult(True, f"{path}\n", metadata={"external_file": True})
             if args.get("around_symbol") or args.get("count_lines") or "start_byte" in args:
                 raise ValueError("External reads accept a text path and bounded line ranges only")
             limit = min(16000, max(64, int(args.get("max_tokens") or 1200)) * 4)
@@ -172,3 +296,32 @@ def execute_external_file(
         return ToolResult(True, f"Updated {str(path)!r}.{suffix}", metadata={"external_file": True})
     except (OSError, ValueError, UnicodeError) as exc:
         return ToolResult(False, "", f"External file access refused: {exc}", metadata={"external_file": True})
+
+
+def execute_external_shell_reads(
+    registry, reads: tuple[ExternalRead, ...], *,
+    context, turn_id: str, conversation_id: str, workspace_id: str,
+) -> ToolResult:
+    """Run a recognized read plan without spawning any subprocess or granting access."""
+    output: list[str] = []
+    truncated = False
+    remaining = 16000
+    for read in reads:
+        result = execute_external_file(
+            registry, "read_file", read.path,
+            {"end_line": read.end_line, "max_bytes": max(1, min(4800, remaining))},
+            context=context, grant=None, expected_approval_id=None,
+            turn_id=turn_id, conversation_id=conversation_id, workspace_id=workspace_id,
+            stat_only=read.stat_only,
+        )
+        if not result.success:
+            # && would stop here. Do not return partial data from a rejected plan.
+            return result
+        text = result.output.encode("utf-8")[:remaining].decode("utf-8", errors="ignore")
+        remaining -= len(text.encode("utf-8"))
+        truncated |= result.truncated or text != result.output
+        output.append(text)
+    return ToolResult(
+        True, "".join(output), bytes_count=16000 - remaining, truncated=truncated,
+        metadata={"external_file": True, "external_read_count": len(output), "returncode": 0},
+    )

@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.4 — environment and shell reliability
+
+- Prepare manifestless literal npm generators offline after one exact, explicit network approval; package downloads disable lifecycle scripts and non-registry transports, and scaffolding is not a build/test receipt.
+- Preserve upstream pipeline failures through supported worker shells, including persistent sessions, without modifying the approved command; distinguish early-reader SIGPIPE and do not certify compound validators.
+- Broker bounded literal outside-workspace file reads without subprocesses or write grants; reject broad root/home filesystem scans with targeted alternatives and protect exact path identities.
+- Detect damaged SSE data frames before committing buffered actions; distinguish inactive-model errors and provide relay diagnostics guidance.
+
 ## 2.9.3 — portable stability regression gates
 
 - Verify compact evidence across asynchronous index readiness and host-formatted repair source by syntax tree, without weakening the effect or validation checks.

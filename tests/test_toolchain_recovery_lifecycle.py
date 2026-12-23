@@ -357,3 +357,107 @@ def test_go_dependency_recovery_approval_and_offline_replay(workspace, tmp_path,
         assert mod.read_text() == "module example.org/app\ngo 1.25\n"
         assert sums.read_text() == "example.org/pkg v1.0.0 h1:fixture\n"
         assert runtime.approval.is_nonce_used(grant.nonce)
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_manifestless_generator_prompts_once_and_only_executes_offline(tmp_path, monkeypatch, stale):
+    root = tmp_path / "bootstrap"
+    root.mkdir()
+    runtime = KittRuntime.build(str(root), RuntimeConfig(history_enabled=True, persistence_enabled=True))
+    try:
+        runtime.policy.autonomy = runtime.autonomy_store.set_preset("allow-all")
+        conv = runtime.history.new_conversation("generator recovery")["id"]
+        sec = ExecutionSecurityContext.create_user_context(
+            workspace_id=runtime.workspace_id, conversation_id=conv, turn_id="bootstrap",
+            capabilities={CAP_REPO_READ, CAP_REPO_WRITE, CAP_PROCESS_RUN},
+        )
+        with runtime.database.get_connection() as connection:
+            connection.execute(
+                "INSERT INTO turns(id,conversation_id,ordinal,state,mode,started_at) "
+                "VALUES(?,?,1,'RUNNING','auto',?)",
+                (sec.turn_id, conv, time.time()),
+            )
+        calls = []
+        monkeypatch.setattr(runtime.registry.process_runner.sandbox, "is_strong_available", lambda _profile: True)
+
+        def worker(argv, **options):
+            assert options["require_strong_sandbox"]
+            calls.append((tuple(argv), options["sandbox_profile"]))
+            online = options["sandbox_profile"] == "workspace-write+network"
+            if online:
+                assert argv[:2] == ["sh", "-c"]
+                script = argv[2]
+                assert "npm config get allow-git allow-file allow-directory allow-remote" in script
+                assert "exec npm install --ignore-scripts" in script and "@angular/cli@21" in script
+                assert "--registry=https://registry.npmjs.org" in script and "--allow-remote=none" in script
+                assert "npx" not in script and "new kitt-app" not in script
+                assert options["preinstalled_toolchain_only"]
+                returncode, stderr = 0, ""
+            elif len(calls) == 1:
+                assert argv[:3] == ["npx", "--offline", "-y"]
+                returncode, stderr = 1, "npm error code ENOTCACHED"
+            else:
+                assert argv == list(calls[0][0])
+                (root / "kitt-app").mkdir()
+                (root / "kitt-app/package.json").write_text("{}")
+                returncode, stderr = 0, ""
+            return ProcessResult(list(argv), returncode, "", stderr, 1,
+                                 sandbox_profile=options["sandbox_profile"], sandbox_backend="bubblewrap",
+                                 sandbox_strong=True, sandbox_network_isolated=not online)
+
+        monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
+        raw = {"argv": ["sh", "-c", "npx -y @angular/cli@21 new kitt-app --defaults --skip-git --skip-install 2>&1 | tail -20"],
+               "shell_session": True}
+        approval = _from_model(runtime, sec, raw=raw)
+        assert approval.tool_name == "project.prepare"
+        assert approval.args["project"] == "kitt-app" and approval.args["toolchain"] == "npm"
+        assert len(calls) == 1 and not (root / "package.json").exists()
+        assert not (root / "kitt-app").exists()
+        if stale:
+            (root / "kitt-app").mkdir()
+        grant = runtime.approval.issue_grant(
+            sec.turn_id, sec.conversation_id, sec.workspace_id, approval.action_hash,
+            approval_id=approval.approval_request_id,
+        )
+        assert grant is not None
+        with patch.object(runtime.processor, "_stream_execution_response", side_effect=AssertionError("no model call on resume")):
+            events = list(runtime.processor.continue_turn(sec.turn_id, grant))
+        if stale:
+            assert any(isinstance(e, TurnFailed) for e in events) and len(calls) == 1
+        else:
+            assert any(isinstance(e, TurnCompleted) and "offline generator created kitt-app" in e.response
+                       and "Only project scaffolding is complete" in e.response for e in events), events
+            assert len(calls) == 3 and calls[0] == calls[2]
+            assert (root / "kitt-app/package.json").exists() and not (root / "package.json").exists()
+            assert runtime.approval.is_nonce_used(grant.nonce)
+            assert not _call(runtime, sec, approval.args, operation="project.prepare", grant=grant,
+                             approval_id=approval.approval_request_id).success and len(calls) == 3
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("operation", ["sandbox.run", "process.run"])
+@pytest.mark.parametrize("created", [False, True])
+def test_cached_generator_exit_requires_real_destination_and_no_build_receipt(workspace, monkeypatch, tmp_path,
+                                                                               operation, created):
+    runtime, sec, calls, _ = workspace
+
+    def worker(argv, **options):
+        assert options["require_strong_sandbox"] and options["preinstalled_toolchain_only"]
+        assert options["prefer_docker_toolchain"]
+        assert argv == ["npx", "--offline", "-y", "@angular/cli@21", "new", "demo", "--skip-install"]
+        assert options["sandbox_profile"] == "workspace-write"
+        if created:
+            (tmp_path / "demo").mkdir()
+        calls.append(argv)
+        return ProcessResult(argv, 0, "", "", 1, sandbox_profile="workspace-write",
+                             sandbox_backend="bubblewrap", sandbox_strong=True, sandbox_network_isolated=True)
+
+    monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
+    result = _call(runtime, sec, {"argv": ["npx", "-y", "@angular/cli@21", "new", "demo", "--skip-install"]},
+                   operation=operation)
+    assert len(calls) == 1 and result.success is created
+    assert "literal_validation_receipt" not in result.metadata and "project_verification" not in result.metadata
+    assert result.metadata["bootstrap_receipt"]["state"] == ("CREATED" if created else "UNCONFIRMED")
+    if not created:
+        assert result.metadata["retry_same_command"] is False

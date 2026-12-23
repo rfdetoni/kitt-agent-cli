@@ -105,6 +105,25 @@ _TURN_STALL_REASON = (
 )
 
 
+def _pipeline_feedback(script, result: ToolResult, *, mutation_requested: bool = False) -> str:
+    if not script or not shell_has_pipeline(script):
+        return ""
+    if not result.success:
+        if (result.metadata or {}).get("returncode") == 141:
+            # A short reader such as head can intentionally close the pipe.
+            # Never certify an exit 141: another upstream failure may also
+            # have occurred. Offer a non-short-circuiting way to read.
+            return ("\n[KITT PIPELINE SIGPIPE] A stage exited with 141 (often an early reader such as head). "
+                    "Use native match limits or a consuming filter; validate without a pipeline.")
+        return ""
+    message = ("\n[KITT PIPELINE STATUS] A zero status for a compound script does not "
+               "certify a build/test. Run the validator directly.")
+    if mutation_requested:
+        message += (" Printing transformed source does not edit the file. "
+                    "Apply the requested change to its actual path before finishing.")
+    return message
+
+
 class TurnToolLoopMixin:
     """Host-tool execution phase extracted from TurnProcessor."""
 
@@ -1684,15 +1703,7 @@ class TurnToolLoopMixin:
                     "\n[KITT READ TARGET MISSING] No filename was supplied. "
                     "Use ls to find the file or cat <path> to read it."
                 )
-            if tool_result.success and script and shell_has_pipeline(script):
-                tool_suffix += (
-                    "\n[KITT PIPELINE STATUS] A zero shell status does not prove earlier "
-                    "pipeline commands succeeded. For validation, run the command directly "
-                    "and check its exit status."
-                )
-                if mutation_requested:
-                    tool_suffix += (" Printing transformed source does not edit the file. "
-                                    "Apply the requested change to its actual path before finishing.")
+            tool_suffix += _pipeline_feedback(script, tool_result, mutation_requested=mutation_requested)
             if environment_blocked:
                 tool_suffix += (
                     "\n[KITT HOST SANDBOX BLOCKED]\n"
@@ -2130,12 +2141,7 @@ class TurnToolLoopMixin:
             tool_suffix = _tool_feedback_suffix(
                 state["discovery_streak"], state["tool_calls"], operation)
             script = _shell_script_from_args(args)
-            if tool_result.success and script and shell_has_pipeline(script):
-                tool_suffix += (
-                    "\n[KITT PIPELINE STATUS] A zero shell status does not prove earlier "
-                    "pipeline commands succeeded. For validation, run the command directly "
-                    "and check its exit status."
-                )
+            tool_suffix += _pipeline_feedback(script, tool_result)
             output_str = self._fit_tool_output(
                 request.system_prompt, execution_messages, output_str,
                 exe_profile, wrapper_prefix=tool_prefix,

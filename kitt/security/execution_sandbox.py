@@ -56,6 +56,43 @@ _SUPPORTED_LANDLOCK_MACHINES = frozenset(
 )
 
 
+# Run the capability check in the selected worker, not on the host: containers
+# may have a different /bin/sh. The model's script remains a single argv value
+# and is never parsed/reassembled by the control plane.
+_PIPEFAIL_LAUNCH = """if (set -o pipefail) >/dev/null 2>&1; then
+    exec "$0" -o pipefail "$@"
+fi
+if [ "${0##*/}" = sh ]; then
+    for candidate in /bin/bash /usr/bin/bash; do
+        if [ -x "$candidate" ]; then
+            if [ "$#" -ne 0 ]; then exec "$candidate" --posix -o pipefail "$@" "$0"; fi
+            exec "$candidate" --posix -o pipefail
+        fi
+    done
+fi
+if [ "$#" -eq 0 ]; then exec "$0"; fi
+case "$2" in
+    *'|'*) ;;
+    *) exec "$0" "$@" ;;
+esac
+printf '%s\\n' 'KITT: shell lacks pipefail; execute stages separately or use a shell with pipefail.' >&2
+exit 125
+"""
+
+
+def shell_pipeline_argv(argv: Sequence[str]) -> list[str]:
+    """Enable actual pipeline status inside sandboxed shells, after planning."""
+    if tuple(argv) == ("sh",):
+        # Persistent shell can use any supported worker sh, or a POSIX-mode
+        # Bash when an older sh lacks pipefail. A plain sh still supports
+        # non-pipeline actions when neither is available.
+        return ["sh", "-c", _PIPEFAIL_LAUNCH, "sh"]
+    script = shell_command_script(argv)
+    if script is None:
+        return list(argv)
+    return [argv[0], "-c", _PIPEFAIL_LAUNCH, *argv]
+
+
 class SandboxUnavailable(RuntimeError):
     pass
 
@@ -516,7 +553,7 @@ class ExecutionSandbox:
         # KITT control-plane state is never directly visible or writable.
         if (self.root / ".kitt").is_dir():
             wrapped += ["--mount", "type=tmpfs,dst=/workspace/.kitt"]
-        wrapped += ["--entrypoint", "/usr/bin/env", selected_image, *argv]
+        wrapped += ["--entrypoint", "/usr/bin/env", selected_image, *shell_pipeline_argv(argv)]
         return SandboxPlan(
             argv=wrapped, profile=profile, backend="docker", strong=True,
             network_isolated=network_isolated, host_cwd=self.root,
@@ -809,7 +846,7 @@ class ExecutionSandbox:
             self._mask_private_path(wrapped, sensitive)
 
         wrapped.extend(toolchain_mounts)
-        wrapped.extend(["--chdir", str(cwd), "--", *argv])
+        wrapped.extend(["--chdir", str(cwd), "--", *shell_pipeline_argv(argv)])
         return SandboxPlan(
             argv=wrapped,
             profile=profile,
@@ -850,7 +887,7 @@ class ExecutionSandbox:
             "--cwd",
             str(cwd),
             "--",
-            *argv,
+            *shell_pipeline_argv(argv),
         ]
         return SandboxPlan(
             argv=wrapped,
@@ -888,7 +925,7 @@ class ExecutionSandbox:
         cwd_path = Path(cwd).resolve()
         if target == "full-access":
             return SandboxPlan(
-                list(argv), target, "none", False, False, cwd_path,
+                shell_pipeline_argv(argv), target, "none", False, False, cwd_path,
                 reason="explicit-full-access",
             )
 
@@ -974,7 +1011,7 @@ class ExecutionSandbox:
         ):
             return self._landlock_plan(target, argv, cwd_path)
         return SandboxPlan(
-            list(argv),
+            shell_pipeline_argv(argv),
             target,
             "none",
             False,

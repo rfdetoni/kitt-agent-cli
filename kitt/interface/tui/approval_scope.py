@@ -28,13 +28,16 @@ def project_prepare_details(args: object) -> tuple[str, ...]:
                and all(isinstance(value, str) and value.strip() for value in values)
                for values in (argv, offline_argv)):
         return ()
+    bootstrap = toolchain == "npm" and offline_argv[:1] == ["npx"]
     # repr quotes whitespace and escapes terminal control characters in paths.
     return (
         f"Ferramenta de build: {toolchain!r}",
         f"Projeto relativo ao workspace: {project!r}",
         f"Cache local: {cache!r}",
-        *(("O npm pode recriar node_modules no workspace.",) if toolchain == "npm" else ()),
+        *(("O npm baixa pacotes do registro público, sem scripts; o gerador roda apenas sem rede.",)
+          if bootstrap else ("O npm pode recriar node_modules no workspace.",) if toolchain == "npm" else ()),
         *(("Go: proxy.golang.org e sum.golang.org; cópias temporárias de go.mod e go.sum.",) if toolchain == "go" else ()),
         "Preparar dependências com rede: " + " ".join(map(repr, argv)),
-        "Se a preparação passar, verificar sem rede: " + " ".join(map(repr, offline_argv)),
+        ("Se a preparação passar, executar o gerador sem rede: " if bootstrap else
+         "Se a preparação passar, verificar sem rede: ") + " ".join(map(repr, offline_argv)),
     )

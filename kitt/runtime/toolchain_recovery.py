@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import shlex
+import shutil
 import sqlite3
 import tomllib
 from dataclasses import dataclass
@@ -13,7 +15,9 @@ from types import SimpleNamespace
 from defusedxml import ElementTree
 
 from kitt.domain.redaction import redact
-from kitt.domain.toolchain_recovery import classify_toolchain_failure, literal_validation_command, recovery_recipe
+from kitt.domain.toolchain_recovery import (
+    NPM_BOOTSTRAP_STEP, classify_toolchain_failure, literal_validation_command, recovery_recipe,
+)
 from kitt.runtime.models import SafeRuntimeResult
 from kitt.runtime.state import RuntimeStateStore
 from kitt.security.capabilities import CAP_PROCESS_RUN, CAP_REPO_WRITE
@@ -38,6 +42,7 @@ class RecoveryGate:
     step: str
     input_hash: str
     workspace: Path
+    bootstrap_prefix: str = ""
 
     @property
     def key(self):
@@ -127,7 +132,14 @@ def candidate(runtime, args, security):
         recipe = recovery_recipe(args.get("argv") or (), is_regular=is_regular)
         if recipe is None:
             return None
-        if recipe.toolchain == "npm":
+        bootstrap = recipe.step == NPM_BOOTSTRAP_STEP
+        if bootstrap:
+            # A non-existing, direct child only; no generator replay over a
+            # pre-existing or partially generated project.
+            target = fs.absolute_lexical(recipe.project)
+            if target.exists() or target.is_symlink():
+                return None
+        if recipe.toolchain == "npm" and not bootstrap:
             from kitt.tools.build_detector import BuildDetector
 
             # npm can turn untrusted scripts into shallow false green gates.
@@ -146,14 +158,22 @@ def candidate(runtime, args, security):
             if (fs.root / path).exists() or (fs.root / path).is_symlink():
                 return None
         checks = []
-        for path in sorted(set(recipe.required_files) | {recipe.project}):
-            if not is_regular(path):
+        if bootstrap:
+            checks = [("generator", tuple(recipe.offline_argv)), ("destination-absent", recipe.project)]
+        else:
+            for path in sorted(set(recipe.required_files) | {recipe.project}):
+                if not is_regular(path):
+                    return None
+                checks.append((path, cache[path].sha256))
+            if not _single_project(recipe, cache[recipe.project].content):
                 return None
-            checks.append((path, cache[path].sha256))
-        if not _single_project(recipe, cache[recipe.project].content):
-            return None
         input_hash = hashlib.sha256(repr(checks).encode()).hexdigest()
         online = tuple(recipe.argv)
+        prefix = ""
+        if bootstrap:
+            nonce = hashlib.sha256(f"{security.turn_id}:{input_hash}".encode()).hexdigest()[:32]
+            prefix = _checked_cache(fs, f"{repo}/bootstrap-{nonce}")
+            online = _npm_bootstrap_command((*online[:-1], f"--prefix={prefix}", online[-1]))
         if recipe.toolchain == "go":
             # Bind a unique snapshot destination to the exact approved turn
             # and original manifest checksums. Go may rewrite its -modfile;
@@ -163,7 +183,7 @@ def candidate(runtime, args, security):
             online = (*online, f"-modfile={snapshot}")
         return RecoveryGate(
             recipe.toolchain, recipe.project, repo, online,
-            tuple(recipe.offline_argv), recipe.step, input_hash, fs.root,
+            tuple(recipe.offline_argv), recipe.step, input_hash, fs.root, prefix,
         )
     except (OSError, ValueError, TypeError, AttributeError, RecursionError, ElementTree.ParseError):
         return None
@@ -288,14 +308,26 @@ def blocked(runtime, gate, operation):
 
 
 def attach_literal_gate_receipt(gate, argv, metadata):
-    """Record the host-executed validator, not a shell pipeline's tail status."""
+    """Record isolated outcomes; a generator is not a build/test validator."""
     sandbox = metadata.get("sandbox") or {}
-    if (sandbox.get("strong") is True and sandbox.get("network_isolated") is True
-            and type(metadata.get("returncode")) is int and metadata["returncode"] == 0
-            and metadata.get("timed_out") is False and metadata.get("cancelled") is False):
+    observed = (
+        sandbox.get("strong") is True and sandbox.get("network_isolated") is True
+        and type(metadata.get("returncode")) is int and metadata["returncode"] == 0
+        and metadata.get("timed_out") is False and metadata.get("cancelled") is False
+    )
+    if gate.step == NPM_BOOTSTRAP_STEP:
+        created = observed and WorkspaceFileSystem(gate.workspace).is_safe_directory(gate.project)
+        metadata["bootstrap_receipt"] = {
+            "target": gate.project, "argv": list(argv), "state": "CREATED" if created else "UNCONFIRMED",
+        }
+        if not created:
+            metadata.update(failure_kind="BOOTSTRAP_RESULT_UNCONFIRMED", retry_same_command=False)
+            return "Offline generator did not create the expected workspace directory."
+    elif observed:
         metadata["literal_validation_receipt"] = {
             "argv": list(argv), "step": gate.step, "state": "OUTCOME_SUPPORTED",
         }
+    return None
 
 
 def offer(runtime, gate, result, turn_id):
@@ -309,6 +341,10 @@ def offer(runtime, gate, result, turn_id):
         or sandbox.get("strong") is not True or sandbox.get("network_isolated") is not True
     ):
         return result
+    if gate.step == NPM_BOOTSTRAP_STEP:
+        target = gate.workspace / gate.project
+        if target.exists() or target.is_symlink():
+            return result
     output = f"{data.get('stderr', '')}\n{data.get('stdout', '')}" if data else str(result.data or "")
     plan = {
         "toolchain": gate.toolchain, "project": gate.project, "cwd": ".", "cache": gate.cache,
@@ -330,7 +366,9 @@ def offer(runtime, gate, result, turn_id):
         return result
     return SafeRuntimeResult(
         False, PREPARE, error=f"{gate.toolchain} is installed, but the workspace cache is incomplete. "
-        "Approve one dependency download; KITT will then rerun the original check offline.",
+        + ("Approve one public registry package download; KITT will then run the exact generator offline."
+           if gate.step == NPM_BOOTSTRAP_STEP else
+           "Approve one dependency download; KITT will then rerun the original check offline."),
         requires_approval=True, approval_action=PREPARE, approval_payload=plan,
         required_capability=CAP_PROCESS_RUN,
         metadata={"failure_kind": "TOOLCHAIN_CACHE_INCOMPLETE", "retry_same_command": False},
@@ -361,6 +399,46 @@ def _go_download(gate, runner, common):
     finally:
         for path in reversed(staged):
             fs.unlink(path, expected_exists=None)
+
+
+_NPM_BOOTSTRAP_CONFIG = ("npm", "config", "get", "allow-git", "allow-file", "allow-directory", "allow-remote")
+
+
+def _npm_bootstrap_command(install_argv):
+    """Check transport restrictions in the same worker that will fetch packages.
+
+    The offline and online sandbox backends may differ. A separate offline
+    version probe would not prove that the network-enabled npm honors these
+    flags. The script is host generated, all package/prefix tokens are quoted;
+    the only eventual network command is the exact approved npm installer.
+    """
+    keys = " ".join(_NPM_BOOTSTRAP_CONFIG[3:])
+    return ("sh", "-c", (
+        f"config=$({shlex.join(_NPM_BOOTSTRAP_CONFIG)}) || exit 65; "
+        f"for key in {keys}; do "
+        'printf "%s\\n" "$config" | grep -Eq "^$key=(all|none|root)$" || '
+        '{ echo "Safe generator provisioning requires npm package transport restrictions" >&2; exit 65; }; '
+        "done; exec " + shlex.join(install_argv)
+    ))
+
+
+def _npm_bootstrap_download(gate, runner, common):
+    fs = WorkspaceFileSystem(gate.workspace)
+    prefix = gate.bootstrap_prefix
+    if not re.fullmatch(r"\.kitt-toolchain-cache/npm/bootstrap-[a-f0-9]{32}", prefix):
+        raise ValueError("Invalid generator staging directory")
+    # Creation is exclusive; an existing or replaced stage cannot become a
+    # source of npm project settings or package manifests.
+    fs.create_directory(prefix, parents=True, exist_ok=False)
+    directory = fs.absolute_lexical(prefix)
+    created = directory.stat(follow_symlinks=False)
+    try:
+        return runner.run(list(gate.argv), timeout_seconds=240, sandbox_profile="workspace-write+network", **common)
+    finally:
+        if shutil.rmtree.avoids_symlink_attacks and fs.is_safe_directory(prefix):
+            current = directory.stat(follow_symlinks=False)
+            if (created.st_dev, created.st_ino) == (current.st_dev, current.st_ino):
+                shutil.rmtree(directory)
 
 
 def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_id):
@@ -410,6 +488,11 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
     logger.info("toolchain preparation started turn=%s family=%s", turn_id, gate.toolchain)
     if gate.toolchain == "go":
         downloaded = _go_download(gate, runner, common)
+    elif gate.step == NPM_BOOTSTRAP_STEP:
+        try:
+            downloaded = _npm_bootstrap_download(gate, runner, common)
+        except (OSError, ValueError) as exc:
+            return fail(str(exc))
     else:
         downloaded = runner.run(args["argv"], timeout_seconds=240, sandbox_profile="workspace-write+network", **common)
     logger.info("toolchain download finished turn=%s rc=%s timed_out=%s cancelled=%s",
@@ -428,6 +511,9 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
     if gate.toolchain == "go" and candidate(runtime, {"argv": args["offline_argv"], "cwd": "."}, security) != gate:
         return fail("Go project inputs changed during offline validation; review the manifest and go.sum changes")
     ok = _receipt(verified, isolated=True) and verified.returncode == 0
+    bootstrap = gate.step == NPM_BOOTSTRAP_STEP
+    if bootstrap and ok and not WorkspaceFileSystem(gate.workspace).is_safe_directory(gate.project):
+        ok = False
     raw_output = f"{verified.stderr or ''}\n{verified.stdout or ''}"
     output = redact(raw_output.strip())[-2400:]
     can_continue = False
@@ -461,12 +547,26 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
         "step": gate.step, "argv": args["offline_argv"],
         "state": "OUTCOME_SUPPORTED" if ok else "EXERCISED" if _receipt(verified, isolated=True) else "UNOBSERVED",
     }
+    if bootstrap:
+        success_text = (
+            f"Package prepared and the offline generator created {gate.project}. "
+            "Only project scaffolding is complete; remaining implementation and validation may still be required. "
+        )
+        failure_text = "Package prepared, but the offline generator did not create the expected project. "
+        verification = {"bootstrap_receipt": {
+            "target": gate.project, "argv": args["offline_argv"],
+            "state": "CREATED" if ok else "UNCONFIRMED",
+        }}
+    else:
+        success_text = "Dependencies prepared and the offline check passed. "
+        failure_text = "Dependencies were downloaded, but the offline project check failed. "
+        verification = {"project_verification": receipt}
     return SafeRuntimeResult(
-        ok, PREPARE, data=("Dependencies prepared and the offline check passed. " + output).strip() if ok else output,
-        error=None if ok else "Dependencies were downloaded, but the offline project check failed. " + output,
+        ok, PREPARE, data=(success_text + output).strip() if ok else output,
+        error=None if ok else failure_text + output,
         metadata={
-            "project_verification": receipt, "returncode": verified.returncode,
-            "resume_goal_after_prepare": can_continue,
+            **verification, "returncode": verified.returncode,
+            "resume_goal_after_prepare": can_continue or (bootstrap and ok),
             "timed_out": verified.timed_out, "cancelled": verified.cancelled,
             "sandbox": {
                 "profile": verified.sandbox_profile, "backend": verified.sandbox_backend,

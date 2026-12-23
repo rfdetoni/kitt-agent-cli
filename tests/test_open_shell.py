@@ -45,6 +45,24 @@ def test_shell_failure_retains_exit_status(tmp_path):
     assert result.stderr == "problem"
 
 
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+def test_nonpersistent_pipeline_preserves_failed_stage_and_output(tmp_path, shell):
+    import shutil
+
+    if shutil.which(shell) is None:
+        pytest.skip(f"{shell} unavailable")
+    runner = ProcessRunner(str(tmp_path))
+    argv = [shell, "-c", "(printf 'npm error code EAI_AGAIN\\n' >&2; exit 7) 2>&1 | tail -20"]
+    assert runner.run(argv).returncode == 7
+    result = runner.run(argv)
+    assert result.argv == argv
+    assert result.stdout == "npm error code EAI_AGAIN\n"
+    assert result.stderr == ""
+    assert runner.run([shell, "-c", "printf 'one\\ntwo\\n' | head -1"]).stdout == "one\n"
+    assert runner.run([shell, "-c", "printf 'one\\ntwo\\n' | head -1"]).returncode == 0
+    assert runner.run([shell, "-c", "false | cat || printf recovered"]).stdout == "recovered"
+
+
 def test_persistent_shell_keeps_state_per_conversation(tmp_path):
     from dataclasses import replace
     from kitt.runtime.process_lifecycle import ManagedProcessManager
@@ -96,6 +114,15 @@ def test_persistent_shell_keeps_state_per_conversation(tmp_path):
         # Explicit input, pipes, and parent shell state still work.
         assert run("cat <<'EOF'\nprovided input\nEOF", later).stdout == "provided input\n"
         assert run("printf pipe | cat", later).stdout == "pipe"
+        failed_pipeline = run("(printf error >&2; exit 7) 2>&1 | tail -20", later)
+        assert failed_pipeline.returncode == 7 and failed_pipeline.stdout == "error"
+        assert run("printf ok | cat", later).returncode == 0
+        # Disabling pipefail in an earlier frame cannot accidentally affect
+        # the next pipeline's status.
+        assert run("set +o pipefail", later).returncode == 0
+        assert run("false | cat", later).returncode == 1
+        assert run("false | cat || printf handled", later).stdout == "handled"
+        assert run("printf 'one\\ntwo\\n' | head -1", later).stdout == "one\n"
         assert run("greet", later).stdout == "hello"
         assert run("exit 7", later).returncode == 7
         assert run("printf '%s' \"${VALUE-unset}\"", later).stdout == "unset"
@@ -262,3 +289,30 @@ def test_shell_state_survives_multiple_turns(tmp_path, shell_execution, monkeypa
     finally:
         processor.close()
         processor.registry.close()
+
+
+def test_pipeline_shell_falls_back_to_posix_bash_or_reports_unavailable(tmp_path):
+    import subprocess
+    from pathlib import Path
+    from kitt.security.execution_sandbox import shell_pipeline_argv
+
+    missing_capability = "if (set -o pipefail) >/dev/null 2>&1; then"
+    argv = shell_pipeline_argv(["sh", "-c", "(exit 7) | cat"])
+    # Simulate older /bin/sh on hosts whose current sh supports pipefail.
+    # The alternate interpreter and command are still real processes.
+    launcher = argv[2].replace(missing_capability, "if false; then", 1)
+    if any(Path(candidate).is_file() for candidate in ("/bin/bash", "/usr/bin/bash")):
+        result = subprocess.run([*argv[:2], launcher, *argv[3:]], cwd=tmp_path,
+                                capture_output=True, timeout=5)
+        assert result.returncode == 7
+    unavailable = launcher.replace("/bin/bash /usr/bin/bash", "/nonexistent-kitt-test-shell")
+    command = "touch should-not-run | cat"
+    script = [*argv[:2], unavailable, "sh", "-c", command]
+    result = subprocess.run(script, cwd=tmp_path, capture_output=True, timeout=5)
+    assert result.returncode == 125
+    assert b"lacks pipefail" in result.stderr
+    assert not (tmp_path / "should-not-run").exists()
+    # A worker without either capable shell can still run ordinary commands.
+    script[-1] = "printf ok"
+    result = subprocess.run(script, cwd=tmp_path, capture_output=True, timeout=5)
+    assert result.returncode == 0 and result.stdout == b"ok"

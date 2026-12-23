@@ -245,3 +245,84 @@ def test_go_recovery_transport_environment_is_constrained(tmp_path):
     env, _ = container_toolchain_environment(tmp_path, tmp_path, ["go", "test", "-mod=readonly", "./..."],
                                              writable=True, network_isolated=True)
     assert env["GOPROXY"] == "off"
+
+
+def test_npx_bootstrap_is_literal_manifestless_and_replays_exact_offline_generator():
+    from kitt.domain.toolchain_recovery import NPM_BOOTSTRAP_STEP
+    argv = ["sh", "-c", "npx -y @angular/cli@21 new kitt-app --defaults --skip-git --skip-install"]
+    recipe = _recipe(argv)
+    assert recipe and recipe.step == NPM_BOOTSTRAP_STEP
+    assert recipe.project == "kitt-app" and not recipe.required_files
+    assert recipe.argv[0:2] == ("npm", "install")
+    assert recipe.argv[-1] == "@angular/cli@21"
+    assert {"--ignore-scripts", "--package-lock=false", "--no-save",
+            "--registry=https://registry.npmjs.org", "--allow-git=none", "--allow-file=none",
+            "--allow-directory=none", "--allow-remote=none"} <= set(recipe.argv)
+    assert recipe.offline_argv == (
+        "npx", "--offline", "-y", "@angular/cli@21", "new", "kitt-app",
+        "--defaults", "--skip-git", "--skip-install",
+    )
+    assert _recipe(recipe.offline_argv) == recipe
+    assert environment_retry_identity(argv) == environment_retry_identity(recipe.offline_argv)
+    assert _recipe(["npx", "--yes", "create-vite@7", "demo", "--no-install"]).project == "demo"
+
+
+@pytest.mark.parametrize("argv", [
+    ["npx", "-y", "@angular/cli", "new", "demo"],
+    ["npx", "-y", "@angular/cli@latest", "new", "demo"],
+    ["npx", "-y", "https://example.org/package.tgz", "new", "demo"],
+    ["npx", "-y", "@angular/cli@21", "new", "../outside"],
+    ["npx", "-y", "@angular/cli@21", "new", "."],
+    ["npx", "-y", "@angular/cli@21", "new", "demo", "--directory=elsewhere"],
+    ["npx", "-y", "--package=foo", "@angular/cli@21", "new", "demo"],
+    ["npx", "-y", "arbitrary@1", "execute"],
+    ["sh", "-c", "npx -y @angular/cli@21 new demo && curl https://example.org"],
+])
+def test_npx_bootstrap_refuses_ambiguous_or_non_registry_invocations(argv):
+    assert _recipe(argv) is None
+
+
+def test_npx_dns_failure_precedes_secondary_npm_home_log_failure():
+    argv = ["sh", "-c", "npx -y @angular/cli@21 new kitt-app --defaults --skip-git --skip-install"]
+    output = (
+        "npm error code EAI_AGAIN\nnpm error syscall getaddrinfo\n"
+        "npm error request to https://registry.npmjs.org/@angular%2fcli failed, reason: "
+        "getaddrinfo EAI_AGAIN registry.npmjs.org\n"
+        "npm error Log files were not written due to an error writing to the directory: "
+        "/home/kitt/.npm/_logs"
+    )
+    assert classify_toolchain_failure(argv, output, network_isolated=True,
+                                      returncode=1, home="/home/kitt")[0] == "NPM_DEPENDENCIES_UNAVAILABLE"
+    online = classify_toolchain_failure(argv, output, network_isolated=False,
+                                        returncode=1, home="/home/kitt")
+    assert online is None or online[0] != "NPM_DEPENDENCIES_UNAVAILABLE"
+    assert classify_toolchain_failure(["unknown"], "arbitrary", network_isolated=True, returncode=2) is None
+    assert _recipe(argv, "package.json") is None
+    assert _recipe(argv, ".npmrc") is None
+    assert _recipe(argv, "kitt-app") is None
+
+
+def test_bootstrap_config_gate_refuses_older_actual_worker(tmp_path):
+    import os
+    import subprocess
+    from kitt.runtime.toolchain_recovery import _npm_bootstrap_command
+
+    if os.name != "posix":
+        pytest.skip("POSIX worker shell capability test")
+    fake_npm = tmp_path / "npm"
+    fake_npm.write_text("#!/bin/sh\nif [ \"$1\" = config ]; then echo allow-git=undefined; else touch installed; fi\n")
+    fake_npm.chmod(0o700)
+    result = subprocess.run(_npm_bootstrap_command(("npm", "install", "create-fixture@1")),
+                            cwd=tmp_path, env={**os.environ, "PATH": f"{tmp_path}:{os.defpath}"},
+                            capture_output=True, timeout=5)
+    assert result.returncode == 65
+    assert not (tmp_path / "installed").exists()
+
+
+def test_npm_bootstrap_profile_uses_distinct_unwritable_configs(tmp_path):
+    from kitt.security.toolchain_profile import container_toolchain_environment
+    env, _ = container_toolchain_environment(tmp_path, tmp_path, ["npx", "--offline", "-y", "create-fixture@1", "demo"],
+                                             writable=True, network_isolated=True)
+    assert env["npm_config_userconfig"] == "/dev/null"
+    assert env["npm_config_globalconfig"] == "/dev/null/kitt"
+    assert env["npm_config_offline"] == "true"

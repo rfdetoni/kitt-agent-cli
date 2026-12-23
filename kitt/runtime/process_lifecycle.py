@@ -172,7 +172,15 @@ class ManagedProcessManager:
             # pipe private from each noninteractive action (otherwise e.g.
             # bare cat/read blocks until the whole tool deadline), while
             # explicit input redirections and pipelines still work.
-            command = ("eval " + shlex.quote(script) + " </dev/null; " + status_var + "=$?; "
+            action = "eval " + shlex.quote(script) + " </dev/null"
+            if "|" in script:
+                # A previous action may have changed shell options. Require
+                # pipefail for this frame and fail closed on older shells
+                # where no capable interpreter was available at startup.
+                action = ("if (set -o pipefail) >/dev/null 2>&1; then "
+                          "set -o pipefail; " + action +
+                          "; else command printf '%s\\n' 'KITT: shell lacks pipefail; execute stages separately.' >&2; (exit 125); fi")
+            command = (action + "; " + status_var + "=$?; "
                        + "command printf '\\036KITT_" + token + ":%s\\037' \"$" + status_var + "\" >&8; "
                        + "command printf '\\036KITT_" + token + "\\037' >&9; unset " + status_var + "\n")
             self._validate_control(session, security_context)

@@ -586,6 +586,7 @@ class OpenAIChatAdapter:
             return self._open_http(req, timeout=request.timeout_seconds)
 
         stream_complete = False
+        stream_data_frames = 0
         terminal_reason = None
         usage_state: dict = {}
         request_started = time.perf_counter() if request.usage_callback is not None else 0
@@ -682,7 +683,10 @@ class OpenAIChatAdapter:
                         shell_stream_bytes += len(line)
                         if len(line) > shell_http_limit or shell_stream_bytes > shell_stream_limit:
                             raise ProviderProtocolError("Shell HTTP response exceeds the byte limit")
-                    line_str = line.decode("utf-8", "replace").strip()
+                    try:
+                        line_str = line.decode("utf-8").strip()
+                    except UnicodeDecodeError as exc:
+                        raise ProviderProtocolError("OpenAI stream returned invalid UTF-8; response discarded") from exc
                     if not line_str.startswith("data:"):
                         continue
                     data_content = line_str[5:].strip()
@@ -691,10 +695,15 @@ class OpenAIChatAdapter:
                     if data_content == "[DONE]":
                         stream_complete = True
                         break
+                    stream_data_frames += 1
                     try:
                         chunk = json.loads(data_content)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        # Skipping a damaged delta could silently change a buffered
+                        # shell/tool action even if the server later sends [DONE].
+                        raise ProviderProtocolError(
+                            f"OpenAI stream returned invalid SSE JSON frame {stream_data_frames}; response discarded"
+                        ) from exc
                     if not isinstance(chunk, dict):
                         raise ProviderProtocolError("OpenAI stream returned a non-object event")
                     if "error" in chunk:
@@ -811,7 +820,8 @@ class OpenAIChatAdapter:
                 )
             if not stream_complete:
                 raise ProviderProtocolError(
-                    "OpenAI stream ended before a completion marker"
+                    f"OpenAI stream ended before a completion marker after {stream_data_frames} data frames; "
+                    "response discarded. Check the provider/server and LAN relay logs."
                 )
             if calls:
                 allowed = {tool["function"]["name"] for tool in tools}

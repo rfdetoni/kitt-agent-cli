@@ -9,7 +9,7 @@ from kitt.core.turn_events import ApprovalRequired, ToolCompleted, TurnBlocked
 from kitt.domain.providers import ShellResponse
 from kitt.goals.executor import GoalStepExecutor
 from kitt.runtime.safe_runtime import SafeRuntime
-from kitt.security.capabilities import CAP_REPO_READ, CAP_REPO_SEARCH, CAP_REPO_WRITE
+from kitt.security.capabilities import CAP_PROCESS_RUN, CAP_REPO_READ, CAP_REPO_SEARCH, CAP_REPO_WRITE
 from kitt.security.external_files import EXTERNAL_FILE_WRITE_TOOL
 from kitt.security.context import ExecutionSecurityContext
 from kitt.security.workspace_scope import WORKSPACE_SCOPE_REQUIRED
@@ -230,22 +230,160 @@ def test_literal_outside_shell_access_surfaces_operator_question_and_stops(
     assert GoalStepExecutor._blocked_category(blocked.reason) == "POLICY"
 
 
-def test_literal_external_file_read_points_to_reader_without_asking(
-    tmp_path, shell_execution,  # noqa: F811
+@needs_external_files
+@pytest.mark.parametrize("compound", [False, True])
+def test_literal_external_file_read_is_brokered_without_asking(
+    tmp_path, shell_execution, monkeypatch, compound,  # noqa: F811
 ):
+    from kitt.tools.process_runner import ProcessRunner
+    from kitt.runtime.process_lifecycle import ManagedProcessManager
+
+    def no_subprocess(*args, **kwargs):
+        pytest.fail("External shell reads must not spawn a process")
+
+    monkeypatch.setattr(ProcessRunner, "run", no_subprocess)
+    monkeypatch.setattr(ManagedProcessManager, "run_shell", no_subprocess)
     root = tmp_path / "project"
     root.mkdir()
     file = tmp_path / "external note.txt"
-    file.write_text("should not be returned via shell")
-    client = Client([
-        ShellResponse(f"head '{file.as_posix()}'"),
-        ShellResponse('final_response "Use the bounded reader."'),
-    ])
+    file.write_text("should be returned by the broker")
+    script = (f"ls '{file}' && cat '{file}' | head -30"
+              if compound else f"head '{file}'")
+    client = Client([ShellResponse(script), ShellResponse('final_response "Read the note."')])
     events = run_turn(root, client, prompt="Read the external note.")
     result = next(event for event in events if isinstance(event, ToolCompleted))
-    assert result.metadata["failure_kind"] == "EXTERNAL_FILE_READER_REQUIRED"
-    assert "repo.read" in result.error
+    assert result.success, result.error
+    assert result.metadata["external_file"] is True
+    assert result.output == (f"{file}\n" if compound else "") + "should be returned by the broker"
     assert not any(isinstance(event, (TurnBlocked, ApprovalRequired)) for event in events)
+
+
+def _process_user():
+    return ExecutionSecurityContext.create_user_context(
+        "ws", "conv", "turn", capabilities={CAP_PROCESS_RUN, CAP_REPO_READ, CAP_REPO_WRITE},
+    )
+
+
+@needs_external_files
+@pytest.mark.parametrize("operation", ["process.run", "sandbox.run"])
+def test_compound_exact_external_read_uses_broker_and_head_bound(scoped_runtime, monkeypatch, operation):
+    runtime, file = scoped_runtime
+    file = file.rename(file.with_name("package.json"))
+    file.write_text("".join(f"line{i}\n" for i in range(1, 41)))
+    def denied(*args, **kwargs):
+        pytest.fail("Brokered read must never invoke subprocess")
+    monkeypatch.setattr(runtime.registry.process_runner, "run", denied)
+    result = runtime.execute(
+        operation,
+        {"argv": ["sh", "-c", f"ls '{file}' && cat '{file}' | head -30"], "shell_session": True},
+        security_context=_process_user(),
+    )
+    assert result.success, result.error
+    assert not result.requires_approval
+    assert result.metadata["external_file"] is True
+    assert result.metadata["external_read_count"] == 2
+    assert result.data == f"{file}\n" + "".join(f"line{i}\n" for i in range(1, 31))
+    assert "line31" not in result.data
+
+
+@needs_external_files
+def test_native_registry_compound_read_and_protected_paths(scoped_runtime, monkeypatch):
+    runtime, file = scoped_runtime
+    protected = file.parent / ".env"
+    protected.write_text("SECRET=private")
+    link = file.parent / "symlink.txt"
+    link.symlink_to(file)
+    def denied(*args, **kwargs):
+        pytest.fail("Brokered read must never invoke subprocess")
+    monkeypatch.setattr(runtime.registry.process_runner, "run", denied)
+    for target in (file, protected, link):
+        result = runtime.registry.execute_tool(
+            "run_command", {"argv": ["sh", "-c", f"ls '{target}' && cat '{target}' | head -n 30"]},
+            turn_id="turn", conversation_id="conv", workspace_id="ws", security_context=_process_user(),
+        )
+        if target == file:
+            assert result.success and "should not be returned" in result.output
+        else:
+            assert not result.success and not result.requires_approval
+            assert result.output == ""
+            assert "SECRET=private" not in result.error
+    assert protected.read_text() == "SECRET=private"
+
+
+@needs_external_files
+def test_external_path_separator_cannot_alias_a_protected_file(scoped_runtime):
+    runtime, file = scoped_runtime
+    protected = file.parent / "subdir" / ".docker" / "config.json"
+    protected.parent.mkdir(parents=True)
+    protected.write_text("private credentials")
+    alias = str(protected).replace("/.docker/", "\\.docker/")
+    for operation, extra in (("repo.read", {}), ("repo.write_file", {"content": "bad"})):
+        result = runtime.execute(
+            operation, {"path": alias, **extra}, security_context=_process_user(),
+        )
+        assert not result.success and not result.requires_approval
+        assert "private credentials" not in str(result.data)
+    result = runtime.execute("process.run", {"argv": ["cat", alias]}, security_context=_process_user())
+    assert not result.success and not result.requires_approval
+    assert "private credentials" not in str(result.data)
+    assert protected.read_text() == "private credentials"
+
+
+@needs_external_files
+def test_external_shell_read_requires_read_capability_and_unscoped_principal(scoped_runtime):
+    runtime, file = scoped_runtime
+    for context in (
+        ExecutionSecurityContext.create_user_context("ws", "conv", "turn", capabilities={CAP_PROCESS_RUN}),
+        ExecutionSecurityContext("ws", "conv", "turn", "MODEL", "CHILD", "child",
+                                 frozenset({CAP_PROCESS_RUN, CAP_REPO_READ}), "trace", path_scope=frozenset({"src"})),
+    ):
+        result = runtime.execute("process.run", {"argv": ["cat", str(file)]}, security_context=context)
+        assert not result.success and result.data == ""
+        assert not result.requires_approval
+
+
+@pytest.mark.parametrize("script", [
+    "cat {file} > {file}",
+    "cat {file} && printf x > {file}",
+    "cat {file} | tee {file}",
+    "cat {file} || cat {file}",
+    'cat "$(printf {file})"',
+    "cat {file} | head -30 && touch {file}",
+    "ls {file} && cat local.py",
+    "cat {file}; cat {file}",
+    "cat {file} | head -30 &&",
+    "cat {file} | head -n 30 {file}",
+])
+def test_external_shell_read_parser_never_brokers_nonliteral_or_mutating_scripts(scoped_runtime, script):
+    from kitt.security.external_files import external_read_plan
+    runtime, file = scoped_runtime
+    assert external_read_plan(runtime.root, {"argv": ["sh", "-c", script.format(file=file)]}) is None
+    assert file.read_text() == "should not be returned"
+
+
+@pytest.mark.parametrize("argv", [
+    ["find", "/", "-name", "@angular", "-type", "d"],
+    ["sh", "-c", "find / -name @angular -type d 2>/dev/null | head -5"],
+    ["sh", "-c", 'find "$HOME" -name package.json | head -5'],
+])
+def test_broad_find_gets_targeted_guidance_without_running_or_asking(scoped_runtime, monkeypatch, argv):
+    runtime, _ = scoped_runtime
+    def denied(*args, **kwargs):
+        pytest.fail("Broad search must not launch any subprocess")
+    monkeypatch.setattr(runtime.registry.process_runner, "run", denied)
+    result = runtime.execute("process.run", {"argv": argv}, security_context=_process_user())
+    assert not result.success and not result.requires_approval
+    assert result.metadata["failure_kind"] == "BROAD_FILESYSTEM_SEARCH"
+    assert result.metadata["retry_same_command"] is False
+    assert "known project/dependency directory" in result.error
+    assert "Do you want to select" not in result.error
+
+
+def test_scoped_find_is_not_rejected_by_broad_scan_guard(scoped_runtime):
+    from kitt.security.workspace_scope import check_requested_workspace_paths
+    runtime, _ = scoped_runtime
+    check_requested_workspace_paths(runtime.root, "process.run",
+                                    {"argv": ["sh", "-c", "find . -name package.json | head -5"]})
 
 
 @needs_external_files

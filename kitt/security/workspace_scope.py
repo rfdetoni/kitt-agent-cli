@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -56,6 +57,65 @@ class ScopedExternalReaderRequired(WorkspaceScopeRequired):
         return {"failure_kind": "EXTERNAL_FILE_READER_REQUIRED", "retry_same_command": False}
 
 
+class BroadFilesystemSearch(WorkspaceScopeRequired):
+    """Reject an unbounded host-wide discovery, not an ordinary file read."""
+
+    def __init__(self):
+        PermissionError.__init__(
+            self, "Broad filesystem search refused. Search the active workspace or an exact "
+            "known project/dependency directory, inspect its manifest, or query the installed "
+            "tool/package manager for its location. Do not scan the filesystem root or home.",
+        )
+
+    @property
+    def metadata(self) -> dict[str, Any]:
+        return {"failure_kind": "BROAD_FILESYSTEM_SEARCH", "retry_same_command": False}
+
+
+def _check_broad_find(root: Path, cwd: Path, argv: list | tuple) -> None:
+    # This is only a denial/pacing check. Do not use this permissive lexer
+    # to grant authority or execute a decomposed shell command.
+    script = shell_command_script(argv)
+    if script is None:
+        segments = [argv]
+    else:
+        if "find" not in script or len(script) > 8192:
+            return
+        try:
+            lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            lexer.whitespace = " \t\r"
+            segments = [[]]
+            for word in lexer:
+                if word in {";", "&&", "||", "|", "\n"}:
+                    segments.append([])
+                else:
+                    segments[-1].append(word)
+        except ValueError:
+            return
+    home = Path.home()
+    filesystem_root = Path(root.anchor)
+    for segment in segments:
+        index = 0
+        while index < len(segment) and "=" in segment[index] and segment[index].partition("=")[0].isidentifier():
+            index += 1
+        if index >= len(segment) or Path(segment[index]).name != "find":
+            continue
+        for operand in segment[index + 1:]:
+            if operand in {"-H", "-L", "-P"}:
+                continue
+            if operand.startswith("-") or operand in {"!", "(", ")"}:
+                break
+            if operand in {"~", "$HOME", "${HOME}"}:
+                raise BroadFilesystemSearch()
+            candidate = Path(os.path.abspath(cwd / Path(os.path.expanduser(operand))))
+            if candidate == filesystem_root or (
+                (candidate in {home, home.parent} or candidate.parent == filesystem_root)
+                and not candidate.is_relative_to(root)
+            ):
+                raise BroadFilesystemSearch()
+
+
 def require_workspace_path(root: Path, value: object, *, cwd: Path | None = None) -> None:
     """Reject explicit out-of-scope paths lexically, without probing them."""
     if not isinstance(value, str) or not value or "\x00" in value:
@@ -98,6 +158,7 @@ def check_requested_workspace_paths(root: Path, operation: str, args: dict[str, 
 def _check_process_paths(root: Path, cwd: Path, argv: list | tuple) -> None:
     if not all(isinstance(part, str) for part in argv):
         return
+    _check_broad_find(root, cwd, argv)
     if (script := shell_command_script(argv)) is not None:
         tokens = readonly_shell_progress_key(script)
         if tokens is None:

@@ -129,6 +129,15 @@ def handle_http_error(e: urllib.error.HTTPError, url: str, body: Optional[str] =
     if e.code in (401, 403):
         raise ProviderAuthError(f"Authentication failed for provider endpoint ({msg})")
     if e.code == 404:
+        try:
+            payload = json.loads(body)
+        except (TypeError, ValueError, RecursionError):
+            payload = None
+        details = payload.get("error") if isinstance(payload, dict) else None
+        code = details.get("code") if isinstance(details, dict) else details
+        if code == "model_not_found":
+            guidance = "" if "/v1/models" in body else "; refresh the provider model list (GET /v1/models for OpenAI-compatible endpoints) and select the exact model id"
+            raise ProviderModelNotFoundError(f"Requested model not found ({msg}){guidance}")
         raise ProviderModelNotFoundError(f"Model or endpoint not found ({msg})")
     if e.code == 429:
         header_delay = _retry_after_seconds(e.headers)
