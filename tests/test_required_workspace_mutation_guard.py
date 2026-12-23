@@ -160,6 +160,31 @@ def _request():
 
 
 class RequiredWorkspaceMutationGuardTests(unittest.TestCase):
+    def test_plan_does_not_retry_for_future_paths_or_validation(self):
+        from kitt.core.completion_guard import build_completion_contract
+        from kitt.goals.contract import ContractPlanner
+
+        for prompt, principal in (
+            (PROJECT_PROMPT, "USER"),
+            (ContractPlanner._planning_prompt(PROJECT_PROMPT), "CONTRACT_PLANNER"),
+        ):
+            with self.subTest(principal=principal), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                response = 'Plan: create frontend/angular.json; verify backend/pom.xml.'
+                processor = _Processor([response], root)
+                # This exact class of prompt previously required a real build
+                # despite plan mode having no mutation capability.
+                self.assertTrue(build_completion_contract(prompt, processor.session_state.last_task).require_validation)
+                install_completion_guard(processor, _Registry(root))
+                cmd = SimpleNamespace(prompt=prompt, mode="plan", conversation_id="conv", turn_id="turn")
+                request = ExecutionRequest(system_prompt="plan only", messages=[{"role": "user", "content": prompt}],
+                                           enabled_tools=[])
+                events = list(processor._execute_tool_loop(cmd, request, None, None, "local",
+                                                           SimpleNamespace(principal_type=principal)))
+                self.assertEqual(processor.calls, [request])
+                self.assertEqual(events, [(None, response, request.messages)])
+                self.assertEqual(list(root.iterdir()), [])
+
     def test_goal_outer_verifier_does_not_require_a_duplicate_mutation(self):
         for nested_plan in (None, {"tasks": []}):
             with self.subTest(nested_plan=nested_plan), tempfile.TemporaryDirectory() as tmp:

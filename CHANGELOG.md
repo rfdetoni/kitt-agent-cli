@@ -1,3 +1,7 @@
+## 2.9.7 — avoid duplicate plan completion retries
+
+- Plan-only turns no longer require future files or validation receipts to exist before returning the plan. Preserve native tool policy and the outer contract planner structural verification; execution turns retain their completion gates.
+
 # Changelog — K.I.T.T. Agent CLI
 
 ## 2.9.6 — selective verified rescue and outcome throughput

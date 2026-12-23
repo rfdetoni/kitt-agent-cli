@@ -884,7 +884,12 @@ def _run_completion_guard(
         getattr(processor, "task_plans", None), security_context,
         getattr(cmd, "conversation_id", ""), getattr(cmd, "turn_id", ""),
     )
-    if getattr(current_request, "agent_route", None) == "agent-loop" or goal_owns_completion:
+    planning_only = str(getattr(cmd, "mode", "") or "").lower() == "plan"
+    if planning_only or getattr(current_request, "agent_route", None) == "agent-loop" or goal_owns_completion:
+        # Plan turns propose future work, not current workspace effects. The
+        # ContractPlanner validates its structured plan separately; requiring
+        # its listed paths or checks to exist would force an impossible retry
+        # with the same tool-free principal. Native tool policy still applies.
         # agent-contract v3 delegates natural-language scope/completion
         # decisions to WebChat. The host still enforces tool policy,
         # approvals, execution status and proxy validation gates, so the
