@@ -823,7 +823,7 @@ class KittInferenceAdapter:
                 if not caps.get("grammar", False):
                     raise ProviderCapabilityError("KITT Inference server does not announce shell grammar capability")
                 from kitt.domain.shell_facade import shell_grammar
-                generation["grammar"] = shell_grammar()
+                generation["grammar"] = shell_grammar(required_type=(request.request_metadata or {}).get("shell_response_type"))
 
         if request.think is True and not caps.get("thinking", False):
             raise ProviderCapabilityError("KITT Inference server does not announce thinking capability")
@@ -941,6 +941,7 @@ class KittInferenceAdapter:
         origin: str,
         finish_reason: Optional[str],
         reused_messages: Optional[int] = None,
+        observed_ttft_ms: Optional[float] = None,
     ) -> None:
         with self._lock:
             if request_id in self._recorded_request_ids:
@@ -964,6 +965,9 @@ class KittInferenceAdapter:
             return
         payload: Dict[str, Any] = dict(usage) if isinstance(usage, dict) else {}
         payload.pop("inference_reused_messages", None)  # adapter-owned, not an upstream claim
+        payload.pop("ttft_ms", None)
+        if observed_ttft_ms is not None:
+            payload["ttft_ms"] = observed_ttft_ms
         if isinstance(timings, dict):
             payload["timings"] = dict(timings)
         payload["request_id"] = request_id
@@ -1013,6 +1017,7 @@ class KittInferenceAdapter:
         )
         req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
         ctx = self._ssl_context(origin, ca_file)
+        request_started = self._clock()
         try:
             with secure_urlopen(
                 req,
@@ -1026,6 +1031,7 @@ class KittInferenceAdapter:
                     data = json.loads(raw)
                     if not isinstance(data, dict):
                         raise ProviderProtocolError("Expected JSON object from KITT Inference")
+                    data.pop("_observed_ttft_ms", None)
                     return data
 
                 # SSE streaming with fragmented UTF-8/JSON safety; buffers until
@@ -1041,6 +1047,7 @@ class KittInferenceAdapter:
                 finish_reason: Optional[str] = None
                 usage: Optional[Dict[str, Any]] = None
                 timings: Optional[Dict[str, Any]] = None
+                first_delta_ms: Optional[float] = None
 
                 while True:
                     raw_line = resp.readline()
@@ -1077,6 +1084,9 @@ class KittInferenceAdapter:
                                 finish_reason = str(c0["finish_reason"])
                             delta = c0.get("delta")
                             if isinstance(delta, dict):
+                                if first_delta_ms is None and any(delta.get(key) for key in (
+                                        "content", "reasoning_content", "reasoning", "tool_calls")):
+                                    first_delta_ms = max(0.0, (self._clock() - request_started) * 1000)
                                 piece = delta.get("content")
                                 if isinstance(piece, str) and piece:
                                     content_parts.append(piece)
@@ -1124,6 +1134,9 @@ class KittInferenceAdapter:
                     terminal["usage"] = usage
                 if timings is not None and "timings" not in terminal:
                     terminal["timings"] = timings
+                # This is first observed wire delta, not the later delivery
+                # of the committed typed response to the caller.
+                terminal["_observed_ttft_ms"] = first_delta_ms
                 return terminal
         except ssl.SSLError as exc:
             raise ProviderAuthError(f"TLS error on {origin}: {sanitize_remote_text(str(exc))}") from exc
@@ -1362,6 +1375,7 @@ class KittInferenceAdapter:
             origin=origin,
             finish_reason=finish_reason,
             reused_messages=reused_messages,
+            observed_ttft_ms=result.get("_observed_ttft_ms"),
         )
         yield from self._emit_result(request, result)
 
@@ -1394,7 +1408,7 @@ class KittInferenceAdapter:
                 raise ProviderTimeoutError(f"KITT Inference deadline exceeded at {origin}")
             call_timeout = min(timeout, max(0.5, remaining))
             try:
-                return self._execute_sse_or_json(
+                result = self._execute_sse_or_json(
                     url=url,
                     body_bytes=body_bytes,
                     api_key=api_key,
@@ -1404,6 +1418,10 @@ class KittInferenceAdapter:
                     stream=use_stream,
                     max_body_bytes=max_body,
                 )
+                if replayed_drop or transient_retries or inflight_waits:
+                    # A replay or retry does not measure original generation TTFT.
+                    result.pop("_observed_ttft_ms", None)
+                return result
             except TransportCancelled:
                 if session_id:
                     try:
@@ -1521,5 +1539,6 @@ class KittInferenceAdapter:
             timings=result.get("timings"),
             origin=origin,
             finish_reason=finish_reason,
+            observed_ttft_ms=result.get("_observed_ttft_ms"),
         )
         yield from self._emit_result(request, result)

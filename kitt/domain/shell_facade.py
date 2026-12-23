@@ -63,7 +63,19 @@ def parse_shell_action(raw: str) -> ShellAction:
     return ShellAction("sh", "process.run", arguments)
 
 
-def shell_contract() -> str:
+def shell_contract(*, compact: bool = False) -> str:
+    if compact:
+        return (
+            'Return one JSON object with keys type and content. For an action, set type to shell '
+            'and content to the complete executable POSIX command, including real file paths. '
+            'Use relative paths from '
+            'the workspace; cwd, variables and functions persist. Respect sandbox and permissions. '
+            'Read missing source only, then edit the actual files (e.g. sed or a patch). '
+            'When validating, run tests directly, never in output pipelines. Request approved dependency provisioning '
+            'and verify offline; never fake artifacts, downgrade versions or skip tests. '
+            'Set type to final only after the host confirms the requested work, or to report an actual blocker. '
+            'Put the truthful result in content. Escape quotes and newlines.'
+        )
     return (
         'Return exactly one JSON object {"type":"shell","content":"script"} '
         'to execute a Unix POSIX shell script with sh -c in the workspace. '
@@ -126,9 +138,9 @@ def format_shell_output(action: ShellAction, output: str, metadata: dict[str, An
     return output
 
 
-def shell_grammar() -> str:
+def shell_grammar(*, required_type: str | None = None) -> str:
     # Shell parsing belongs to sh; the grammar describes only the JSON envelope.
-    return (
+    grammar = (
         'root ::= "{" ws "\\"type\\"" ws ":" ws ("\\"shell\\"" | "\\"final\\"") '
         'ws "," ws "\\"content\\"" ws ":" ws string ws "}" ws\n'
         'ws ::= [ \\t\\n\\r]*\n'
@@ -136,8 +148,15 @@ def shell_grammar() -> str:
         '(["\\\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\\""\n'
     )
 
+    if required_type in ("shell", "replace"):
+        # The host selects a single action type for one corrective round.
+        grammar = grammar.replace(r'("\"shell\"" | "\"final\"")', r'"\"' + required_type + r'\""')
+    elif required_type is not None:
+        raise ValueError("Unknown required shell response type")
+    return grammar
 
-def parse_shell_response(raw: str) -> ShellAction | str:
+
+def parse_shell_response(raw: str, *, reject_placeholders: bool = False) -> ShellAction | str:
     if not isinstance(raw, str) or len(raw) > SPEC.max_input_bytes:
         raise ShellFacadeError("response must be bounded UTF-8 text", category="byte_limit")
     try:
@@ -157,19 +176,28 @@ def parse_shell_response(raw: str) -> ShellAction | str:
             raise ValueError("invalid envelope")
         content = envelope["content"]
         content.encode("utf-8")
-        return content if envelope["type"] == "final" else parse_shell_action(content)
+        if envelope["type"] == "final":
+            return content
+        if reject_placeholders and content.strip() in {"script", "command", "...", "<POSIX sh script>"}:
+            # Legacy instruction examples can survive in stored skills/history.
+            # Never execute their bare placeholder as a requested file edit.
+            raise ShellFacadeError("a bare placeholder is not a workspace edit; supply a complete command",
+                                   category="placeholder_action")
+        return parse_shell_action(content)
     except ShellFacadeError:
         raise
     except (UnicodeEncodeError, json.JSONDecodeError, RecursionError, ValueError):
         raise ShellFacadeError("response requires a valid shell or final JSON envelope", category="invalid_action") from None
 
 
-def shell_envelope_schema() -> dict[str, Any]:
-    """Return the JSON Schema equivalent of ``shell_grammar()``."""
+def shell_envelope_schema(*, required_type: str | None = None) -> dict[str, Any]:
+    """Return the JSON Schema equivalent of the selected shell grammar."""
+    if required_type not in (None, "shell", "replace"):
+        raise ValueError("Unknown required shell response type")
     return {
         "type": "object",
         "properties": {
-            "type": {"type": "string", "enum": ["shell", "final"]},
+            "type": {"type": "string", "enum": [required_type] if required_type else ["shell", "final"]},
             "content": {"type": "string"},
         },
         "required": ["type", "content"],

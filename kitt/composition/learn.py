@@ -135,8 +135,22 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
         # checks before accepting a final response, rather than only scoring
         # the already-completed turn. Never execute model-supplied commands.
         validation_runs = 0
-        last_validation = None
-        last_snapshot = None
+        completion_checks = 0
+        # Initial tests already failed on the original fixture. Reuse that
+        # authoritative observation only for the exact same file snapshot.
+        last_validation = initial
+        last_snapshot = hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
+
+        def read_fixture_contents():
+            contents = {}
+            for path in normalized:
+                try:
+                    contents[path] = fs.read_text(path, max_bytes=16000, errors="strict")[0]
+                except (OSError, ValueError):
+                    # A removed, oversized, non-UTF-8 or unsafe file is an
+                    # invalid fixture result, not a reason to abort reporting.
+                    continue
+            return contents
 
         def fixture_snapshot():
             actual = set()
@@ -146,16 +160,14 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
                     break
             if actual != set(normalized):
                 return None
-            try:
-                contents = {path: fs.read_text(path, max_bytes=16000, errors="strict")[0] for path in normalized}
-            except (OSError, ValueError, PermissionError):
-                return None
-            if any(contents[path] != text for path, text in tests.items()):
+            contents = read_fixture_contents()
+            if contents.keys() != normalized.keys() or any(contents[path] != text for path, text in tests.items()):
                 return None
             return hashlib.sha256(json.dumps(contents, sort_keys=True).encode()).hexdigest()
 
         def completion_check(cmd):
-            nonlocal validation_runs, last_validation, last_snapshot
+            nonlocal validation_runs, completion_checks, last_validation, last_snapshot
+            completion_checks += 1
             snapshot = fixture_snapshot()
             if snapshot is None:
                 return "Immutable test files or fixture layout changed. Restore them."
@@ -192,7 +204,8 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
         ledger_events = processor.event_ledger.events(conversation["id"], limit=10000)
         requests = [event.payload for event in ledger_events
                     if event.event_type == "ModelRequestPrepared"]
-        unchanged_tests = all(fs.read_text(path, max_bytes=16000)[0] == text for path, text in tests.items())
+        final_contents = read_fixture_contents()
+        unchanged_tests = all(final_contents.get(path) == text for path, text in tests.items())
         actual_paths = set()
         for path in root.rglob("*.py"):
             actual_paths.add(path.relative_to(root).as_posix())
@@ -209,7 +222,7 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
                       and not validation.timed_out and not validation.cancelled
                       and test_count(validation) == test_count(initial)
                       and fixture_snapshot() == final_snapshot)
-        changed = {path: fs.read_text(path, max_bytes=16000)[0] for path in normalized if path not in tests}
+        changed = {path: text for path, text in final_contents.items() if path not in tests}
         budget = processor.execution_budget_snapshots[command.turn_id]
         cache_events = [e.payload for e in ledger_events if e.event_type == "ContextCacheObserved"]
         def _sum_measured(key: str):
@@ -245,6 +258,8 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
             "validation_strong_network_isolated": bool(validation and validation.sandbox_strong
                 and getattr(validation, "sandbox_network_isolated", False)),
             "completion_validation_runs": validation_runs,
+            "completion_checks": completion_checks,
+            "completion_validation": asdict(last_validation) if completion_checks and last_validation else None,
             "verify_before_final": verify_before_final,
             "execution_budget": budget,
             "input_tokens": sum(TokenCounter.count_tokens(json.dumps(request, ensure_ascii=False)) for request in requests),

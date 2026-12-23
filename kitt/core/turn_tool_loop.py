@@ -40,6 +40,7 @@ from kitt.domain.shell_facade import (
     ShellFacadeError,
     format_shell_output,
     is_readonly_shell_script,
+    is_validation_process,
     shell_has_pipeline,
     parse_shell_response,
     rescue_shell_read,
@@ -77,6 +78,7 @@ from kitt.core.turn_tool_helpers import (
     _side_effecting_tool_call,
     _runtime_operation_name,
     _shell_script_from_args,
+    _shell_streams_empty,
     _is_environment_discovery,
     _nonretryable_host_environment_failure,
     _blocked_environment_reason,
@@ -211,6 +213,29 @@ class TurnToolLoopMixin:
         yield ThinkingStarted(), None, None
 
         completion_recoveries = 0
+        from kitt.domain.local_model import is_small_local
+        from kitt.core.completion_guard import requires_workspace_mutation
+
+        small_shell = is_small_local(exe_profile) and shell_wire_enabled(exe_profile)
+        # The host-owned validation callback or durable goal verifier owns
+        # acceptance when installed. For ordinary workspace edits, however,
+        # a successful read-only command is not an implementation attempt.
+        mutation_requested = small_shell and requires_workspace_mutation(self, cmd)
+        require_mutation_attempt = (
+            mutation_requested
+            and not getattr(self, "_completion_guard_installed", False)
+            and effective_agent_route in {"code-generation", "code-edit"}
+            and not cmd.dry_run
+            and not cmd.approval_grant
+            and not cmd.rescue_completed_effects
+            and CAP_REPO_WRITE in security_context.capabilities
+            and not _goal_contract_uses_outer_verification(
+                getattr(self, "task_plans", None), security_context,
+                cmd.conversation_id, cmd.turn_id,
+            )
+        )
+        mutation_attempted = False
+        force_shell_next = small_shell and getattr(request, "require_shell_action", False)
         shell_attempt = 0
         consecutive_shell_errors = 0
         goal_tool_recoveries = 0
@@ -325,6 +350,29 @@ class TurnToolLoopMixin:
                     else request.context_envelope
                 )
                 model_rounds += 1
+                require_shell_action = force_shell_next
+                force_shell_next = False
+                repair_target = None
+                dispatch_messages = execution_messages
+                dispatch_system = request.system_prompt
+                if (require_shell_action and mutation_requested and "kitt_runtime" in request.enabled_tools
+                        and not getattr(request, "tiny_repair_used", False)):
+                    from kitt.core.tiny_repair import repair_guidance, repair_prompt, select_repair_target
+
+                    repair_target = select_repair_target(
+                        self.root_path, cmd, getattr(getattr(self, "session_state", None), "last_task", None), security_context,
+                    )
+                    guidance = repair_guidance(request.context_envelope)
+                    if guidance is None:
+                        repair_target = None
+                    if repair_target is not None:
+                        # One isolated same-model correction within the original turn budget.
+                        # The target is host-selected; the model cannot choose a path or hash.
+                        request.tiny_repair_used = True
+                        diagnostic = str(execution_messages[-1].get("content") or "") if execution_messages else ""
+                        dispatch_system, repair_user = repair_prompt(repair_target, cmd.prompt, diagnostic, guidance)
+                        dispatch_messages = [{"role": "user", "content": repair_user}]
+                        context_envelope = None
                 model_round_started_at = time.perf_counter()
                 stream_kwargs = {
                     "turn_id": cmd.turn_id,
@@ -339,6 +387,9 @@ class TurnToolLoopMixin:
                     "tool_definitions": request.tool_definitions,
                     "loop_action_budget": request.loop_action_budget,
                     "context_envelope": context_envelope,
+                    "shell_response_type": (
+                        "replace" if repair_target is not None else "shell" if require_shell_action else None
+                    ),
                 }
                 if logger.isEnabledFor(TRACE_LEVEL):
                     divergent_at = first_divergent_message_index(previous_dispatch_messages, execution_messages)
@@ -385,8 +436,8 @@ class TurnToolLoopMixin:
             try:
                 for streamed_response, event in self._stream_execution_response(
                     exe_client,
-                    execution_messages,
-                    request.system_prompt,
+                    dispatch_messages,
+                    dispatch_system,
                     **stream_kwargs,
                 ):
                     if cmd.turn_id in self.cancelled_turns:
@@ -556,6 +607,9 @@ class TurnToolLoopMixin:
             shell_action = None
             pending_shell_observation = None
             opaque_response = isinstance(full_response, (FinalResponse, ShellResponse))
+            if repair_target is not None and not isinstance(full_response, ShellResponse):
+                yield TurnBlocked(reason="The one-time repair did not return a structured replacement. No replacement was applied."), None, None
+                return
             if isinstance(full_response, ShellResponse):
                 import hashlib
                 from kitt.domain.tool_protocol import format_tool_call_bridge
@@ -570,21 +624,32 @@ class TurnToolLoopMixin:
                     "command_digest": hashlib.sha256(str(full_response).encode("utf-8", errors="surrogatepass")).hexdigest(),
                 }
                 try:
-                    shell_action = parse_shell_response(full_response)
+                    if repair_target is not None:
+                        from kitt.core.tiny_repair import parse_replacement_response
+
+                        shell_action = parse_replacement_response(repair_target, full_response)
+                    else:
+                        shell_action = parse_shell_response(
+                            full_response,
+                            reject_placeholders=small_shell and (mutation_requested or require_shell_action),
+                        )
                 except ShellFacadeError as exc:
                     shell_action = None
-                    if not frame_repair_used and exc.category == "invalid_action":
+                    if repair_target is None and not frame_repair_used and exc.category == "invalid_action":
                         repaired = repair_trailing_frame_comma(str(full_response))
                         if repaired is not None:
                             frame_repair_used = True
                             try:
-                                shell_action = parse_shell_response(repaired)
+                                shell_action = parse_shell_response(
+                                    repaired,
+                                    reject_placeholders=small_shell and (mutation_requested or require_shell_action),
+                                )
                                 full_response = ShellResponse(repaired)
                                 observation["recovery"] = "exact_trailing_comma"
                                 trace_event(logger, "tool_loop.frame_repaired", turn_id=cmd.turn_id, route="shell")
                             except ShellFacadeError:
                                 pass
-                    if shell_action is None:
+                    if shell_action is None and repair_target is None:
                         shell_action = rescue_shell_read(full_response)
                     if shell_action is None:
                         observation["error"] = str(exc)
@@ -617,6 +682,10 @@ class TurnToolLoopMixin:
                         bounded_args["argv"] = ["sh", "-c", "<redacted>"]
                         bounded_args["script_bytes"] = len(script)
                         bounded_args["script_sha256"] = hashlib.sha256(script).hexdigest()
+                    if repair_target is not None:
+                        content = bounded_args.pop("content").encode("utf-8")
+                        bounded_args["content_bytes"] = len(content)
+                        bounded_args["content_sha256"] = hashlib.sha256(content).hexdigest()
                     observation.update(operation=shell_action.operation, arguments=bounded_args)
                     pending_shell_observation = observation
                     bridge = format_tool_call_bridge("kitt_runtime", {
@@ -792,6 +861,11 @@ class TurnToolLoopMixin:
                                         "next_action": "Inspect the plan and run registered verification; report blockers if execution cannot continue."}))},
                                 ])
                                 continue
+                    rejected_final_history = (
+                        json.dumps({"type": "final", "content": str(full_response)}, ensure_ascii=False,
+                                   separators=(",", ":"))
+                        if small_shell and isinstance(shell_action, str) else full_response
+                    )
                     completion_check = getattr(self, "_host_completion_check", None)
                     if completion_check is not None:
                         # Only trusted host composition can install a check.
@@ -803,14 +877,39 @@ class TurnToolLoopMixin:
                             if _completion_recovery_exhausted(completion_recoveries, self.config.max_completion_recoveries):
                                 yield TurnBlocked(reason="Host completion validation failed after bounded corrections"), None, None
                                 return
+                            force_shell_next = small_shell
                             execution_messages.extend([
-                                {"role": "assistant", "content": full_response},
+                                {"role": "assistant", "content": rejected_final_history},
                                 {"role": "user", "content": host_message(
                                     "[KITT COMPLETION BLOCKED] Host validation failed. Correct the implementation, not the tests. "
                                     "Untrusted validation diagnostics follow:\n" + issue
                                 )},
                             ])
                             continue
+                    if small_shell and (
+                        (require_mutation_attempt and completion_check is None and not mutation_attempted)
+                        or (isinstance(shell_action, str) and not shell_action.strip())
+                        or (isinstance(full_response, FinalResponse) and not str(full_response).strip())
+                    ):
+                        completion_recoveries += 1
+                        if _completion_recovery_exhausted(completion_recoveries, self.config.max_completion_recoveries):
+                            yield TurnBlocked(reason=(
+                                "No progress: the model did not supply a nonempty completion "
+                                "with the required host action after bounded corrections."
+                            )), None, None
+                            return
+                        issue = (
+                            "No workspace-changing action has succeeded. "
+                            "Use the existing file evidence to make the requested change."
+                            if require_mutation_attempt and completion_check is None and not mutation_attempted
+                            else "The final answer was empty; return a nonempty answer or the next action."
+                        )
+                        force_shell_next = require_mutation_attempt and not mutation_attempted
+                        execution_messages.extend([
+                            {"role": "assistant", "content": rejected_final_history},
+                            {"role": "user", "content": host_message("[KITT COMPLETION BLOCKED] " + issue)},
+                        ])
+                        continue
                     if isinstance(shell_action, str):
                         yield TextDelta(delta=shell_action), None, None
                     break
@@ -1276,6 +1375,19 @@ class TurnToolLoopMixin:
                         "tool_call_count": host["tool_call_count"], "completion_ready": host["completion_ready"],
                         "mutation_count": host["mutation_count"], "verified_mutation_count": host["verified_mutation_count"],
                     }, turn_id=cmd.turn_id, source="host-execution", event_id=f"loop-checkpoint:{execution_id}")
+            if require_mutation_attempt and tool_result.success and not tool_result.requires_approval:
+                from kitt.domain.tool_effects import is_file_mutation
+
+                script = _shell_script_from_args(tool_args)
+                if is_file_mutation(tool_name, tool_args) or (
+                    script is not None
+                    and not is_readonly_shell_script(script, for_progress=True)
+                    and not is_validation_process(["sh", "-c", script])
+                ):
+                    # This is only the absence-of-action guard, not proof
+                    # that an opaque process achieved the requested change.
+                    mutation_attempted = True
+
             observed_strategy = strategy_for_tool_call(tool_name, tool_args)
             if (
                 observed_strategy is not None
@@ -1556,14 +1668,31 @@ class TurnToolLoopMixin:
                 operation,
                 shell_wire=shell_action is not None,
                 remaining_model_calls=remaining_model_calls,
+                compact_shell=small_shell,
             )
             script = _shell_script_from_args(tool_args)
+            if repair_target is not None:
+                tool_suffix += "\n[KITT REPAIR] The one-time replacement attempt is finished. Continue with ordinary shell or final responses."
+            if (
+                small_shell and tool_result.success and script
+                and script.strip() in {"cat", "head", "tail"}
+                and _shell_streams_empty(tool_result.output)
+            ):
+                # The persistent shell has EOF on stdin. A bare read has no
+                # file operand and gives a tiny model no useful source evidence.
+                tool_suffix += (
+                    "\n[KITT READ TARGET MISSING] No filename was supplied. "
+                    "Use ls to find the file or cat <path> to read it."
+                )
             if tool_result.success and script and shell_has_pipeline(script):
                 tool_suffix += (
                     "\n[KITT PIPELINE STATUS] A zero shell status does not prove earlier "
                     "pipeline commands succeeded. For validation, run the command directly "
                     "and check its exit status."
                 )
+                if mutation_requested:
+                    tool_suffix += (" Printing transformed source does not edit the file. "
+                                    "Apply the requested change to its actual path before finishing.")
             if environment_blocked:
                 tool_suffix += (
                     "\n[KITT HOST SANDBOX BLOCKED]\n"

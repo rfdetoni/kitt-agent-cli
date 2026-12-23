@@ -716,6 +716,7 @@ class TurnContextMixin:
                 root_dir=str(self.root_path),
                 working_set_paths=working_paths,
                 query_plan=retrieval_plan,
+                compact=compact and shell_wire_enabled(exe_profile),
             )
             if needs_project_context else []
         )
@@ -1031,7 +1032,7 @@ class TurnContextMixin:
             else ""
         )
         execution_instruction = (
-            execution_slice.render(shell_wire=shell_wire)
+            execution_slice.render(shell_wire=shell_wire, compact=compact and shell_wire)
             if execution_slice is not None
             else ""
         )
@@ -1127,7 +1128,7 @@ class TurnContextMixin:
             if shell_wire:
                 from kitt.domain.shell_facade import shell_contract
 
-                tool_instructions = shell_contract()
+                tool_instructions = shell_contract(compact=compact)
             builder.add(
                 ContextKind.TOOL_SCHEMA,
                 {
@@ -1371,14 +1372,12 @@ class TurnContextMixin:
                 CacheRegion.SESSION_PREFIX, CacheRegion.LIVE_ZONE, CacheRegion.UNCACHED,
             }), label_host=True, compact=_small_local,
         )
-        if _small_local and live_context and (tool_definitions or not compact):
+        if _small_local and live_context and (tool_definitions or not compact) and not (compact and shell_wire):
             if shell_wire:
                 _guidance = (
                     'Reply with {"type":"shell","content":"script"} or '
                     '{"type":"final","content":"summary"} when done.'
                 )
-                if compact:
-                    _guidance += '\nExample: {"type":"shell","content":"git status --short"}'
             else:
                 _guidance = render_weak_model_guidance(
                     "tiny" if compact else _tier.name, structured=_structured_action)

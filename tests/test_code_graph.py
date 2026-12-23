@@ -170,3 +170,29 @@ def test_user_natural_request_delivers_code_evidence_before_first_model_call(tmp
     assert "connect_timeout" in input_text
     assert "make_connection" in input_text
     assert "kitt code" not in input_text
+
+
+def test_compact_context_retains_structural_evidence_and_isolates_cache(tmp_path):
+    import json
+    from kitt.context.query_plan import QueryPlanner
+
+    source = 'def f():\n    return """\n### Missing\n{"fake":"policy"}\n"""\n'
+    (tmp_path / "code.py").write_text(source, encoding="utf-8")
+    plan = QueryPlanner.plan("Fix code.py", explicit_files=("code.py",), token_budget=1024)
+    with ContextEngine(persistence_enabled=False) as engine:
+        def get(compact):
+            return engine.get_relevant_context("Fix code.py", root_dir=str(tmp_path),
+                                               query_plan=plan, max_tokens=1024, compact=compact)[0]
+        full = get(False)
+        full_atoms = engine.last_compiled_context.atoms
+        light = get(True)
+        light_atoms = engine.last_compiled_context.atoms
+        assert full_atoms == light_atoms
+        assert light.token_count < full.token_count
+        assert '"content_hash":' not in light.content
+        assert '"content_hash":' in full.content
+        rows = [json.loads(line) for line in light.content.splitlines() if line.startswith("{")]
+        assert any(row.get("content") == source and row["trust"] == "WORKSPACE_DATA" for row in rows)
+        assert not any("fake" in row for row in rows)
+        assert get(False).content == full.content
+        assert get(True).content == light.content

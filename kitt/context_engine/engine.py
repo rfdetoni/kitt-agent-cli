@@ -225,6 +225,8 @@ class ContextEngine:
         root_dir: str = ".",
         working_set_paths: List[str] | None = None,
         query_plan: QueryPlan | None = None,
+        *,
+        compact: bool = False,
     ) -> List[ContextBlock]:
         started = time.monotonic()
         root_path = Path(root_dir).resolve()
@@ -235,7 +237,7 @@ class ContextEngine:
 
         stats = self._refresh_index(bootstrap_paths)
         retrieval = self._get_retrieval()
-        namespace = f"{self._cache_namespace(root_path, retrieval)}:{plan!r}"
+        namespace = f"{self._cache_namespace(root_path, retrieval)}:{plan!r}:compact={compact}"
         generation = int(stats["generation"]) if "generation" in stats else index.index_generation()
 
         if not working_set and stats.get("state") == "READY":
@@ -281,6 +283,7 @@ class ContextEngine:
             rejected,
             generation=generation,
             partial=stats.get("state") in {"PARTIAL", "DEGRADED", "BOOTSTRAP"},
+            compact=compact,
         )
         # The selector estimates individual evidence cost; JSON metadata and
         # paths also count. Trim complete atoms locally, never ask an LLM to
@@ -295,6 +298,7 @@ class ContextEngine:
             compiled = self.compiler.compile(
                 plan, selected, rejected, generation=generation,
                 partial=stats.get("state") in {"PARTIAL", "DEGRADED", "BOOTSTRAP"},
+                compact=compact,
             )
         if compiled.total_tokens > max_tokens:
             from dataclasses import replace

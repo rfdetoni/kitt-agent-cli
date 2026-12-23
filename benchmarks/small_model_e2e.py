@@ -27,13 +27,15 @@ from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
 from kitt.composition.learn import run_coding_trial
 from kitt.domain.entities import ModelProfile
 from kitt.domain.redaction import redact
+from kitt.domain.providers import FinalResponse, ShellResponse
+from kitt.domain.shell_facade import ShellAction, ShellFacadeError, parse_shell_response
 from kitt.security.credentials import atomic_write_secure
 
 
 class Scenario(NamedTuple):
     prompt: str
     fixture: dict[str, str]
-    verify_before_final: bool = False
+    verify_before_final: bool = True
 
 
 SCENARIOS = {
@@ -88,7 +90,6 @@ class Tests(unittest.TestCase):
         self.assertEqual(fee(51), 0)
 """,
         },
-        verify_before_final=True,
     ),
 }
 
@@ -114,7 +115,6 @@ EXTENDED_SCENARIOS = {
             "test_invoice.py": "import unittest\nfrom invoice import total\nfrom tax import tax_cents\nclass Tests(unittest.TestCase):\n    def test_total(self): self.assertEqual(total(1000), 1050)\n    def test_round(self): self.assertEqual(tax_cents(101), 5)\n",
             "test_discount.py": "import unittest\nfrom discount import discount_cents\nclass Tests(unittest.TestCase):\n    def test_discount(self): self.assertEqual(discount_cents(1000), 100)\n",
         },
-        verify_before_final=True,
     ),
 }
 
@@ -226,6 +226,82 @@ def wire_summary(events):
     return result
 
 
+# A trial may receive data that happens to contain environment secrets, even
+# from a disposable project. Only closed-set literals and bundled fixture
+# filenames may appear as previews; never log arbitrary model-generated text.
+_RESPONSE_LIMIT = 1024
+_SAFE_COMMANDS = frozenset({
+    "cat", "ls", "ls -l", "ls -la", "ls -a", "pwd", "read", "true", "false",
+    "python", "python3", "echo", "script", "sh", "bash", "find .", "git status",
+})
+_COMMAND_HEADS = frozenset({
+    "cat", "ls", "pwd", "read", "true", "false", "python", "python3",
+    "echo", "printf", "find", "sed", "awk", "grep", "rg", "head", "tail",
+    "sh", "bash", "git", "mv", "cp", "rm", "touch", "mkdir", "tee",
+})
+_SAFE_FINALS = frozenset({"", "OK", "Done", "done", "summary", "Fixed", "fixed"})
+_FINISH_REASONS = frozenset({"stop", "length", "max_tokens", "tool_calls", "content_filter", "function_call"})
+
+
+def response_summary(raw: str, fixture: dict[str, str], response_type: str) -> dict:
+    """Summarize bounded adapter output without retaining arbitrary text."""
+    if response_type == "final":
+        # The provider's typed final is opaque text, not a shell envelope.
+        result = {"adapter_type": response_type, "envelope": "not_applicable",
+                  "content_chars": len(raw)}
+        if raw in _SAFE_FINALS:
+            result["literal_preview"] = raw
+        return result
+    result = {"adapter_type": response_type, "envelope": "invalid"}
+    try:
+        replacement = json.loads(raw)
+    except (ValueError, RecursionError):
+        replacement = None
+    if (response_type == "shell" and isinstance(replacement, dict)
+            and set(replacement) == {"type", "content"} and replacement["type"] == "replace"
+            and isinstance(replacement["content"], str)):
+        return {"adapter_type": response_type, "envelope": "replace",
+                "content_chars": len(replacement["content"])}
+    try:
+        action = parse_shell_response(raw)
+    except ShellFacadeError as exc:
+        result["error_category"] = exc.category
+        # An older/generic adapter might return bare commands instead.
+        if raw in _SAFE_COMMANDS:
+            result["literal_preview"] = raw
+        return result
+    if isinstance(action, ShellAction):
+        result["envelope"] = "shell"
+        content = action.arguments.get("argv", ["", "", action.command])[-1]
+        # Preview only an exact closed-set literal or one fixed synthetic file.
+        literals = _SAFE_COMMANDS | {
+            f"{command} {name}" for name in fixture
+            for command in ("cat", "head", "tail", "nl -ba")
+        }
+        head = content.split(maxsplit=1)
+        result["command_head"] = head[0] if head and head[0] in _COMMAND_HEADS else "other"
+        if content in literals:
+            result["literal_preview"] = content
+    else:
+        result["envelope"] = "final"
+        content = action
+        if content in _SAFE_FINALS:
+            result["literal_preview"] = content
+    result["content_chars"] = len(content)
+    return result
+
+
+def source_effects(fixture: dict[str, str], result: dict) -> dict:
+    # run_coding_trial returns the post-turn text for known source files only.
+    # Compare privately; never retain source text, diff, or source digest.
+    files = result.get("files")
+    return {
+        name: ("unavailable" if not isinstance(files, dict) or not isinstance(files.get(name), str)
+               else "unchanged" if files[name] == text else "changed")
+        for name, text in fixture.items() if not Path(name).name.startswith("test_")
+    }
+
+
 def run(endpoint: str, model: str, context_window: int, only: str | None = None, *, repeats: int = 1, extended: bool = False, provider: str = "openai-compatible") -> dict:
     endpoint = loopback_endpoint(endpoint)
     if type(repeats) is not int or not 1 <= repeats <= 20:
@@ -263,6 +339,8 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
     chat_stream = LLMClient.chat_stream
     model_timeline = []
     trial_started = trial_previous_end = None
+    response_ordinals = {}
+    current_fixture = {}
 
     def pinned_chat_stream(client, *args, **kwargs):
         profile = client.profile
@@ -272,17 +350,60 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
         nonlocal trial_previous_end
         start = time.perf_counter()
         status = "failed"
+        preview = ""
+        response_chars = 0
+        digest = hashlib.sha256()
+        response_types = set()
+        finish_reason = None
+        original_usage_callback = kwargs.get("usage_callback")
+
+        # Preserve the production callback and metering, retaining only one
+        # known finish reason. No extra requests or alternate execution path.
+        def observed_usage(usage):
+            nonlocal finish_reason
+            reason = usage.get("finish_reason")
+            if isinstance(reason, str):
+                finish_reason = reason if reason in _FINISH_REASONS else "other"
+            if original_usage_callback is not None:
+                original_usage_callback(usage)
+
+        if "usage_callback" in kwargs:
+            kwargs["usage_callback"] = observed_usage
         try:
-            yield from chat_stream(client, *args, **kwargs)
+            for chunk in chat_stream(client, *args, **kwargs):
+                if isinstance(chunk, str):
+                    response_types.add("shell" if isinstance(chunk, ShellResponse) else
+                                       "final" if isinstance(chunk, FinalResponse) else "text")
+                    response_chars += len(chunk)
+                    digest.update(chunk.encode("utf-8", errors="surrogatepass"))
+                    if len(preview) < _RESPONSE_LIMIT:
+                        preview += chunk[:_RESPONSE_LIMIT - len(preview)]
+                yield chunk
             status = "complete"
         finally:
             end = time.perf_counter()
+            # Keep the digest in memory only, scoped to the current fixture.
+            # The ordinal reveals repetition without publishing a hash or
+            # actual response text that might be sensitive.
+            ordinal = response_ordinals.setdefault(digest.digest(), len(response_ordinals) + 1)
+            response = {
+                "response_chars": response_chars, "response_ordinal": ordinal,
+                "finish_reason": finish_reason,
+                "truncated": response_chars > _RESPONSE_LIMIT,
+            }
+            adapter_type = next(iter(response_types)) if len(response_types) == 1 else (
+                "mixed" if response_types else "none")
+            if response_chars <= _RESPONSE_LIMIT:
+                response.update(response_summary(preview, current_fixture, adapter_type))
+            else:
+                response["adapter_type"] = adapter_type
             model_timeline.append({
                 "start_ms": round((start - trial_started) * 1000, 2),
                 "duration_ms": round((end - start) * 1000, 2),
                 "gap_before_ms": None if trial_previous_end is None else
                     round(max(0, start - trial_previous_end) * 1000, 2),
                 "status": status,
+                "response": response,
             })
             trial_previous_end = end
 
@@ -324,6 +445,8 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
                     http_started = transport.http_requests
                     rejected = transport.rejected
                     model_timeline.clear()
+                    response_ordinals.clear()
+                    current_fixture = case.fixture
                     trial_started = time.perf_counter()
                     trial_previous_end = None
                     result = run_coding_trial(
@@ -332,8 +455,13 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
                     )
                     calls = transport.calls - started
                     off_profile = transport.rejected - rejected
+                    effects = source_effects(case.fixture, result)
                     passed = (result["validation_ok"] and calls > 0 and off_profile == 0
-                              and result.get("validation_strong_network_isolated") is True)
+                              and result.get("validation_strong_network_isolated") is True
+                              and result.get("unchanged_tests") is True
+                              and result.get("unchanged_layout") is True
+                              and "changed" in effects.values()
+                              and "unavailable" not in effects.values())
                     rows.append({
                         "scenario": name, "repetition": repetition + 1,
                         "passed": passed,
@@ -350,6 +478,9 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
                         "measured_prompt_tokens": result["measured_prompt_tokens"],
                         "measured_completion_tokens": result["measured_completion_tokens"],
                         "unchanged_tests": result["unchanged_tests"],
+                        "unchanged_layout": result.get("unchanged_layout"),
+                        "source_effects": effects,
+                        "verify_before_final": case.verify_before_final,
                         "terminal_event": result["terminal_event"],
                         "terminal_error": diagnostic_text(result.get("terminal_error")),
                         "action_metrics": result.get("action_metrics", {}),
@@ -358,8 +489,10 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
                         "wire_observations": wire_summary(result.get("wire_observations", [])),
                         "initial_validation": validation_summary(result.get("initial_validation")),
                         "final_validation": validation_summary(result.get("validation")),
-                        "host_feedback_checks": result["completion_validation_runs"],
-                        "recovery_observed": passed and result["completion_validation_runs"] > 1,
+                        "last_completion_validation": validation_summary(result.get("completion_validation")),
+                        "host_feedback_checks": result.get("completion_checks", result["completion_validation_runs"]),
+                        "host_feedback_test_runs": result["completion_validation_runs"],
+                        "recovery_observed": passed and result.get("completion_checks", result["completion_validation_runs"]) > 1,
                         "fixture_sha256": result["fixture_sha256"],
                         "trial_protocol_sha256": (
                             hashlib.sha256((result["trial_protocol_sha256"] + ":" + PREWARM_POLICY).encode()).hexdigest()

@@ -301,6 +301,7 @@ class TestRustingStrataUsage(unittest.TestCase):
         self.assertEqual(len(observed), 2)
         self.assertGreaterEqual(observed[1].pop("ttft_ms"), 0.0)
         self.assertEqual(observed[0], observed[1])
+        self.assertEqual(observed[0]["finish_reason"], "stop")
         self.assertEqual(observed[0]["prompt_tokens_details"], {"cached_tokens": 1029})
         self.assertEqual(observed[0]["timings"]["prompt_n"], 4)
         self.assertNotIn("secret", repr(observed))

@@ -316,3 +316,58 @@ class RequiredWorkspaceMutationGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_explicit_no_file_changes_overrides_misclassified_edit_but_not_test_immutability():
+    processor = SimpleNamespace(
+        session_state=SimpleNamespace(
+            last_task=SimpleNamespace(intent="IMPLEMENT", actions=["analyze", "edit"])
+        )
+    )
+    for prompt in (
+        "Compile the Maven project offline. Do not change files or inspect the host.",
+        "Valide a compilação. Não altere arquivos.",
+    ):
+        assert not requires_workspace_mutation(processor, SimpleNamespace(prompt=prompt, mode="auto"))
+    for prompt in (
+        "Fix the source file. Do not change test files.",
+        "Fix calc.py. Do not change files, except calc.py.",
+        "Corrija o código. Não altere arquivos de teste.",
+    ):
+        assert requires_workspace_mutation(processor, SimpleNamespace(prompt=prompt, mode="auto"))
+
+
+def test_bounded_named_target_observer_respects_scope_and_observes_creation(tmp_path):
+    from kitt.core.completion_guard import _observe_target_digests, _ProgressAwareExecutionLedger
+    import os
+
+    root = tmp_path / "repository"
+    root.mkdir()
+    target = root / "target.py"
+    (root / ".env").write_text("secret")
+    (root / "oversized.py").write_bytes(b"x" * (256 * 1024 + 1))
+    outside = tmp_path / "outside.txt"
+    outside.write_text("do not inspect")
+    (root / "denied.py").write_text("outside scope")
+    paths = ["target.py", "denied.py", ".env", "oversized.py", "../outside.txt"]
+    if os.name != "nt":
+        (root / "linked.py").symlink_to(outside)
+        paths.append("linked.py")
+
+    def assert_path_allowed(path):
+        if path == "denied.py":
+            raise PermissionError("out of scope")
+    from kitt.security.capabilities import CAP_REPO_READ
+    security = SimpleNamespace(assert_path_allowed=assert_path_allowed, capabilities={CAP_REPO_READ})
+    observe = lambda: _observe_target_digests(root, paths, security)
+    assert _observe_target_digests(root, paths, SimpleNamespace(
+        assert_path_allowed=assert_path_allowed, capabilities=set()
+    )) == {}
+    assert observe() == {"target.py": None}
+    ledger = _ProgressAwareExecutionLedger(observe)
+    args = {"operation": "process.run", "arguments": {"argv": ["sh", "-c", "printf x > target.py"]}}
+    ledger.start(ToolStarted(tool_name="kitt_runtime", args=args, call_id="first"))
+    target.write_text("x")
+    assert ledger.complete(ToolCompleted(tool_name="kitt_runtime", call_id="first", success=True))[0]
+    ledger.start(ToolStarted(tool_name="kitt_runtime", args=args, call_id="second"))
+    assert not ledger.complete(ToolCompleted(tool_name="kitt_runtime", call_id="second", success=True))[0]

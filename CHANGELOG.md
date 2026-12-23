@@ -1,5 +1,13 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.2 — small model progress and qualification
+
+- Compact shell contract and evidence JSONL preserve source ranges and trust while reducing prompt overhead.
+- Remove copyable shell placeholders and guard premature/empty completion; use a bounded shell-only corrective round, or one same-model, hash-pinned replacement for an explicitly named small source file via the governed write broker.
+- Observe real named-file effects before accepting shell mutations; preserve the original host validation and permission model.
+- Verify all coding fixtures before completion, record safe action summaries, real source effects and separate failed completion checks from final validation.
+- Meter actual first wire delta on native inference, and preserve bounded finish reasons on generic OpenAI-compatible transports.
+
 ## 2.9.1 — reliable shell execution and benchmark diagnostics
 
 - Isolate persistent shell action stdin from the control channel; report timeout and cancellation accurately.

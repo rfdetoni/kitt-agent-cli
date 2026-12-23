@@ -15,12 +15,15 @@ import shlex
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from kitt.context_filter.fallback import is_workspace_creation_request
-from kitt.core.turn_events import ModelSelected, ToolCompleted, ToolStarted, TurnBlocked, TurnFailed
+from kitt.core.turn_events import ModelSelected, TextDelta, ToolCompleted, ToolStarted, TurnBlocked, TurnFailed
 from kitt.core.turn_tool_helpers import _goal_contract_uses_outer_verification
-from kitt.domain.shell_facade import is_validation_process, validation_status_is_ambiguous
+from kitt.domain.shell_facade import (
+    is_readonly_shell_script, is_validation_process, shell_command_script,
+    shell_wire_enabled, validation_status_is_ambiguous,
+)
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
 from kitt.prompts import host_message
 
@@ -49,6 +52,20 @@ _EXPLICIT_FIX_TERMS = (
     "atualize", "atualizar", "modifique", "modificar", "edite", "editar",
 )
 _READ_ONLY_INTENTS = frozenset({"ASK", "PLAN", "REVIEW", "TEST"})
+# Whole-workspace no-write requests are authoritative even when the local
+# semantic fallback interpreted the negated words "change files" as EDIT.
+# Restricted qualifiers such as "test files" or "files under ..." must not
+# suppress a genuine request to edit other source files.
+_NO_WORKSPACE_MUTATION_RE = re.compile(
+    r"\b(?:do\s+not|don['’]t|never)\s+(?:change|modify|edit|write)\s+"
+    r"(?:any\s+)?(?:files|source\s+(?:code|files)|(?:the\s+)?workspace)"
+    r"(?=\s*(?:[.!?]|$|or\s+inspect\b))"
+    r"|\b(?:não|nao|nunca)\s+(?:altere|modifique|edite|grave)\s+"
+    r"(?:nenhum(?:a)?\s+)?(?:arquivos?|(?:o\s+)?c[oó]digo|(?:o\s+)?workspace)"
+    r"(?=\s*(?:[.!?]|$|nem\s+inspecione\b))",
+    re.IGNORECASE,
+)
+
 _MAX_IDENTICAL_EXPLORATIONS_WITHOUT_PROGRESS = 3
 _MAX_EXPLORATIONS_WITHOUT_PROGRESS = 12
 _MAX_PROGRESS_RECOVERIES = 6
@@ -267,10 +284,41 @@ def _result_fingerprint(event: ToolCompleted) -> str:
     return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()
 
 
+def _observe_target_digests(root, paths, security_context) -> dict[str, str | None]:
+    """Observe only bounded, named source targets, never a new repository scan.
+
+    A missing file is recorded as None; unknown (protected, unstable, too large,
+    out of scope, symlink) files are omitted and never supply progress evidence.
+    """
+    from kitt.security.capabilities import CAP_REPO_READ
+    from kitt.security.workspace_fs import WorkspaceFileSystem
+
+    if CAP_REPO_READ not in getattr(security_context, "capabilities", ()):
+        return {}
+    fs = WorkspaceFileSystem(root)
+    result = {}
+    for raw in paths:
+        try:
+            path = fs.relative(raw)
+            if path == ".":
+                continue
+            if security_context is not None:
+                security_context.assert_path_allowed(path)
+            try:
+                result[path] = fs.hash_regular(path, max_bytes=256 * 1024).sha256
+            except FileNotFoundError:
+                result[path] = None
+        except (OSError, ValueError, AttributeError):
+            continue
+    return result
+
+
 class _ProgressAwareExecutionLedger:
     """Track progress only after observing host results."""
 
-    def __init__(self) -> None:
+    def __init__(self, observe_shell_targets: Callable[[], dict[str, str | None]] | None = None) -> None:
+        self.observe_shell_targets = observe_shell_targets
+        self.pending_shell_targets: dict[str, tuple[str, dict[str, str | None]]] = {}
         self.successful_mutations: set[str] = set()
         self.successful_validations: set[str] = set()
         self.successful_validation_scopes: set[str] = set()
@@ -298,6 +346,17 @@ class _ProgressAwareExecutionLedger:
         signature = _tool_signature(event.tool_name, event.args)
         if _is_mutation_call(event.tool_name, event.args):
             self.pending_mutations[event.call_id] = signature
+        elif (
+            self.observe_shell_targets is not None
+            and event.tool_name == "kitt_runtime"
+            and event.args.get("operation") in {"process.run", "sandbox.run"}
+        ):
+            argv, _ = _command_tokens(event.args)
+            script = shell_command_script(argv)
+            if script and not is_readonly_shell_script(script, for_progress=True) and not is_validation_process(argv):
+                before = self.observe_shell_targets()
+                if before:
+                    self.pending_shell_targets[event.call_id] = (signature, before)
         if _is_validation_call(event.tool_name, event.args):
             argv, _ = _command_tokens(event.args)
             registered = event.tool_name == "kitt_runtime" and event.args.get("operation") in {"project.build", "project.test"}
@@ -354,6 +413,14 @@ class _ProgressAwareExecutionLedger:
 
     def complete(self, event: ToolCompleted) -> tuple[bool, bool]:
         mutation = self.pending_mutations.pop(event.call_id, None)
+        shell_targets = self.pending_shell_targets.pop(event.call_id, None)
+        if event.success and shell_targets is not None and self.observe_shell_targets is not None:
+            signature, before = shell_targets
+            after = self.observe_shell_targets()
+            if any(path in after and after[path] != previous for path, previous in before.items()):
+                # A process exit status is not a file-write receipt. Count
+                # progress only when the named target content actually changed.
+                mutation = signature
         validation_entry = self.pending_validations.pop(event.call_id, None)
         exploration_entry = self.pending_explorations.pop(event.call_id, None)
         validation = validation_entry[0] if validation_entry else None
@@ -442,7 +509,13 @@ class _ProgressAwareExecutionLedger:
         self.explorations_since_progress = 0
 
 
-def _forward_progress_retry_message(stall: str) -> str:
+def _forward_progress_retry_message(stall: str, *, shell_wire: bool = False) -> str:
+    if shell_wire:
+        return (
+            "[KITT FORWARD PROGRESS REQUIRED] "
+            "The last inspection made no progress. Use the evidence already obtained "
+            "to choose a new shell command that changes or validates the intended file."
+        )
     return (
         "[KITT FORWARD PROGRESS REQUIRED]\n"
         f"The previous exploration is now blocked because it made no new progress: {stall}.\n"
@@ -584,6 +657,8 @@ def requires_workspace_mutation(processor: Any, cmd: Any) -> bool:
         return False
 
     prompt = str(getattr(cmd, "prompt", "") or "")
+    if _NO_WORKSPACE_MUTATION_RE.search(prompt):
+        return False
     session_state = getattr(processor, "session_state", None)
     task = getattr(session_state, "last_task", None)
     effective_prompt = _effective_prompt(prompt, task)
@@ -707,8 +782,13 @@ def _tool_signature(tool_name: str, args: Any) -> str:
     return hashlib.sha256(f"{tool_name}\0{payload}".encode("utf-8", "replace")).hexdigest()
 
 
-def _claimed_files_retry_message(missing: list[str]) -> str:
+def _claimed_files_retry_message(missing: list[str], *, shell_wire: bool = False) -> str:
     rendered = ", ".join(missing)
+    if shell_wire:
+        return (
+            f"[KITT COMPLETION VERIFICATION] Claimed files are missing: {rendered}. "
+            "Use a shell action to create the requested missing files before returning final."
+        )
     return (
         "[KITT COMPLETION VERIFICATION]\n"
         "Your previous response claimed that workspace file(s) were created, implemented, "
@@ -720,7 +800,13 @@ def _claimed_files_retry_message(missing: list[str]) -> str:
     )
 
 
-def _required_mutation_retry_message() -> str:
+def _required_mutation_retry_message(*, shell_wire: bool = False) -> str:
+    if shell_wire:
+        return (
+            "[KITT EXECUTION REQUIRED] No requested workspace change is confirmed. "
+            "Use a shell action with a real command to edit the intended file. "
+            "Return final only after the change succeeds."
+        )
     return (
         "[KITT EXECUTION REQUIRED]\n"
         "The user requested implementation that changes the workspace, but the implementation "
@@ -748,8 +834,14 @@ def _contract_retry_message(issues: list[str]) -> str:
     )
 
 
-def _failed_mutation_retry_message(failed_mutations: dict[str, str]) -> str:
+def _failed_mutation_retry_message(failed_mutations: dict[str, str], *, shell_wire: bool = False) -> str:
     failures = "; ".join(f"{name}: {error}" for name, error in failed_mutations.items())
+    if shell_wire:
+        return (
+            "[KITT COMPLETION VERIFICATION] A workspace change failed. "
+            "Correct the shell command and retry only the pending change. "
+            f"Untrusted host diagnostic: {failures}"
+        )
     return (
         "[KITT COMPLETION VERIFICATION]\n"
         "A workspace mutation failed and the requested change is not complete: "
@@ -813,10 +905,21 @@ def _run_completion_guard(
     stall_redirects = 0
     monologue_redirects = 0
     last_recovery_revision = 0
-    ledger = _ProgressAwareExecutionLedger()
     failed_mutations: dict[str, str] = {}
     mutation_required = requires_workspace_mutation(processor, cmd)
     task = getattr(getattr(processor, "session_state", None), "last_task", None)
+    from kitt.domain.local_model import is_small_local
+
+    # Explicit user-selected files take precedence over semantic target hints.
+    # Do not hash an entire project on a tool call. The host records at most
+    # eight named targets (2 MiB total); no known target means no new evidence.
+    targets = tuple(dict.fromkeys(
+        sorted(getattr(cmd, "explicit_files", ()) or ()) or getattr(task, "paths", ()) or ()
+    ))[:8]
+    observe_shell_targets = (
+        lambda: _observe_target_digests(registry.root_path, targets, security_context)
+    ) if mutation_required and targets and is_small_local(exe_profile) and shell_wire_enabled(exe_profile) else None
+    ledger = _ProgressAwareExecutionLedger(observe_shell_targets)
     contract = build_completion_contract(
         str(getattr(cmd, "prompt", "") or ""),
         task,
@@ -827,7 +930,7 @@ def _run_completion_guard(
 
     def handoff(reason, messages):
         nonlocal escalated, exe_profile, exe_client, current_request
-        if escalated or ledger.pending_mutations or ledger.pending_validations:
+        if escalated or ledger.pending_mutations or ledger.pending_validations or ledger.pending_shell_targets:
             return None
         from kitt.router.escalation import eligible_escalation
         selected = eligible_escalation(processor, cmd, exe_profile, current_request)
@@ -859,6 +962,10 @@ def _run_completion_guard(
         return ModelSelected(profile_name=name, model=profile.model)
 
     while True:
+        shell_recovery = is_small_local(exe_profile) and shell_wire_enabled(exe_profile)
+        # Shell final text is emitted by the core before this guard sees its
+        # terminal receipt. Keep it private until host acceptance.
+        pending_final_deltas: list[TextDelta] = []
         terminal: tuple[str, list] | None = None
         restart_for_stall: str | None = None
         escalation_reason: str | None = None
@@ -879,6 +986,9 @@ def _run_completion_guard(
                     terminal = (response, messages)
                     continue
 
+                if shell_recovery and mutation_required and isinstance(event, TextDelta):
+                    pending_final_deltas.append(event)
+                    continue
                 if isinstance(event, ToolStarted):
                     tool_events_this_pass += 1
                     if (escalated and _is_mutation_call(event.tool_name, event.args)
@@ -950,12 +1060,13 @@ def _run_completion_guard(
             retry_messages.append(
                 {
                     "role": "user",
-                    "content": host_message(_forward_progress_retry_message(restart_for_stall)),
+                    "content": host_message(_forward_progress_retry_message(restart_for_stall, shell_wire=shell_recovery)),
                 }
             )
             current_request = replace(
                 current_request,
                 messages=retry_messages,
+                require_shell_action=shell_recovery and mutation_required,
             )
             continue
 
@@ -963,6 +1074,10 @@ def _run_completion_guard(
             return
 
         response, messages = terminal
+        response_history = (
+            json.dumps({"type": "final", "content": response}, ensure_ascii=False, separators=(",", ":"))
+            if shell_recovery else response
+        )
         if (
             mutation_required
             and not ledger.successful_mutations
@@ -977,16 +1092,17 @@ def _run_completion_guard(
                 retry_messages = list(messages)
                 retry_messages.extend(
                     [
-                        {"role": "assistant", "content": response},
+                        {"role": "assistant", "content": response_history},
                         {
                             "role": "user",
-                            "content": host_message(_forward_progress_retry_message(stall)),
+                            "content": host_message(_forward_progress_retry_message(stall, shell_wire=shell_recovery)),
                         },
                     ]
                 )
                 current_request = replace(
                     current_request,
                     messages=retry_messages,
+                    require_shell_action=shell_recovery and mutation_required,
                 )
                 continue
             event = handoff("Prose-only implementation recovery exhausted", list(messages))
@@ -1026,6 +1142,8 @@ def _run_completion_guard(
             and not deferred_implementation
             and not contract_issues
         ):
+            for delta in pending_final_deltas:
+                yield delta, None, None
             yield None, response, messages
             return
 
@@ -1076,7 +1194,7 @@ def _run_completion_guard(
         retry_messages = list(messages)
         recovery_parts: list[str] = []
         if mutation_missing or deferred_implementation:
-            recovery_parts.append(_required_mutation_retry_message())
+            recovery_parts.append(_required_mutation_retry_message(shell_wire=shell_recovery))
         if contract_issues:
             recovery_parts.append(_contract_retry_message(contract_issues))
             if ledger.failed_validations:
@@ -1085,18 +1203,19 @@ def _run_completion_guard(
                     + "\n".join(list(ledger.failed_validations.values())[-4:])
                 )
         if missing:
-            recovery_parts.append(_claimed_files_retry_message(missing))
+            recovery_parts.append(_claimed_files_retry_message(missing, shell_wire=shell_recovery))
         if failed_mutations:
             recovery_parts.append(
-                _failed_mutation_retry_message(failed_mutations)
+                _failed_mutation_retry_message(failed_mutations, shell_wire=shell_recovery)
             )
         retry_messages.extend(
             [
-                {"role": "assistant", "content": response},
+                {"role": "assistant", "content": response_history},
                 {"role": "user", "content": host_message("\n\n".join(recovery_parts))},
             ]
         )
-        current_request = replace(current_request, messages=retry_messages)
+        current_request = replace(current_request, messages=retry_messages,
+                                  require_shell_action=shell_recovery and (mutation_missing or bool(failed_mutations)))
 
 
 def install_completion_guard(

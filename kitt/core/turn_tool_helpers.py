@@ -319,6 +319,22 @@ def _shell_script_from_args(tool_args: object) -> str | None:
     return None
 
 
+def _shell_streams_empty(output: object) -> bool:
+    """Check actual process streams (not merely a zero shell status)."""
+    if not isinstance(output, str) or len(output) > 4096:
+        return False
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return not output.strip()
+    return (
+        isinstance(data, dict)
+        and data.get("stdout") == ""
+        and data.get("stderr") == ""
+        and data.get("truncated") is False
+    )
+
+
 def _is_environment_discovery(operation: str, tool_args: object) -> bool:
     """Count environment probes, not Git mutations or productive commands."""
     if operation in {"repo.list", "repo.context_map", "project.probe_env"}:
@@ -755,10 +771,14 @@ def _tool_feedback_suffix(
     *,
     shell_wire: bool = False,
     remaining_model_calls: int | None = None,
+    compact_shell: bool = False,
 ) -> str:
     """Avoid replaying generic completion instructions after every tool call."""
     parts: list[str] = []
-    if shell_wire and discovery_streak >= 3:
+    if shell_wire and compact_shell and discovery_streak >= 3:
+        parts.append("\n[KITT DISCOVERY CHECKPOINT] Use existing evidence; edit or verify now. "
+                     "Do not repeat unchanged reads.")
+    elif shell_wire and discovery_streak >= 3:
         parts.append(
             '\n[KITT DISCOVERY CHECKPOINT] Reuse previous host receipts. '
             'Use small targeted reads (1-2 files or sed -n A,Bp <file>) to avoid truncation, '
@@ -779,7 +799,9 @@ def _tool_feedback_suffix(
 
     if remaining_model_calls is not None:
         if remaining_model_calls <= 1:
-            if shell_wire:
+            if shell_wire and compact_shell:
+                parts.append("\n[KITT TURN BUDGET: last model call. Apply the pending change or report the real blocker.]")
+            elif shell_wire:
                 parts.append(
                     '\n[KITT TURN BUDGET: FINAL model call for this turn. '
                     'Apply the pending change or return {"type":"final","content":"summary"} with verified progress and any remaining work.]'

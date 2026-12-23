@@ -16,6 +16,8 @@ class ExecutionRequest:
     agent_role: str | None = None
     loop_action_budget: int = 4
     context_envelope: dict | None = None
+    require_shell_action: bool = False
+    tiny_repair_used: bool = False
 
     def serialized_tool_definitions(self) -> str:
         """Return JSON-encoded tool definitions, cached for the current list identity."""

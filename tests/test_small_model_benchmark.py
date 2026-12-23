@@ -10,6 +10,16 @@ from benchmarks import small_model_e2e as bench
 from kitt.domain.entities import ModelProfile
 
 
+def successful_effects(fixture):
+    # Only report fixtures in transport-level tests; real source correctness
+    # is independently exercised by the unittest-based fixture tests below.
+    return {
+        "unchanged_layout": True,
+        "files": {name: text + "\n" for name, text in fixture.items()
+                  if not name.startswith("test_")},
+    }
+
+
 @pytest.mark.parametrize("endpoint", [
     "http://10.0.0.42:8080/v1",
     "http://localhost:8080/v1",
@@ -58,7 +68,9 @@ def test_benchmark_reports_a_mixed_run_using_the_exact_model(tmp_path, monkeypat
             fallback = bench.LLMClient(ModelProfile(backend="local", model="fallback"))
             with fallback, pytest.raises(RuntimeError, match="off-profile"):
                 list(fallback.chat_stream([{"role": "user", "content": "test"}]))
+        assert verify_before_final
         return dict(
+            **successful_effects(fixture),
             validation_ok=True, validation_strong_network_isolated=True,
             model_calls=1, duration_ms=1, measured_prompt_tokens=10,
             measured_completion_tokens=1, unchanged_tests=True, terminal_event="TurnCompleted",
@@ -89,6 +101,10 @@ def test_benchmark_reports_a_mixed_run_using_the_exact_model(tmp_path, monkeypat
     assert report["request_timeout_s"] == 120
     first = report["scenarios"][0]
     assert first["model_timeline"][0]["status"] == "complete"
+    assert first["source_effects"] == {"calc.py": "changed"}
+    assert first["verify_before_final"] is True
+    assert first["model_timeline"][0]["response"]["response_ordinal"] == 1
+    assert "reply" not in output.read_text()
     assert first["model_timeline"][0]["gap_before_ms"] is None
     assert first["wire_http_requests"] == 2  # Includes local /props probe.
     assert first["terminal_error"].endswith("\nTool timeout") and "VerySecret" not in first["terminal_error"]
@@ -204,7 +220,9 @@ def test_native_benchmark_uses_full_chat_shell_grammar_and_measured_usage(monkey
         assert str(chunks[0]) == "pwd"
         assert len(usage) == 1 and usage[0]["finish_reason"] == "stop"
         assert usage[0]["timings"]["predicted_per_second"] == 42
+        assert verify_before_final
         return dict(
+            **successful_effects(fixture),
             validation_ok=True, model_calls=1, duration_ms=1,
             complete_measured_usage=True, validation_strong_network_isolated=True,
             measured_prompt_tokens=usage[0]["prompt_tokens"],
@@ -223,6 +241,10 @@ def test_native_benchmark_uses_full_chat_shell_grammar_and_measured_usage(monkey
     ]
     assert report["scenarios"][0]["measured_prompt_tokens"] == 20
     assert report["scenarios"][0]["measured_completion_tokens"] == 2
+    details = report["scenarios"][0]["model_timeline"][0]["response"]
+    assert details["adapter_type"] == "shell"
+    assert details["literal_preview"] == "pwd"
+    assert details["finish_reason"] == "stop"
 
 
 @pytest.mark.parametrize("field,value", [
@@ -291,7 +313,8 @@ def test_model_timeline_reports_host_gap_between_completed_calls(monkeypatch):
         assert client.chat([{"role":"user","content":"test"}]) == "reply"
         time.sleep(0.03)  # Host work between provider invocations.
         assert client.chat([{"role":"user","content":"test"}]) == "reply"
-        return dict(validation_ok=True, validation_strong_network_isolated=True,
+        return dict(**successful_effects(fixture),
+                    validation_ok=True, validation_strong_network_isolated=True,
                     model_calls=2, duration_ms=45, measured_prompt_tokens=10,
                     measured_completion_tokens=2, unchanged_tests=True,
                     terminal_event="TurnCompleted", completion_validation_runs=0, fixture_sha256="hash")
@@ -305,3 +328,61 @@ def test_model_timeline_reports_host_gap_between_completed_calls(monkeypatch):
     assert timeline[1]["gap_before_ms"] >= 25
     assert all(item["status"] == "complete" for item in timeline)
     assert timeline[1]["start_ms"] > timeline[0]["start_ms"]
+    assert [item["response"]["response_ordinal"] for item in timeline] == [1, 1]
+
+
+@pytest.mark.parametrize("content", [
+    "cat", "cat calc.py", "script", "ls -la",
+])
+def test_response_summary_previews_only_safe_fixture_literals(content):
+    raw = json.dumps({"type": "shell", "content": content})
+    details = bench.response_summary(raw, bench.SCENARIOS["edit"].fixture, "shell")
+    assert details["envelope"] == "shell"
+    assert details["literal_preview"] == content
+
+
+@pytest.mark.parametrize("raw", [
+    json.dumps({"type": "shell", "content": "cat /home/private/source.py"}),
+    json.dumps({"type": "shell", "content": "echo secret=VerySecret"}),
+    json.dumps({"type": "final", "content": "a raw private value"}),
+    "arbitrary malformed private text",
+])
+def test_response_summary_does_not_store_arbitrary_model_text(raw):
+    details = bench.response_summary(raw, bench.SCENARIOS["edit"].fixture, "shell")
+    assert "literal_preview" not in details
+    for value in ("private", "VerySecret", "arbitrary"):
+        assert value not in json.dumps(details)
+
+
+@pytest.mark.parametrize("files,layout", [
+    ({"calc.py": bench.SCENARIOS["edit"].fixture["calc.py"]}, True),
+    ({"calc.py": "modified"}, False),
+    ({}, True),
+])
+def test_benchmark_cannot_pass_without_verified_source_effect(monkeypatch, files, layout):
+    def wire(request, **kwargs):
+        if request.get_method() == "GET":
+            return io.BytesIO(b'{"data":[{"id":"small-model"}]}')
+        result = {"choices": [{"delta":{"content":"reply"}, "finish_reason":"stop"}]}
+        return io.BytesIO(b"data: " + json.dumps(result).encode() + b"\n\ndata: [DONE]\n\n")
+
+    def trial(client, fixture, prompt, harness, *, verify_before_final):
+        assert client.chat([{"role":"user","content":"test"}]) == "reply"
+        return dict(validation_ok=True, validation_strong_network_isolated=True,
+                    model_calls=1, duration_ms=5, measured_prompt_tokens=10,
+                    measured_completion_tokens=2, unchanged_tests=True,
+                    terminal_event="TurnCompleted", completion_validation_runs=1,
+                    fixture_sha256="hash", files=files, unchanged_layout=layout)
+
+    monkeypatch.setattr(bench, "secure_urlopen", wire)
+    monkeypatch.setattr(bench, "run_coding_trial", trial)
+    report = bench.run("http://127.0.0.1:8080/v1", "small-model", 8192, "edit")
+    assert not report["passed"]
+    assert not report["scenarios"][0]["passed"]
+
+
+def test_response_summary_keeps_typed_final_opaque():
+    raw = json.dumps({"type": "shell", "content": "cat calc.py"})
+    details = bench.response_summary(raw, bench.SCENARIOS["edit"].fixture, "final")
+    assert details == {"adapter_type": "final", "envelope": "not_applicable",
+                       "content_chars": len(raw)}

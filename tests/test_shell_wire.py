@@ -72,7 +72,7 @@ def shell_execution(monkeypatch):
     monkeypatch.setattr(PolicyEngine, "__init__", autonomous_policy)
 
 
-def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read data.txt.", completion_check=None, command=None):
+def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read data.txt.", completion_check=None, command=None, small_model=False, install_guard=False):
     from kitt.history.service import HistoryService
 
     history = HistoryService(str(root), db=ledger.db, persistence_enabled=False) if ledger is not None else None
@@ -86,6 +86,8 @@ def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read 
     try:
         for profile in processor.router.config.profiles.values():
             profile.wire_format = client.profile.wire_format
+            if small_model:
+                profile.tier = "tiny"
             if profile.wire_format == "shell":
                 profile.backend = "rustingstrata"
                 profile.supports_grammar = True
@@ -94,6 +96,9 @@ def run_turn(root, client, *, ledger=None, conversation_id="conv", prompt="Read 
             from kitt.core.agent_runtime import install_agent_engineering
 
             install_agent_engineering(processor, processor.registry)
+        if install_guard:
+            from kitt.core.completion_guard import install_completion_guard
+            install_completion_guard(processor, processor.registry)
         if completion_check is not None:
             processor._host_completion_check = completion_check
         run_command = command or TurnCommand(conversation_id, prompt, turn_id="fixture-turn", no_history=True)
@@ -423,7 +428,14 @@ def test_shell_small_local_guidance_and_discovery_checkpoint(tmp_path):
         processor.registry.close()
     live_messages = "\n".join(m["content"] for m in client.requests[0][0])
     assert '{"actions":' not in live_messages
-    assert '{"type":"final","content":"summary"}' in live_messages
+    prefix = client.requests[0][1]["system_prompt"]
+    assert shell_contract(compact=True) in prefix
+    assert '{"type":"final","content":"summary"}' not in live_messages
+    assert 'git status --short' not in live_messages
+    assert '"content":"hello\\n"' in live_messages
+    assert '"content_hash":' not in live_messages
+    assert '"trust":"WORKSPACE_DATA"' in live_messages
+    assert len(shell_contract(compact=True)) < len(shell_contract())
 
     from kitt.core.turn_tool_helpers import _tool_feedback_suffix
 
@@ -525,3 +537,205 @@ def test_contract_shell_stops_after_the_first_unchanged_probe_in_a_new_turn(tmp_
     events = run_turn(tmp_path, fresh, command=cmd)
     assert len(fresh.requests) == 2
     assert not any(isinstance(event, TurnBlocked) for event in events)
+
+
+def test_small_shell_rejects_read_only_completion_for_mutation(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnBlocked
+
+    (tmp_path / "data.txt").write_text("original")
+    client = Client([ShellResponse("cat"), ShellResponse('final_response "Done."')] +
+                    [ShellResponse('final_response "Done."')] * 4)
+    events = run_turn(tmp_path, client, prompt="Modify the file data.txt to contain updated.", small_model=True)
+    assert (tmp_path / "data.txt").read_text() == "original"
+    assert isinstance(events[-1], TurnBlocked)
+    assert "[KITT READ TARGET MISSING]" in str(client.requests[1][0])
+    assert "[KITT COMPLETION BLOCKED]" in str(client.requests[2][0])
+    assert "Done." not in "".join(e.delta for e in events if isinstance(e, TextDelta))
+    assert len(client.requests) == 4
+
+
+def test_small_shell_recovers_from_premature_completion(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnCompleted
+
+    path = tmp_path / "data.txt"
+    path.write_text("original")
+    client = Client([
+        ShellResponse("cat data.txt"),
+        ShellResponse('final_response "Done."'),
+        ShellResponse("printf updated > data.txt"),
+        ShellResponse('final_response "Updated."'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Modify the file data.txt to contain updated.", small_model=True)
+    assert isinstance(events[-1], TurnCompleted)
+    assert path.read_text() == "updated"
+    assert len(client.requests) == 4
+
+
+def test_small_shell_trusted_completion_check_can_accept_no_change(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnCompleted
+
+    path = tmp_path / "data.txt"
+    path.write_text("updated")
+    client = Client([ShellResponse('final_response "Already correct."')])
+    events = run_turn(tmp_path, client, prompt="Modify the file data.txt to contain updated.",
+                      completion_check=lambda _cmd: None if path.read_text() == "updated" else "wrong", small_model=True)
+    assert isinstance(events[-1], TurnCompleted)
+    assert len(client.requests) == 1
+
+
+def test_small_shell_retries_empty_final_response(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnCompleted
+
+    client = Client([
+        ShellResponse('{"type":"final","content":""}'),
+        ShellResponse('{"type":"final","content":"Answer."}'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Answer directly.", small_model=True)
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].response == "Answer."
+    assert "final answer was empty" in str(client.requests[1][0])
+    assert len(client.requests) == 2
+
+
+def test_small_shell_outer_guard_accepts_observed_target_change(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnCompleted
+
+    path = tmp_path / "data.txt"
+    path.write_text("original")
+    client = Client([
+        ShellResponse("printf updated > data.txt"),
+        ShellResponse('final_response "Updated."'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Modify the file data.txt to contain updated.",
+                      small_model=True, install_guard=True)
+    assert path.read_text() == "updated"
+    assert isinstance(events[-1], TurnCompleted)
+    assert "".join(e.delta for e in events if isinstance(e, TextDelta)) == "Updated."
+    assert len(client.requests) == 2
+
+
+def test_small_shell_outer_guard_does_not_certify_unrelated_shell_effect(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnCompleted
+
+    path = tmp_path / "data.txt"
+    path.write_text("original")
+    client = Client([
+        ShellResponse("printf unrelated > other.txt"),
+        ShellResponse('final_response "Updated."'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Modify the file data.txt to contain updated.",
+                      small_model=True, install_guard=True)
+    assert path.read_text() == "original"
+    assert (tmp_path / "other.txt").read_text() == "unrelated"
+    assert not any(isinstance(e, TurnCompleted) for e in events)
+    assert "Updated." not in "".join(e.delta for e in events if isinstance(e, TextDelta))
+    assert "[KITT EXECUTION REQUIRED]" in client.requests[2][0][-1]["content"]
+    assert "shell action" in client.requests[2][0][-1]["content"]
+    assert "repo.write_file" not in client.requests[2][0][-1]["content"]
+    assert any(message.get("content") == '{"type":"final","content":"Updated."}'
+               for message in client.requests[2][0] if message["role"] == "assistant")
+
+
+@pytest.mark.parametrize("required_type", ["shell", "replace"])
+def test_recovery_wire_narrows_type_without_changing_normal_contract(monkeypatch, required_type):
+    from kitt.domain.shell_facade import shell_envelope_schema
+
+    grammar = shell_grammar(required_type=required_type)
+    for candidate in ("shell", "final", "replace"):
+        raw = json.dumps({"type": candidate, "content": "corrected code"})
+        assert _Gbnf(grammar).match(raw) is (candidate == required_type)
+    assert shell_envelope_schema(required_type=required_type)["properties"]["type"]["enum"] == [required_type]
+    assert _Gbnf(shell_grammar()).match('{"type":"final","content":"OK"}')
+    captured = _capture_openai(monkeypatch, _sse(json.dumps({"type": required_type, "content": "corrected code"})))
+    request = LLMRequest(model="fixture", base_url="http://localhost:1234/v1", messages=[],
+                         tool_definitions=DEFS, structured_action=True, wire_format="shell",
+                         request_metadata={"shell_response_type": required_type})
+    assert isinstance(list(OpenAIChatAdapter().stream(request))[-1], ShellResponse)
+    assert captured["payload"]["grammar"] == grammar
+
+
+def test_tiny_single_file_repair_uses_host_hash_and_original_validation(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnCompleted
+
+    path = tmp_path / "calc.py"
+    before = "def add(a,b):\n    return a-b\n"
+    after = "def add(a,b):\n    return a+b\n"
+    path.write_text(before)
+    client = Client([
+        ShellResponse('final_response "The corrected expression is a+b."'),
+        ShellResponse(json.dumps({"type": "replace", "content": after})),
+        ShellResponse('final_response "Updated."'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Fix calc.py to add rather than subtract. Keep tests unchanged.",
+                      small_model=True, completion_check=lambda _: None if path.read_text() == after else "Expected addition")
+    assert isinstance(events[-1], TurnCompleted)
+    assert path.read_text() == after
+    assert len(client.requests) == 3
+    assert client.requests[1][1]["request_metadata"]["shell_response_type"] == "replace"
+    assert len(client.requests[1][0]) == 1 and "Expected addition" in client.requests[1][0][0]["content"]
+    assert "content_hash" not in client.requests[1][0][0]["content"]
+    assert "shell_response_type" not in client.requests[2][1]["request_metadata"]
+    writes = [event for event in events if isinstance(event, ToolStarted)]
+    assert len(writes) == 1
+    assert writes[0].args["operation"] == "repo.write_file"
+    assert writes[0].args["arguments"]["expected_content_hash"] == hashlib.sha256(before.encode()).hexdigest()
+
+
+def test_legacy_placeholder_is_never_run_as_tiny_workspace_edit(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnCompleted
+
+    path = tmp_path / "data.txt"
+    path.write_text("original")
+    client = Client([ShellResponse("script"), ShellResponse("printf updated > data.txt"),
+                     ShellResponse('final_response "Updated."')])
+    events = run_turn(tmp_path, client, prompt="Modify the file data.txt to contain updated.", small_model=True)
+    assert isinstance(events[-1], TurnCompleted)
+    assert path.read_text() == "updated"
+    assert not (tmp_path / "typescript").exists()
+    assert "bare placeholder" in str(client.requests[1][0])
+    assert len([e for e in events if isinstance(e, ToolStarted)]) == 1
+
+
+def test_tiny_repair_cannot_overwrite_concurrent_user_edit(tmp_path, shell_execution):
+    from kitt.core.turn_events import TurnCompleted
+
+    path = tmp_path / "calc.py"
+    path.write_text("def add(a,b):\n    return a-b\n")
+    user_edit = "# user edit\ndef add(a,b):\n    return a-b\n"
+    class ConcurrentClient(Client):
+        def chat_stream(self, messages, **kwargs):
+            if kwargs.get("request_metadata", {}).get("shell_response_type") == "replace":
+                path.write_text(user_edit)
+            yield from super().chat_stream(messages, **kwargs)
+    client = ConcurrentClient([
+        ShellResponse('final_response "Fixed."'),
+        ShellResponse('{"type":"replace","content":"def add(a,b): return a+b\\n"}'),
+        ShellResponse('final_response "Fixed."'),
+        ShellResponse('final_response "Fixed."'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Fix calc.py to add rather than subtract.", small_model=True,
+                      completion_check=lambda _: "Expected addition")
+    assert path.read_text() == user_edit
+    assert not any(isinstance(event, TurnCompleted) for event in events)
+    assert any(isinstance(event, ToolCompleted) and not event.success for event in events)
+    assert sum(kw.get("request_metadata", {}).get("shell_response_type") == "replace" for _, kw in client.requests) == 1
+
+
+def test_tiny_repair_schema_route_uses_host_selected_type(tmp_path, monkeypatch):
+    from kitt.adapters.providers.client import LLMClient
+    from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
+    monkeypatch.setenv("KITT_HOME", str(tmp_path / "private"))
+    ProviderEndpointTrustStore().trust("local", "http://127.0.0.1:1234/v1")
+    raw = '{"type":"replace","content":"pass"}'
+    captured = _capture_openai(monkeypatch, _sse(raw))
+    client = LLMClient(ModelProfile(backend="local", protocol="openai-compatible", base_url="http://127.0.0.1:1234/v1",
+                      model="fixture", supports_json=True, supports_grammar=False, context_window=4096,
+                      wire_format="shell"))
+    try:
+        messages = [{"role":"user","content":"Repair the selected file."}]
+        reply = list(client.chat_stream(messages, tool_definitions=DEFS,
+                                        request_metadata={"shell_response_type": "replace"}))
+        assert isinstance(reply[-1], ShellResponse)
+        assert captured["payload"]["response_format"]["json_schema"]["schema"]["properties"]["type"]["enum"] == ["replace"]
+    finally:
+        client.close()

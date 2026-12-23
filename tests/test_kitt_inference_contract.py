@@ -497,6 +497,8 @@ def test_c01_c02_c08_c09_c10_incremental_and_replay_vectors(tmp_path, monkeypatc
         assert len(usages) == 2
         assert usages[0]["inference_reused_messages"] == 0
         assert usages[1]["inference_reused_messages"] == 3
+        assert usages[0]["ttft_ms"] >= 0
+        assert usages[0]["finish_reason"] == "stop"
 
         # C02: drop stream before [DONE], replay once with same request_id & 1 inference + 1 usage
         state.drop_first_sse = True
@@ -516,6 +518,7 @@ def test_c01_c02_c08_c09_c10_incremental_and_replay_vectors(tmp_path, monkeypatc
         assert len(state.generate_calls) == 3  # server executed generation once despite replay
         assert len(usages) == 3
         assert usages[2]["inference_reused_messages"] == 5
+        assert "ttft_ms" not in usages[2]
 
         # Two workspaces isolate cursors cleanly
         r_ws_b = "".join(adapter.stream(_make_req(

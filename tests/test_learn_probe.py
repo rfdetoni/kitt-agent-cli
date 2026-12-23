@@ -228,7 +228,13 @@ def test_coding_probe_refuses_missing_strong_sandbox_before_model_calls(tmp_path
     assert not list((tmp_path / "private" / "workspaces").iterdir())
 
 
-def test_coding_trial_can_correct_failed_completion_within_original_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize("first_action,expected_feedback,expected_runs", [
+    ("cat > calc.py <<'EOF'\ndef add(a,b): return 0\nEOF", "AssertionError", 2),
+    ("cat calc.py", "AssertionError", 1),
+    ("rm calc.py", "fixture layout changed", 1),
+])
+def test_coding_trial_can_correct_failed_completion_within_original_budget(
+        tmp_path, monkeypatch, first_action, expected_feedback, expected_runs):
     import json
     from kitt.adapters.providers.retry import RetryConfig, RetryPolicy
     from kitt.composition.learn import run_coding_trial
@@ -271,12 +277,18 @@ def test_coding_trial_can_correct_failed_completion_within_original_budget(tmp_p
         def chat_stream(self, messages, **kwargs):
             self.calls += 1
             if self.calls == 1:
-                yield ShellResponse(json.dumps({"type": "shell", "content": "cat > calc.py <<'EOF'\ndef add(a,b): return 0\nEOF"}))
+                yield ShellResponse(json.dumps({"type": "shell", "content": first_action}))
             elif self.calls == 2:
                 yield ShellResponse(json.dumps({"type": "final", "content": "Done."}))
             elif self.calls == 3:
-                assert "AssertionError" in str(messages)
-                yield ShellResponse(json.dumps({"type": "shell", "content": "cat > calc.py <<'EOF'\ndef add(a,b): return a+b\nEOF"}))
+                assert expected_feedback in str(messages)
+                required_type = kwargs.get("request_metadata", {}).get("shell_response_type")
+                if first_action.startswith("rm "):
+                    assert required_type == "shell"
+                    yield ShellResponse(json.dumps({"type": "shell", "content": "cat > calc.py <<'EOF'\ndef add(a,b): return a+b\nEOF"}))
+                else:
+                    assert required_type == "replace"
+                    yield ShellResponse(json.dumps({"type": "replace", "content": "def add(a,b): return a+b\n"}))
             else:
                 yield ShellResponse(json.dumps({"type": "final", "content": "Verified."}))
 
@@ -285,7 +297,8 @@ def test_coding_trial_can_correct_failed_completion_within_original_budget(tmp_p
         "test_contract.py": "import unittest\nfrom calc import add\nclass Tests(unittest.TestCase):\n def test_add(self): self.assertEqual(add(2,3),5)\n",
     }, "Fix calc.py", "Read and fix arithmetic.", verify_before_final=True)
     assert result["validation_ok"], result
-    assert result["completion_validation_runs"] == 2
+    assert result["completion_validation_runs"] == expected_runs
+    assert result["completion_checks"] == 2
     assert result["model_calls"] == 4
     assert result["unchanged_tests"] and result["unchanged_layout"]
 

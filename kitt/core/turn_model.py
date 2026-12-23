@@ -254,6 +254,7 @@ class TurnModelMixin:
         tool_definitions: Optional[List[Dict[str, object]]] = None,
         loop_action_budget: int = 4,
         context_envelope: Optional[Dict[str, object]] = None,
+        shell_response_type: str | None = None,
     ):
         """Stream normal text while capturing <think>...</think> blocks and hiding exact tool-call envelopes."""
         conversation_id = str(conversation_id or "").strip()
@@ -479,6 +480,8 @@ class TurnModelMixin:
                 "projected_input_tokens": estimated_input or None,
                 "attempt_callback": _reserve_retry_attempt,
             }
+            if shell_response_type in ("shell", "replace") and not is_proxy:
+                kwargs["request_metadata"]["shell_response_type"] = shell_response_type
             if is_proxy:
                 kwargs["request_metadata"].update({
                     "max_upstream_attempts": attempt_grant,

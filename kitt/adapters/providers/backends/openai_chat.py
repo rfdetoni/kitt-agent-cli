@@ -397,15 +397,17 @@ class OpenAIChatAdapter:
                 raise ProviderContextOverflowError("Provider context overflow (OpenAI error: " + clean + ")")
             raise ProviderProtocolError("OpenAI error: " + clean)
 
-        if request.usage_callback is not None and (usage := _response_usage(body)):
-            request.usage_callback(usage)
-
         choices = body.get("choices", [])
-        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+        finish_reason = choice.get("finish_reason") if choice is not None else None
+        if request.usage_callback is not None and (usage := _response_usage(body)):
+            if isinstance(finish_reason, str):
+                usage["finish_reason"] = finish_reason if finish_reason in {
+                    "stop", "length", "max_tokens", "tool_calls", "content_filter", "function_call"
+                } else "other"
+            request.usage_callback(usage)
+        if choice is None:
             raise ProviderProtocolError("OpenAI response contained no choices")
-
-        choice = choices[0]
-        finish_reason = choice.get("finish_reason")
         if finish_reason and str(finish_reason).lower() in {"length", "max_tokens"}:
             raise ProviderOutputLimitError(
                 "OpenAI output stopped because the configured token limit was reached"
@@ -534,7 +536,7 @@ class OpenAIChatAdapter:
             else:
                 from kitt.domain.shell_facade import shell_grammar
 
-                payload["grammar"] = shell_grammar()
+                payload["grammar"] = shell_grammar(required_type=(request.request_metadata or {}).get("shell_response_type"))
         elif isinstance(request.response_schema, dict) and request.response_schema:
             payload["response_format"] = {
                 "type": "json_schema",
@@ -584,6 +586,7 @@ class OpenAIChatAdapter:
             return self._open_http(req, timeout=request.timeout_seconds)
 
         stream_complete = False
+        terminal_reason = None
         usage_state: dict = {}
         request_started = time.perf_counter() if request.usage_callback is not None else 0
         first_delta_ms = None
@@ -606,7 +609,7 @@ class OpenAIChatAdapter:
                         from kitt.domain.shell_facade import shell_grammar
 
                         compat_payload.pop("response_format", None)
-                        compat_payload["grammar"] = shell_grammar()
+                        compat_payload["grammar"] = shell_grammar(required_type=(request.request_metadata or {}).get("shell_response_type"))
                     elif request.wire_format == "shell":
                         compat_payload["response_format"] = {"type": "json_object"}
                     elif request.structured_action:
@@ -719,6 +722,10 @@ class OpenAIChatAdapter:
                     finish_reason = choice.get("finish_reason")
                     if finish_reason:
                         stream_complete = True
+                        if isinstance(finish_reason, str):
+                            terminal_reason = finish_reason if finish_reason in {
+                                "stop", "length", "max_tokens", "tool_calls", "content_filter", "function_call"
+                            } else "other"
                         output_limited = str(finish_reason).lower() in {"length", "max_tokens"}
                     delta = choice.get("delta", {})
                     if isinstance(delta, dict):
@@ -795,6 +802,8 @@ class OpenAIChatAdapter:
                 in_thinking = False
             if usage_state and request.usage_callback is not None:
                 usage_state["ttft_ms"] = first_delta_ms
+                if terminal_reason is not None:
+                    usage_state["finish_reason"] = terminal_reason
                 request.usage_callback(usage_state)
             if output_limited:
                 raise ProviderOutputLimitError(

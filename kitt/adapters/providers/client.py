@@ -1164,6 +1164,11 @@ class LLMClient:
         )
         if _structured_action and _action_route.schema is not None:
             response_schema = _action_route.schema
+            required_type = (request_metadata or {}).get("shell_response_type")
+            if _action_route.kind == "shell" and required_type in ("shell", "replace"):
+                from kitt.domain.shell_facade import shell_envelope_schema
+
+                response_schema = shell_envelope_schema(required_type=required_type)
         # Explicit caller value wins, then explicit profile config, then
         # the tier default: think=False on action rounds for discovered
         # hybrid models in tiny/small tiers (final no-tool synthesis

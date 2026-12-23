@@ -23,9 +23,15 @@ class ExecutionSlice:
     target_hints: tuple[str, ...] = ()
     reason: str = ""
 
-    def render(self, *, shell_wire: bool = False) -> str:
+    def render(self, *, shell_wire: bool = False, compact: bool = False) -> str:
         targets = ", ".join(self.target_hints) if self.target_hints else "workspace root and project manifests"
         milestones = " -> ".join(self.milestones)
+        if shell_wire and compact:
+            return (
+                f"Next targets: {targets}. Steps: {milestones}. "
+                "Use provided source directly; read missing targets before editing. "
+                "Make the smallest requested change, then verify. Change approach on failure."
+            )
         if shell_wire:
             return (
                 "[KITT EXECUTION SLICE: DISCOVERY]\n"
