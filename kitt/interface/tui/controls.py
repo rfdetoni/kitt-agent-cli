@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from kitt.domain.discovery import is_metadata_path
 from kitt.security.private_state import kitt_home
 
 from pathlib import Path
@@ -49,7 +50,10 @@ def build_controls(ui) -> None:
                 # 1. Files & Directories in workspace
                 try:
                     for path in Path(app.state.workspace_path).glob(prefix + "*"):
-                        name = str(path.relative_to(app.state.workspace_path)) + ("/" if path.is_dir() else "")
+                        relative = path.relative_to(app.state.workspace_path)
+                        if is_metadata_path(relative):
+                            continue
+                        name = str(relative) + ("/" if path.is_dir() else "")
                         yield Completion("@" + name, start_position=-len(word), display_meta="file")
                 except Exception:
                     pass

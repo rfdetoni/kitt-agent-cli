@@ -4,6 +4,7 @@ from __future__ import annotations
 import codecs
 import hashlib
 import http.client
+import ipaddress
 import json
 import random
 import secrets
@@ -33,7 +34,7 @@ from kitt.adapters.providers.http_security import (
     sanitize_remote_text,
     secure_urlopen,
 )
-from kitt.domain.local_model import reasoning_budget_for_effort
+from kitt.domain.local_model import is_lan_ip, reasoning_budget_for_effort
 from kitt.domain.providers import (
     FinalResponse,
     LLMRequest,
@@ -60,6 +61,10 @@ _DEFAULT_STATUS_TTL = 2.0
 _DEFAULT_BODY_CAP = 16 * 1024 * 1024
 _MAX_IN_FLIGHT_WAITS = 5
 _MAX_TRANSIENT_RETRIES = 2
+
+
+class InferenceMetadataError(ProviderProtocolError):
+    """A recognized KITT server supplied malformed or incompatible metadata."""
 
 
 def _is_uuid(value: Any) -> bool:
@@ -119,6 +124,7 @@ class InferenceProps:
     capabilities: Dict[str, Any]
     session_limits: Dict[str, int]
     fetched_at: float
+    state: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -294,7 +300,13 @@ class KittInferenceAdapter:
         ctx = self._ssl_context(origin, ca_file)
         started = self._clock()
         try:
-            with secure_urlopen(req, timeout=timeout, context=ctx) as resp:
+            host = urllib.parse.urlsplit(origin).hostname or ""
+            try:
+                private = ipaddress.ip_address(host).is_loopback or is_lan_ip(host)
+            except ValueError:
+                private = False
+            bounds = {"max_body_bytes": 1024 * 1024} if url.endswith(("/props", "/v1/status", "/v1/models")) else {}
+            with secure_urlopen(req, timeout=timeout, context=ctx, local_only=private, **bounds) as resp:
                 raw = resp.read().decode("utf-8", "replace")
                 latency_ms = max(0.0, (self._clock() - started) * 1000.0)
                 parsed = json.loads(raw) if raw.strip() else {}
@@ -384,12 +396,14 @@ class KittInferenceAdapter:
                 ca_file=ca_file,
                 origin=origin,
             )
-            if data.get("provider") != "kitt-inference" or data.get("api_version") != 1:
-                raise ProviderProtocolError("Incompatible /props contract: expected provider='kitt-inference' and api_version=1")
+            if data.get("provider") != "kitt-inference":
+                raise ProviderProtocolError("Incompatible /props contract: expected provider='kitt-inference'")
+            if type(data.get("api_version")) is not int or data["api_version"] != 1:
+                raise InferenceMetadataError("Incompatible KITT Inference /props API version; expected api_version=1")
             server_id = data.get("server_id")
             boot_id = data.get("boot_id")
             if not _is_uuid(server_id) or not _is_uuid(boot_id):
-                raise ProviderProtocolError("KITT Inference /props missing valid server_id/boot_id UUIDs")
+                raise InferenceMetadataError("KITT Inference /props missing valid server_id/boot_id UUIDs")
             server_id = str(server_id).strip()
             boot_id = str(boot_id).strip()
             if expected_server_id and server_id != expected_server_id:
@@ -398,15 +412,15 @@ class KittInferenceAdapter:
                 )
             protocols_raw = data.get("session_protocols")
             if not isinstance(protocols_raw, list) or not all(isinstance(p, str) for p in protocols_raw):
-                raise ProviderProtocolError("KITT Inference /props missing valid session_protocols")
+                raise InferenceMetadataError("KITT Inference /props missing valid session_protocols")
             caps = _normalize_capabilities(data.get("capabilities"))
             if caps is None:
-                raise ProviderProtocolError("KITT Inference /props missing valid capabilities")
+                raise InferenceMetadataError("KITT Inference /props missing valid capabilities")
             limits_raw = data.get("session_limits")
             if limits_raw is None:
                 limits_raw = {}
             elif not isinstance(limits_raw, dict):
-                raise ProviderProtocolError("KITT Inference /props has invalid session_limits")
+                raise InferenceMetadataError("KITT Inference /props has invalid session_limits")
             limits: Dict[str, int] = {}
             for key in ("max_body_bytes", "max_messages", "max_output_tokens", "ttl_seconds", "max_replay_bytes"):
                 val = _positive_int(limits_raw.get(key))
@@ -429,6 +443,8 @@ class KittInferenceAdapter:
                 capabilities=caps,
                 session_limits=limits,
                 fetched_at=self._clock(),
+                state=(data["state"] if isinstance(data.get("state"), str) else
+                       "invalid" if "state" in data else None),
             )
             with self._lock:
                 prev = self._props_cache.get(origin)
@@ -440,6 +456,30 @@ class KittInferenceAdapter:
             return props
 
         return self._coalesced((origin, "props"), _fetch)
+
+    def allocated_context(self, props: InferenceProps, model: str, *, api_key: Optional[str] = None,
+                          timeout: float = 0.75, ca_file: Optional[str] = None,
+                          expected_server_id: Optional[str] = None) -> int:
+        """Only an exact loaded alias in one server epoch owns its allocated context."""
+        if props.loaded_model != model:
+            raise ProviderProtocolError("KITT Inference selected alias is not loaded; select the exact ready model.")
+        state = props.state
+        if state is None:
+            # Older v1 servers did not include readiness in /props. Confirm
+            # status in the same boot epoch, not a model listing/catalog limit.
+            status = self.probe_status(
+                props.origin, api_key=api_key, timeout=timeout, ca_file=ca_file,
+                expected_server_id=expected_server_id, force=True,
+            )
+            if status.server_id != props.server_id or status.boot_id != props.boot_id:
+                raise ProviderProtocolError("KITT Inference changed identity during context discovery.")
+            state = status.status
+        if state not in {"ready", "busy"}:
+            raise ProviderProtocolError("KITT Inference model is not ready; context capacity unavailable.")
+        if props.context_window is None or props.context_window > 16 * 1024 * 1024:
+            raise ProviderProtocolError("KITT Inference did not report a valid per-slot context capacity.")
+        return props.context_window
+
 
     def probe_models(
         self,
@@ -485,10 +525,8 @@ class KittInferenceAdapter:
                 mid = item["id"].strip()
                 item_caps = _normalize_capabilities(item.get("capabilities")) or {}
                 merged_caps = {**props.capabilities, **item_caps}
-                ctx = _positive_int(item.get("context_window"))
-                if ctx is None and props.loaded_model == mid:
-                    ctx = props.context_window
-                loaded = bool(item.get("loaded", props.loaded_model == mid))
+                loaded = item.get("loaded", props.loaded_model == mid) is True and props.loaded_model == mid
+                ctx = props.context_window if loaded else None
                 fp = item.get("model_fingerprint")
                 if fp is None and props.loaded_model == mid:
                     fp = props.model_fingerprint

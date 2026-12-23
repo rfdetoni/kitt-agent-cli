@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Sequence
 
+from kitt.domain.discovery import is_metadata_path
 from kitt.context.candidates import ContextCandidate
 from kitt.context.query_plan import QueryPlan
 from kitt.native.bridge import NativeCodeEngine
@@ -14,7 +15,7 @@ from kitt.native.bridge import NativeCodeEngine
 
 def _ignored_context_path(path: str) -> bool:
     candidate = Path(path.replace("\\", "/"))
-    return candidate.suffix.lower() == ".log" or ".kitt" in candidate.parts
+    return candidate.suffix.lower() == ".log" or is_metadata_path(candidate)
 
 
 class NativeLexicalRetriever:

@@ -253,6 +253,9 @@ class ModelProfile:
     tier: Optional[str] = None  # tiny/small/medium capability, independent of allocation
     action_rounds_think_off: Optional[bool] = None
     trust_local_network: bool = False
+    # None migrates legacy profiles conservatively; False pins the numeric
+    # user cap even when a selected server reports more allocated context.
+    auto_context: Optional[bool] = None
 
 
 @dataclass

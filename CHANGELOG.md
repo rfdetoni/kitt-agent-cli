@@ -1,8 +1,14 @@
+# Changelog — K.I.T.T. Agent CLI
+
+## 2.9.8 — negotiated inference context and private repository metadata
+
+- Refresh the actual allocated context of the selected ready KITT Inference alias on trusted literal loopback/private endpoints before turn budgeting, including custom OpenAI-compatible profiles; never use a catalog or training limit as server capacity.
+- Persist `auto_context` and retain explicit numeric caps when disabled; legacy generated presets migrate to the live allocation. Keep existing bounded retrieval and output policies.
+- Exclude private KITT metadata directories and router files from automatic repository discovery, search, indexing, and prompt context, with a migration that removes stale indexed entries; preserve explicit authorized access.
+
 ## 2.9.7 — avoid duplicate plan completion retries
 
 - Plan-only turns no longer require future files or validation receipts to exist before returning the plan. Preserve native tool policy and the outer contract planner structural verification; execution turns retain their completion gates.
-
-# Changelog — K.I.T.T. Agent CLI
 
 ## 2.9.6 — selective verified rescue and outcome throughput
 

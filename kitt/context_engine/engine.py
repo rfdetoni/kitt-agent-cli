@@ -12,6 +12,7 @@ from kitt.context.query_plan import QueryPlan, QueryPlanner
 from kitt.context.retrieval import HybridRetrievalPipeline
 from kitt.context.rag.config import RagConfig
 from kitt.context_engine.parser import SymbolParser
+from kitt.domain.discovery import is_metadata_path
 from kitt.domain.entities import ContextBlock, TaskFocus
 from kitt.index.repository import RepositoryIndex, TARGETED_REFRESH_PENDING
 
@@ -84,7 +85,8 @@ class ContextEngine:
             if not path:
                 continue
             relative = PurePosixPath(str(path).replace("\\", "/"))
-            if not relative.is_absolute() and ".." not in relative.parts and relative.parts:
+            if (not relative.is_absolute() and ".." not in relative.parts and relative.parts
+                    and not is_metadata_path(relative)):
                 normalized.add(relative.as_posix())
         if not normalized:
             return
@@ -232,7 +234,7 @@ class ContextEngine:
         root_path = Path(root_dir).resolve()
         index = self._ensure_index(root_path)
         plan = query_plan or QueryPlanner.plan(task_description, token_budget=max_tokens)
-        working_set = list(working_set_paths or [])
+        working_set = [path for path in (working_set_paths or []) if not is_metadata_path(path)]
         bootstrap_paths = list(dict.fromkeys([*plan.exact_paths, *working_set]))
 
         stats = self._refresh_index(bootstrap_paths)

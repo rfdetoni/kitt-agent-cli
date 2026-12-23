@@ -8,6 +8,7 @@ from bisect import bisect_right
 from itertools import islice
 from typing import Any, Dict
 
+from kitt.domain.discovery import is_metadata_path
 from kitt.security.workspace_fs import DEFAULT_MAX_FILE_BYTES, WorkspaceFileSystem
 from kitt.security.workspace_scope import WorkspaceScopeRequired
 from kitt.tools.handlers import ToolContext
@@ -150,11 +151,16 @@ class ListFilesHandler:
             # then filter a fixed prefix: that can miss an allowed file after
             # the scan cap and can leak work proportional to unrelated entries.
             path_scoped = security is not None and security.is_path_scoped
+            explicit_metadata = is_metadata_path(relative_dir)
+
+            def discover(path):
+                return explicit_metadata or not is_metadata_path(path)
+
             if path_scoped and not security.allows_path(relative_dir):
                 visible: list[str] = []
                 for scope in sorted(security.path_scope or (), key=str.casefold):
                     parent = scope.rsplit("/", 1)[0] if "/" in scope else "."
-                    if parent != relative_dir:
+                    if parent != relative_dir or not discover(scope):
                         continue
                     try:
                         if fs.exists_regular(scope):
@@ -164,7 +170,7 @@ class ListFilesHandler:
                 scan_saturated = False
             else:
                 scan_limit = min(500, limit + 1)
-                scanned = fs.list_regular_files(rel, limit=scan_limit)
+                scanned = fs.list_regular_files(rel, limit=scan_limit, path_allowed=discover)
                 visible = []
                 for item in scanned:
                     try:

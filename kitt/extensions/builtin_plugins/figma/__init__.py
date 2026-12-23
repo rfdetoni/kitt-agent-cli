@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qs, quote, urlsplit
 
+from kitt.domain.discovery import is_metadata_path
+
 FIGMA_DESKTOP_MCP_URL = "http://127.0.0.1:3845/mcp"
 FIGMA_REMOTE_MCP_URL = "https://mcp.figma.com/mcp"
 
@@ -99,8 +101,10 @@ def _workspace_links(root: Path, limit: int = 32) -> list[dict]:
     seen: set[tuple[str, str | None]] = set()
     scanned = 0
     for current, dirs, names in os.walk(root):
-        dirs[:] = [name for name in dirs if name not in _IGNORED_DIRS]
+        dirs[:] = [name for name in dirs if name not in _IGNORED_DIRS and not is_metadata_path(name)]
         for name in names:
+            if is_metadata_path(name):
+                continue
             path = Path(current) / name
             if path.suffix.lower() not in _SCAN_SUFFIXES:
                 continue

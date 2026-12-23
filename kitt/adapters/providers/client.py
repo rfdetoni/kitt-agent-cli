@@ -404,6 +404,83 @@ class LLMClient:
         )
 
     @staticmethod
+    def discover_inference_context(profile, *, client=None):
+        """Negotiate only KITT Inference's actual context on a trusted private origin.
+
+        A generic OpenAI-compatible provider may point to KITT Inference. Probe
+        only the explicitly selected endpoint, with its existing credentials;
+        never expand another service's context from catalog or model-name hints.
+        """
+        import ipaddress
+        from kitt.adapters.providers.backends.kitt_inference import InferenceMetadataError, KittInferenceAdapter
+        from kitt.domain.local_model import apply_allocated_context, is_lan_ip
+
+        backend = str(profile.backend or "").strip().lower()
+        protocol = str(profile.protocol or "").strip().lower()
+        native = backend == "kitt-inference" and protocol in {"", "kitt-inference"}
+        generic = protocol in {"openai-compatible", "openai-chat-completions"}
+        if not (native or generic) or "proxy" in backend:
+            return profile
+        try:
+            endpoint = urllib.parse.urlsplit(profile.base_url or "")
+            host = endpoint.hostname or ""
+            if "%" in host:
+                return profile
+            ip = ipaddress.ip_address(host)
+            if (endpoint.scheme not in {"http", "https"} or endpoint.username is not None
+                    or endpoint.password is not None or endpoint.query or endpoint.fragment
+                    or endpoint.path.rstrip("/") not in {"", "/v1", "/v1/chat/completions", "/chat/completions"}
+                    or not (ip.is_loopback or is_lan_ip(str(ip)))):
+                return profile
+            origin = urllib.parse.urlunsplit((endpoint.scheme, endpoint.netloc, "", "", ""))
+            # Check the normalized origin and accepted port before any I/O.
+            if endpoint.port is not None and not 0 < endpoint.port <= 65535:
+                return profile
+        except ValueError:
+            return profile
+        policy = getattr(client, "endpoint_policy", None) or ProviderEndpointTrustStore()
+        if not policy.is_trusted(backend, profile.base_url):
+            return profile
+        auth = getattr(client, "auth_service", None) or ProviderAuthService()
+        api_key = resolve_endpoint_credential(
+            auth, backend, profile.base_url, credential_ref=profile.credential_ref,
+            raw_secret=profile.api_key, policy=policy,
+        )
+        registry = getattr(client, "registry", None) if native else None
+        adapter = registry.get_adapter_for_protocol("kitt-inference") if registry else KittInferenceAdapter()
+        expected_id = None
+        try:
+            ca_file, expected_id = adapter._resolve_server_meta(adapter.normalize_origin(origin))
+            props = adapter.probe_props(origin, api_key=api_key, timeout=0.75, ca_file=ca_file,
+                                        expected_server_id=expected_id, force=True)
+        except InferenceMetadataError:
+            raise
+        except ProviderError:
+            if native or expected_id:
+                raise
+            # A generic endpoint need not implement KITT /props. No new
+            # capability or context is inferred from an unsupported probe.
+            return profile
+        actual = adapter.allocated_context(props, profile.model, api_key=api_key,
+                                            timeout=0.75, ca_file=ca_file, expected_server_id=expected_id)
+        return apply_allocated_context(profile, actual)
+
+
+    @staticmethod
+    def _legacy_context_cap(profile, props):
+        """A compatibility probe may clamp, but never expand, an unknown alias."""
+        observed = props.context_window
+        known = profile.discovered_context_window
+        if not observed:
+            return known
+        if known:
+            return min(known, observed)
+        if props.model_id == profile.model or (
+                type(profile.context_window) is int and 0 < observed < profile.context_window):
+            return observed
+        return known
+
+    @staticmethod
     def discover_lan_profile(profile, *, api_key=None, policy=None):
         """Read bounded /props once per endpoint TTL, after user-local trust."""
         if not is_trusted_lan_profile(profile):
@@ -452,8 +529,9 @@ class LLMClient:
         if props is None:
             return profile
         return replace(profile, supports_json=True, supports_grammar=True,
-                       discovered_context_window=props.context_window or profile.discovered_context_window,
-                       quantization=props.quantization or profile.quantization)
+                       discovered_context_window=LLMClient._legacy_context_cap(profile, props),
+                       quantization=(props.quantization or profile.quantization
+                                     if props.model_id == profile.model else profile.quantization))
 
     def _conversation_key(self, session_key, request_metadata=None):
         scope = session_key or (request_metadata or {}).get("conversation_id")
@@ -1134,10 +1212,7 @@ class LLMClient:
                     self.profile,
                     supports_grammar=True,
                     supports_json=True,
-                    discovered_context_window=(
-                        _props.context_window
-                        or getattr(self.profile, "discovered_context_window", None)
-                    ),
+                    discovered_context_window=self._legacy_context_cap(self.profile, _props),
                     quantization=(
                         _props.quantization
                         or getattr(self.profile, "quantization", None)

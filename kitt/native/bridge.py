@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from . import fallback
+from kitt.domain.discovery import is_metadata_path
 from kitt.security.workspace_fs import WorkspaceFileSystem
 
 
@@ -38,9 +39,13 @@ class NativeCodeEngine:
     def _loads(value: Any) -> Any:
         return json.loads(value) if isinstance(value, str) else value
 
+    @staticmethod
+    def _metadata_free_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [row for row in rows if not is_metadata_path(row.get("path", ""))]
+
     def search(self, query: str, **kwargs: Any) -> dict[str, Any]:
         if self._native is not None:
-            return self._loads(
+            result = self._loads(
                 self._native.search(
                     query,
                     bool(kwargs.get("regex", False)),
@@ -51,11 +56,21 @@ class NativeCodeEngine:
                     int(kwargs.get("token_budget", 1200)),
                 )
             )
+            hits = result.get("hits", [])
+            visible = self._metadata_free_rows(hits)
+            if len(visible) != len(hits):
+                # Native versions predating this policy may have spent part
+                # of their bounded scan on runtime metadata. Do not claim
+                # full visible coverage or count the hidden matches.
+                result.update(hits=visible, matched_files=len({row["path"] for row in visible}),
+                              total_matches_seen=len(visible), omitted_matches=1,
+                              complete_file_scan=False, metadata_filtered=True)
+            return result
         return fallback.search(self.root, query, **kwargs)
 
     def find_symbols(self, query: str, limit: int = 50) -> list[dict[str, Any]]:
         if self._native is not None:
-            return self._loads(self._native.find_symbols(query, limit))
+            return self._metadata_free_rows(self._loads(self._native.find_symbols(query, limit)))
         return fallback.find_symbols(self.root, query, limit)
 
     def read_symbol(self, symbol_id: str) -> dict[str, Any] | None:
@@ -81,12 +96,18 @@ class NativeCodeEngine:
 
     def references(self, symbol_id: str, limit: int = 100) -> list[dict[str, Any]]:
         if self._native is not None:
-            return self._loads(self._native.references(symbol_id, limit))
+            return self._metadata_free_rows(self._loads(self._native.references(symbol_id, limit)))
         return fallback.references(self.root, symbol_id, limit)
 
     def dependency_edges(self, max_symbols: int = 10000) -> dict[str, list[str]]:
         if self._native is not None:
-            return self._loads(self._native.dependency_edges(max_symbols))
+            edges = self._loads(self._native.dependency_edges(max_symbols))
+            return {
+                source: visible for source, targets in edges.items()
+                if not is_metadata_path(source.split("::", 1)[0])
+                and (visible := [target for target in targets
+                                 if not is_metadata_path(target.split("::", 1)[0])])
+            }
         return fallback.dependency_edges(self.root, max_symbols)
 
     def replace_symbol(
@@ -160,7 +181,17 @@ class NativeCodeEngine:
     ) -> dict[str, Any]:
         if self._native is None:
             raise RuntimeError("native workspace listing is unavailable")
-        return self._loads(self._native.list_files(path, limit, token_budget))
+        result = self._loads(self._native.list_files(path, limit, token_budget))
+        if not is_metadata_path(path):
+            for name in ("entries", "files"):
+                rows = result.get(name)
+                if isinstance(rows, list):
+                    visible = [row for row in rows if not is_metadata_path(
+                        row.get("path", "") if isinstance(row, dict) else row
+                    )]
+                    if len(visible) != len(rows):
+                        result.update({name: visible, "truncated": True, "metadata_filtered": True})
+        return result
 
     def compress_output(
         self,

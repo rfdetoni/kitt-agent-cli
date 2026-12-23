@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, Optional
 
 LOCAL_BACKENDS = frozenset({"ollama", "lmstudio", "llamacpp", "llama.cpp", "rustingstrata", "strata", "local", "localai", "vllm", "neuralsplice"})
@@ -185,6 +185,26 @@ def effective_context_window(profile: Any) -> int:
     if isinstance(discovered, int) and discovered > 0:
         return min(configured, discovered) if configured > 0 else discovered
     return configured
+
+
+def apply_allocated_context(profile: Any, actual: int):
+    """Use an exact live server receipt; preserve a discernible operator cap.
+
+    The legacy 4096 preset and default 32768 window were normally generated;
+    so was a value matching prior discovery. Other legacy numeric values
+    remain capped, and an explicit auto_context=False always wins.
+    """
+    from kitt.domain.entities import DEFAULT_CONTEXT_WINDOW
+
+    if type(actual) is not int or actual <= 0:
+        raise ValueError("Allocated context must be a positive integer")
+    configured = profile.context_window
+    automatic = getattr(profile, "auto_context", None)
+    if type(automatic) is not bool:
+        automatic = (configured in (None, 0, 4096, DEFAULT_CONTEXT_WINDOW)
+                     or configured == getattr(profile, "discovered_context_window", None))
+    return replace(profile, context_window=actual if automatic else configured,
+                   discovered_context_window=actual, auto_context=automatic)
 
 
 def effective_max_output_tokens(profile: Any, intent: str = "") -> int:

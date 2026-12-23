@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shlex
 from contextlib import ExitStack
@@ -17,6 +18,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from kitt.domain.discovery import is_metadata_path
 from kitt.context_filter.fallback import is_workspace_creation_request
 from kitt.core.turn_events import ModelSelected, TextDelta, ToolCompleted, ToolStarted, TurnBlocked, TurnFailed
 from kitt.core.turn_tool_helpers import _goal_contract_uses_outer_verification
@@ -531,15 +533,15 @@ def _forward_progress_retry_message(stall: str, *, shell_wire: bool = False) -> 
 def _contains_source_file(root: Path, suffixes: tuple[str, ...]) -> bool:
     suffix_set = {suffix.lower() for suffix in suffixes}
     try:
-        for path in root.rglob("*"):
-            try:
-                relative = path.relative_to(root)
-            except ValueError:
-                continue
-            if any(part in _IGNORED_PROJECT_DIRS for part in relative.parts[:-1]):
-                continue
-            if path.is_file() and path.suffix.lower() in suffix_set:
-                return True
+        for current, dirs, files in os.walk(root, followlinks=False):
+            relative = Path(current).relative_to(root)
+            dirs[:] = [name for name in dirs if name not in _IGNORED_PROJECT_DIRS
+                       and not is_metadata_path(relative / name)]
+            for name in files:
+                if (not is_metadata_path(relative / name)
+                        and Path(name).suffix.lower() in suffix_set
+                        and (Path(current) / name).is_file()):
+                    return True
     except OSError:
         return False
     return False

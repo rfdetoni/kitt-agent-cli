@@ -6,6 +6,8 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from kitt.domain.discovery import is_metadata_path
+
 _STOP = {
     "the", "and", "for", "with", "from", "this", "that", "into", "when",
     "then", "uma", "para", "com", "como", "este", "esta", "isso", "que",
@@ -78,6 +80,8 @@ class ContextMapBuilder:
                     security_context.assert_path_allowed(path)
                 except PermissionError:
                     continue
+            if is_metadata_path(path.strip('"')):
+                continue
             changed.append(path)
             if len(changed) >= 64:
                 break
@@ -116,7 +120,7 @@ class ContextMapBuilder:
             rows = self.index.search_text(term, limit=24)
             for rank, row in enumerate(rows):
                 path = str(row.get("path") or "")
-                if not path:
+                if not path or is_metadata_path(path):
                     continue
                 if security_context is not None:
                     try:
@@ -140,7 +144,7 @@ class ContextMapBuilder:
                 symbols = []
             for rank, row in enumerate(symbols):
                 path = str(row.get("path") or "")
-                if not path:
+                if not path or is_metadata_path(path):
                     continue
                 if security_context is not None:
                     try:

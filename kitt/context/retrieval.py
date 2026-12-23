@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import List, Set
 
+from kitt.domain.discovery import is_metadata_path
 from kitt.context.candidates import ContextCandidate, ContextSelector
 from kitt.context.query_plan import QueryPlan, QueryPlanner
 from kitt.context.rag.config import RagConfig
@@ -111,7 +112,7 @@ class HybridRetrievalPipeline:
             explicit_files=explicit_files or (),
             token_budget=max_tokens,
         )
-        working_set_paths = set(working_set_paths or ())
+        working_set_paths = {path for path in (working_set_paths or ()) if not is_metadata_path(path)}
         mandatory = self._explicit_path_candidates(plan, max_tokens)
         sources: list[RankedSource] = []
 
@@ -932,7 +933,7 @@ class HybridRetrievalPipeline:
                 path = self.workspace_fs.relative(path)
             except PermissionError:
                 continue
-            if path != "." and not path.startswith(".kitt/"):
+            if path != "." and not is_metadata_path(path):
                 paths.append(path)
             if len(paths) >= limit:
                 break

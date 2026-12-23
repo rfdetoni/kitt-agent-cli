@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List
 
+from kitt.domain.discovery import is_metadata_path
 from kitt.domain.maven import MAVEN_CACHE_DIR
 from kitt.security.toolchain_profile import TOOLCHAIN_CACHE_DIR
 from kitt.security.workspace_fs import WorkspaceFileStat, WorkspaceFileSystem
@@ -27,7 +28,7 @@ MANIFEST_NAMES = {
 }
 MANIFEST_SUFFIXES = {".sln": "dotnet", ".csproj": "dotnet", ".fsproj": "dotnet"}
 IGNORED_DIRS = {
-    ".git", ".kitt", ".venv", "venv", "node_modules", "target", "build",
+    ".git", ".venv", "venv", "node_modules", "target", "build",
     "dist", "__pycache__", ".pytest_cache", MAVEN_CACHE_DIR, TOOLCHAIN_CACHE_DIR,
 }
 IGNORED_EXTS = {
@@ -67,7 +68,7 @@ class RepositoryScanner:
     def _is_ignored(self, rel_path: str) -> bool:
         path = Path(rel_path)
         parts = path.parts
-        if any(part in IGNORED_DIRS for part in parts):
+        if is_metadata_path(rel_path) or any(part in IGNORED_DIRS for part in parts):
             return True
         if _ATOMIC_WRITE_TEMP_RE.fullmatch(path.name):
             return True
@@ -90,7 +91,8 @@ class RepositoryScanner:
             if inside.returncode != 0 or inside.stdout.strip() != "true":
                 return None
             out = subprocess.check_output(
-                ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                 "--exclude=.kitt", "--exclude=.kitt-router.json"],
                 cwd=str(self.root_path),
                 stderr=subprocess.DEVNULL,
                 timeout=timeout,
@@ -104,7 +106,7 @@ class RepositoryScanner:
                     normalized = self.workspace_fs.relative(candidate)
                 except PermissionError:
                     continue
-                if normalized != ".":
+                if normalized != "." and not is_metadata_path(normalized):
                     result.append(normalized)
             return result
         except Exception:
@@ -189,9 +191,7 @@ class RepositoryScanner:
                         rel_dir = candidate.relative_to(self.root_path).as_posix()
                     except ValueError:
                         continue
-                    if not self.workspace_fs.is_safe_directory(rel_dir):
-                        continue
-                    if not self._is_ignored(rel_dir):
+                    if not self._is_ignored(rel_dir) and self.workspace_fs.is_safe_directory(rel_dir):
                         safe_dirs.append(directory)
                 dirs[:] = safe_dirs
 
@@ -315,9 +315,7 @@ class RepositoryScanner:
                     rel_dir = candidate.relative_to(self.root_path).as_posix()
                 except ValueError:
                     continue
-                if not self.workspace_fs.is_safe_directory(rel_dir):
-                    continue
-                if not self._is_ignored(rel_dir):
+                if not self._is_ignored(rel_dir) and self.workspace_fs.is_safe_directory(rel_dir):
                     safe_dirs.append(directory)
             dirs[:] = safe_dirs
 

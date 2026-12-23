@@ -16,6 +16,7 @@ from itertools import batched
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
+from kitt.domain.discovery import is_metadata_path
 from kitt.index.schema import INDEX_SCHEMA_SQL, setup_fts5_tables
 from kitt.index.scanner import RepositoryScanner
 from kitt.index.graph import RepositoryGraph
@@ -177,8 +178,32 @@ class RepositoryIndex:
                 self._conn.execute("INSERT OR IGNORE INTO index_meta (key, value) VALUES ('state', 'EMPTY')")
                 self._set_meta_locked("workspace_identity", hashlib.sha256(str(self.root_path).encode("utf-8")).hexdigest()[:16])
                 self._set_meta_locked("capabilities", json.dumps(self._capabilities(), sort_keys=True))
+                self._prune_metadata_locked()
                 self._ensure_fts_consistency_locked()
                 self._restore_graph_locked()
+
+    def _prune_metadata_locked(self) -> None:
+        migrated = self._conn.execute(
+            "SELECT value FROM index_meta WHERE key='metadata_discovery_version'"
+        ).fetchone()
+        if migrated is not None and migrated[0] == "1":
+            return
+        # Older releases could index the router profile via a full scan and
+        # any metadata via targeted refresh. Purge before exposing cached FTS,
+        # modules or graph, even if the next inventory is partial.
+        files = [row["file_id"] for row in self._conn.execute(
+            "SELECT file_id,path FROM files WHERE instr(lower(path), '.kitt') > 0"
+        ) if is_metadata_path(row["path"])]
+        modules = [row["module_id"] for row in self._conn.execute(
+            "SELECT module_id,root_path,manifest_path FROM modules "
+            "WHERE instr(lower(root_path), '.kitt') > 0 OR instr(lower(manifest_path), '.kitt') > 0"
+        ) if is_metadata_path(row["root_path"]) or is_metadata_path(row["manifest_path"])]
+        for file_id in files:
+            self._delete_file_locked(file_id)
+        self._conn.executemany("DELETE FROM modules WHERE module_id=?", [(item,) for item in modules])
+        if files or modules:
+            self._advance_generation_locked()
+        self._set_meta_locked("metadata_discovery_version", "1")
 
     def _capabilities(self) -> Dict[str, bool]:
         return {
@@ -543,6 +568,10 @@ class RepositoryIndex:
             removals = []
             for rel in batch:
                 row = previous.get(rel)
+                if is_metadata_path(rel):
+                    if row:
+                        removals.append(rel)
+                    continue
                 try:
                     stat = self.workspace_fs.stat_regular(rel)
                 except (FileNotFoundError, NotADirectoryError, IsADirectoryError, WorkspaceNonRegularFile, WorkspaceScopeRequired):

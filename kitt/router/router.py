@@ -32,7 +32,7 @@ _MAX_ROUTING = 128
 _PROFILE_FIELDS = {
     "wire_format",
     "backend", "model", "base_url", "api_key", "credential_ref", "protocol",
-    "context_window", "max_output_tokens", "temperature", "supports_tools",
+    "context_window", "auto_context", "max_output_tokens", "temperature", "supports_tools",
     "supports_json", "supports_grammar", "supports_prompt_cache", "keep_alive", "top_p", "repeat_penalty", "seed", "think", "discovered_context_window", "supports_thinking", "quantization", "request_timeout_seconds",
     "enforce_local_limits", "tier", "action_rounds_think_off", "trust_local_network",
 }
@@ -222,6 +222,7 @@ class TaskRouter:
                 think_off = item.get("action_rounds_think_off")
                 item["action_rounds_think_off"] = think_off if type(think_off) is bool else None
                 item["trust_local_network"] = item.get("trust_local_network") is True
+                item["auto_context"] = item.get("auto_context") if type(item.get("auto_context")) is bool else None
                 # Grammar promotion is a discovered capability; only a
                 # literal true in config may carry it.
                 item["supports_grammar"] = item.get("supports_grammar") is True
@@ -245,6 +246,7 @@ class TaskRouter:
                     "credential_ref": item.get("credential_ref"),
                     "protocol": item.get("protocol"),
                     "context_window": item.get("context_window"),
+                    "auto_context": item["auto_context"],
                     "max_output_tokens": item.get("max_output_tokens"),
                     "temperature": item.get("temperature"),
                     "supports_tools": item.get("supports_tools"),
@@ -331,6 +333,7 @@ class TaskRouter:
                 "credential_ref": credential_ref,
                 "protocol": profile.protocol,
                 "context_window": profile.context_window,
+                "auto_context": getattr(profile, "auto_context", None),
                 "max_output_tokens": profile.max_output_tokens,
                 "temperature": profile.temperature,
                 "supports_tools": profile.supports_tools,

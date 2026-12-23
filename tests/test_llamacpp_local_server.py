@@ -395,6 +395,16 @@ def test_client_promotes_generic_local_to_grammar(monkeypatch):
     assert request.context_window == 8192  # discovered n_ctx caps window
 
 
+def test_legacy_probe_does_not_raise_an_existing_allocated_context(monkeypatch):
+    profile = ModelProfile(
+        backend="local", model="qwen", protocol="openai-compatible",
+        base_url="http://localhost:8080/v1", supports_tools=False,
+        context_window=4096, discovered_context_window=4096, auto_context=True,
+    )
+    request = _client_request(monkeypatch, profile, PROPS)
+    assert request.context_window == 4096
+
+
 def test_client_no_promotion_when_props_absent(monkeypatch):
     profile = ModelProfile(
         backend="local", model="qwen", protocol="openai-compatible",

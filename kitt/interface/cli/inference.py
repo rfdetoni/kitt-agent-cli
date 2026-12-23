@@ -552,14 +552,20 @@ def handle_inference_command(args: argparse.Namespace) -> int:
                 chosen_entry, adapter=adapter, auth_service=auth_service, trust_store=trust_store
             )
             target_model = model or cand.loaded_model or "default"
+            previous = router.config.profiles.get("execute")
+            keep_context_cap = (previous is not None and previous.backend == "kitt-inference"
+                                and previous.model == target_model and previous.auto_context is False
+                                and (previous.base_url or "").rstrip("/").removesuffix("/v1") == origin.rstrip("/"))
             router.config.profiles["execute"] = ModelProfile(
                 backend="kitt-inference",
                 model=target_model,
                 base_url=origin,
                 protocol="kitt-inference",
                 credential_ref=chosen_entry.get("credential_ref"),
-                context_window=cand.context_window or DEFAULT_CONTEXT_WINDOW,
-                discovered_context_window=cand.context_window,
+                context_window=(previous.context_window if keep_context_cap else
+                    (cand.context_window if cand.loaded_model == target_model else None) or DEFAULT_CONTEXT_WINDOW),
+                discovered_context_window=cand.context_window if cand.loaded_model == target_model else None,
+                auto_context=not keep_context_cap,
                 supports_tools=("tools" in cand.capabilities),
                 supports_json=("json_schema" in cand.capabilities),
                 supports_grammar=("grammar" in cand.capabilities),

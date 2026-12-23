@@ -66,13 +66,13 @@ def parse_shell_action(raw: str) -> ShellAction:
 def shell_contract(*, compact: bool = False, network: bool = False) -> str:
     online = ("Install dependencies locally, noninteractively, without sudo. "
               "For missing Node CLIs use npm exec --yes --package <pkg>@<version> -- <cli> or the local prefix.")
+    discovery = "Skip .kitt/ and .kitt-router.json unless user asks."
     if compact:
         return (
             'Return one JSON object with keys type and content. For an action, set type to shell '
             'and content to the complete executable POSIX command, including real file paths. '
-            'Use relative paths from '
-            'the workspace; cwd, variables and functions persist. Respect sandbox and permissions. '
-            'Read missing source only, then edit the actual files (e.g. sed or a patch). '
+            'Use relative workspace paths; cwd/variables/functions persist. Respect sandbox/permissions. '
+            'Read missing source; ' + discovery + ' Edit real files. '
             'When validating, run tests directly, never in output pipelines. '
             + (online + ' Never' if network else 'Request approved dependency provisioning and verify offline; never')
             + ' fake artifacts, downgrade versions or skip tests. '
@@ -84,11 +84,12 @@ def shell_contract(*, compact: bool = False, network: bool = False) -> str:
         'to execute a Unix POSIX shell script with sh -c in the workspace. '
         "Pipes, expansions, redirections and multiline scripts are supported. "
         "Start at workspace root; use relative paths, not /workspace. Cwd, variables and functions persist. "
-        "Respect host permissions and sandbox. "
-        "Reuse files already in context instead of rereading them. "
-        "Verify source using selected evidence paths and ranges; inferred calls are hints. "
+        "Respect sandbox/permissions. "
+        + discovery + " "
+        "Reuse files already in context. "
+        "Verify evidence paths/ranges; inferred calls are hints. "
         "Batch small related reads into one shell script (use targeted sed -n A,Bp ranges for larger files), "
-        "then apply focused edits and verify in as few shell actions as possible. "
+        "edit and verify in few actions. "
         "Run build/test commands alone: output pipelines can hide failure status. Missing dependencies are "
         "environment blockers. "
         + (online if network else "Request approved provisioning and rerun offline.")

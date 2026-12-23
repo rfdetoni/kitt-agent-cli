@@ -11,6 +11,8 @@ import tomllib
 from typing import Any, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
+from kitt.domain.discovery import is_metadata_path
+
 _IGNORED = {".git", ".kitt", ".venv", "venv", "node_modules", "target", "build", "dist", ".gradle", ".next", "__pycache__"}
 
 
@@ -33,8 +35,10 @@ def _read(path: Path, limit: int = 262144) -> str:
 def _files(root: Path, suffixes: set[str] | None = None, limit: int = 4000) -> Iterable[Path]:
     count = 0
     for current, dirs, names in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in _IGNORED]
+        dirs[:] = [d for d in dirs if d not in _IGNORED and not is_metadata_path(d)]
         for name in names:
+            if is_metadata_path(name):
+                continue
             path = Path(current) / name
             if suffixes and path.suffix.lower() not in suffixes:
                 continue

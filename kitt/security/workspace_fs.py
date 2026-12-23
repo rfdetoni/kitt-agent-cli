@@ -9,6 +9,7 @@ import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from kitt.security.control_plane import is_private_toolchain_path
 from kitt.security.workspace_scope import WorkspaceScopeRequired
@@ -858,7 +859,8 @@ class WorkspaceFileSystem:
         entries.sort(key=lambda item: (item["path"].casefold(), item["path"]))
         return {"entries": entries, "truncated": truncated, "scanned": scanned}
 
-    def list_regular_files(self, rel: str | Path = ".", *, limit: int = 100) -> list[str]:
+    def list_regular_files(self, rel: str | Path = ".", *, limit: int = 100,
+                           path_allowed: Callable[[str], bool] | None = None) -> list[str]:
         parts = self._normalize(rel)
         base_rel = "/".join(parts)
         if os.name == "nt":
@@ -868,7 +870,7 @@ class WorkspaceFileSystem:
             results = []
             for entry in sorted(target.iterdir(), key=lambda item: item.name.casefold()):
                 candidate = f"{base_rel}/{entry.name}".strip("/")
-                if is_private_toolchain_path(candidate) or entry.is_symlink() or not entry.is_file():
+                if (path_allowed is not None and not path_allowed(candidate)) or is_private_toolchain_path(candidate) or entry.is_symlink() or not entry.is_file():
                     continue
                 results.append(candidate)
                 if len(results) >= limit:
@@ -897,7 +899,8 @@ class WorkspaceFileSystem:
                 except FileNotFoundError:
                     continue
                 candidate = f"{base_rel}/{name}".strip("/")
-                if stat.S_ISREG(st.st_mode) and not is_private_toolchain_path(candidate):
+                if (stat.S_ISREG(st.st_mode) and not is_private_toolchain_path(candidate)
+                        and (path_allowed is None or path_allowed(candidate))):
                     results.append(candidate)
                     if len(results) >= limit:
                         break

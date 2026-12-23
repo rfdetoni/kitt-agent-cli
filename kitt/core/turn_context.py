@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from kitt.domain.discovery import is_metadata_path
 from kitt.adapters.providers.call_contract import call_contract
 
 import hashlib
@@ -306,7 +307,7 @@ class TurnContextMixin:
                 for row in indexed_rows:
                     if isinstance(row, dict):
                         rel = self._clean_fact_token(row.get("path"))
-                        if rel:
+                        if rel and not is_metadata_path(rel):
                             file_entries.append(rel)
 
             if not file_entries:

@@ -39,6 +39,34 @@ In TUI: `/inference [discover|add|test|models|use|auto|enable|disable|remove]`.
 No local `kitt-inference` server repo checkout was present during implementation (`kitt-protocol` at `2cb05bb03e54eb2dc5f81bf151edcbd207ff194e`). The adapter implements and tests these endpoints against a controlled HTTP/HTTPS server:
 
 - `GET /health` -> liveness (`200`).
+### Allocated context versus model maximum
+
+The server's `/props.context_window` is the actual allocated per-slot window;
+model training limits and aggregate settings are not capacity receipts.
+Before budgeting each normal Agent execution turn, KITT refreshes this value
+for the exact loaded alias of a selected already-trusted literal loopback/private
+KITT Inference endpoint. Custom OpenAI-compatible provider names (e.g.
+`remoto`) work too if the endpoint returns the KITT Inference v1 contract.
+The probe sends only same-origin authenticated metadata requests. It does not
+load or switch models, change the inference server allocation, infer capacities
+from model names, contact arbitrary public hosts, or mark remote LAN processing
+as private loopback. An identified KITT server reporting a different alias or
+an unready or invalid allocation cannot expand the budget; the turn is blocked
+rather than silently switching models.
+
+New configured profiles default to automatic allocation tracking. For a
+manual Agent cap, edit the corresponding profile in `.kitt-router.json`:
+```json
+{"context_window":4096,"auto_context":false}
+```
+The effective limit is the smaller of the explicit cap and the actual server
+allocation. Without an explicit policy, old generated defaults (4096, 32768
+or the previous discovered value) follow the live allocation; other distinct
+legacy numeric caps remain fixed. This maximum is a ceiling, not a request to
+fill the window: retrieval, output and small-model policies stay bounded.
+
+### Endpoints
+
 - `GET /props` (authenticated) -> `provider: "kitt-inference"`, `api_version: 1`, `server_id` (UUID), `boot_id` (UUID), `loaded_model`, `model_fingerprint`, `context_window`, `session_protocols` (`["incremental_v1", "full_chat"]`), `capabilities`, `session_limits` (`max_body_bytes`, `max_messages`, `max_output_tokens`, `ttl_seconds`, `max_replay_bytes`).
 - `GET /v1/models` (authenticated) -> `{data: [{id, loaded, context_window, model_fingerprint, capabilities}]}` (read-only).
 - `GET /v1/status` (authenticated) -> `{server_id, boot_id, status, active, capacity, queued, estimated_wait_ms, prefill_tps, decode_tps, sample_age_ms}`.

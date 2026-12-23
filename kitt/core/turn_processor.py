@@ -1267,10 +1267,29 @@ class TurnProcessor(
                 yield TurnBlocked(reason=block_reason or "Blocked")
                 return
 
-            if not cmd.dry_run and getattr(exe_profile, "trust_local_network", False) is True:
+            if not cmd.dry_run:
                 from kitt.adapters.providers.client import LLMClient
+                from kitt.domain.local_model import effective_context_window
+                from kitt.domain.providers import ProviderError
 
-                exe_profile = LLMClient.discover_lan_profile(exe_profile)
+                # The normal execution factory binds the negotiated profile
+                # before prompt budgets. Injected clients own their explicit
+                # profile (e.g. fixed benchmark arms), so never mutate them.
+                if self.execution_client is None:
+                    try:
+                        negotiated = LLMClient.discover_inference_context(exe_profile)
+                    except ProviderError as exc:
+                        reason = f"KITT Inference context negotiation blocked: {exc}"
+                        self._emit("TurnBlocked", {"reason": reason})
+                        yield TurnBlocked(reason=reason)
+                        return
+                    if negotiated is not exe_profile:
+                        logger.info("KITT Inference context profile=%s server=%s effective=%s auto=%s",
+                                    exe_profile_name, negotiated.discovered_context_window,
+                                    effective_context_window(negotiated), negotiated.auto_context)
+                        exe_profile = negotiated
+                if getattr(exe_profile, "trust_local_network", False) is True:
+                    exe_profile = LLMClient.discover_lan_profile(exe_profile)
 
             from kitt.domain.local_model import is_small_local, tier_for_profile
 
@@ -1563,8 +1582,9 @@ class TurnProcessor(
                 if ev is not None:
                     if isinstance(ev, ModelSelected):
                         selected = self.router.config.profiles.get(ev.profile_name)
-                        if selected is not None:
+                        if selected is not None and ev.profile_name != exe_profile_name:
                             exe_profile = replace(selected, wire_format=exe_profile.wire_format)
+                            exe_profile_name = ev.profile_name
                     yield ev
                 if resp is not None:
                     full_response = resp

@@ -55,25 +55,30 @@ def _positive_int(value: object) -> Optional[int]:
     return None
 
 
-def extract_openai_model_capabilities(item: dict) -> Tuple[int, int, bool, bool]:
+def extract_openai_model_capabilities(item: dict) -> Tuple[Optional[int], int, bool, bool]:
     """Extract context_window, max_output_tokens, supports_tools, supports_reasoning from /v1/models item."""
     meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
     limit = item.get("limit") if isinstance(item.get("limit"), dict) else {}
 
-    context_window = DEFAULT_CONTEXT_WINDOW
-    for candidate in (
-        meta.get("n_ctx"),
-        item.get("n_ctx"),
-        item.get("context_window"),
-        item.get("context_length"),
-        item.get("max_model_len"),
-        item.get("max_context_length"),
-        limit.get("context"),
-    ):
-        parsed = _positive_int(candidate)
-        if parsed is not None:
-            context_window = parsed
-            break
+    if item.get("owned_by") == "kitt-inference":
+        # KITT advertises aliases during loading and meta.n_ctx may describe
+        # the whole configured engine. The top-level loaded context is per slot.
+        context_window = _positive_int(item.get("context_window")) if item.get("loaded") is True else None
+    else:
+        context_window = DEFAULT_CONTEXT_WINDOW
+        for candidate in (
+            meta.get("n_ctx"),
+            item.get("n_ctx"),
+            item.get("context_window"),
+            item.get("context_length"),
+            item.get("max_model_len"),
+            item.get("max_context_length"),
+            limit.get("context"),
+        ):
+            parsed = _positive_int(candidate)
+            if parsed is not None:
+                context_window = parsed
+                break
 
     max_output_tokens = None
     for candidate in (
@@ -89,7 +94,7 @@ def extract_openai_model_capabilities(item: dict) -> Tuple[int, int, bool, bool]
     if max_output_tokens is None:
         max_output_tokens = (
             min(16384, max(8192, context_window // 4))
-            if context_window >= 16384
+            if context_window is not None and context_window >= 16384
             else 4096
         )
 

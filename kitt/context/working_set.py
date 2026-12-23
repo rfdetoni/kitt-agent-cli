@@ -8,6 +8,8 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Dict, Iterable, List
 
+from kitt.domain.discovery import is_metadata_path
+
 
 @dataclass
 class WorkingSetItem:
@@ -39,7 +41,7 @@ class ConversationWorkingSetStore:
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             loaded = {
-                conv: {path: WorkingSetItem(**item) for path, item in items.items()}
+                conv: {path: WorkingSetItem(**item) for path, item in items.items() if not is_metadata_path(path)}
                 for conv, items in raw.items()
             }
             self._memory = loaded
@@ -67,7 +69,7 @@ class ConversationWorkingSetStore:
         kind: str = "file",
         content_hash: str = "",
     ) -> None:
-        clean_paths = [path for path in paths if path and not path.startswith("/")]
+        clean_paths = [path for path in paths if path and not path.startswith("/") and not is_metadata_path(path)]
         if not clean_paths:
             return
         data = self._load_all()

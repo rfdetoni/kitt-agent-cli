@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from typing import Callable
 
+from kitt.domain.discovery import is_metadata_path
 from kitt.security.workspace_fs import WorkspaceFileSystem
 
 _MUTATION_LOCK = threading.RLock()
@@ -54,6 +55,12 @@ def list_entries(
         raise ValueError("name_pattern must contain 1 to 256 characters")
     allow = path_allowed or (lambda path: True)
     descend = directory_allowed or allow
+    # An explicit metadata root is a deliberate inspection. General listings
+    # and recursive search never visit the metadata subtree.
+    explicit_metadata = is_metadata_path(relative)
+
+    def discover(path: str) -> bool:
+        return explicit_metadata or not is_metadata_path(path)
     entries: list[dict[str, Any]] = []
     queue: deque[tuple[str, int]] = deque()
     scanned = 0
@@ -63,7 +70,7 @@ def list_entries(
     def accept(entry: dict[str, Any]) -> bool:
         path = entry["path"]
         return (
-            allow(path)
+            discover(path) and allow(path)
             and (entry_type is None or entry["type"] == entry_type)
             and (name_pattern is None or fnmatch.fnmatchcase(Path(path).name, name_pattern))
         )
@@ -73,7 +80,7 @@ def list_entries(
             root_entry = {"path": relative, "type": "directory", "size": None}
             if accept(root_entry):
                 entries.append(root_entry)
-        if descend(relative):
+        if discover(relative) and descend(relative):
             queue.append((relative, 1))
     else:
         file_stat = fs.stat_regular(relative)
@@ -97,7 +104,7 @@ def list_entries(
                     queue.clear()
                     break
                 entries.append(entry)
-            if entry["type"] == "directory" and descend(path):
+            if entry["type"] == "directory" and discover(path) and descend(path):
                 if level < depth:
                     queue.append((path, level + 1))
                 elif depth > 1:

@@ -152,6 +152,9 @@ async def _set_model_role(ui, role: str, model: str, provider: str | None = None
         or "ollama" in provider_lower
         or is_kitt_proxy
     )
+    keep_context_cap = (same_provider and fallback.model == model
+                        and (fallback.base_url or "").rstrip("/") == (target_url or "").rstrip("/")
+                        and getattr(fallback, "auto_context", None) is False)
     candidate = replace(
         fallback, model=model, backend=provider,
         base_url=target_url,
@@ -162,7 +165,9 @@ async def _set_model_role(ui, role: str, model: str, provider: str | None = None
         ),
         trust_local_network=(fallback.trust_local_network
                              if provider_lower != "neuralsplice" or same_binding else False),
-        context_window=openai_defaults.get("context_window", fallback.context_window),
+        context_window=(fallback.context_window if keep_context_cap
+                        else openai_defaults.get("context_window", fallback.context_window)),
+        auto_context=not keep_context_cap,
         max_output_tokens=openai_defaults.get("max_output_tokens", default_max_output),
         supports_tools=openai_defaults.get("supports_tools", fallback.supports_tools),
         supports_json=openai_defaults.get("supports_json", default_supports_json),
