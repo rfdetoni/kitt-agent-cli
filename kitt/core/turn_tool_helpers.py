@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from kitt.security.context import ExecutionSecurityContext
 from kitt.core.progress_tracker import normalize_progress_arguments, normalize_failure_diagnostic
 from kitt.domain.maven import invokes_maven, is_maven_validation
+from kitt.domain.registry_observation import missing_npm_version, observed_npm_version_query, registry_progress_key
 from kitt.domain.shell_facade import (
     is_environment_discovery_script, is_version_or_local_port_probe,
     readonly_shell_progress_key, shell_command_script,
@@ -335,10 +336,52 @@ def _shell_streams_empty(output: object) -> bool:
     )
 
 
+def _registry_command(tool_name: str, tool_args: object) -> tuple[dict, list] | None:
+    if _runtime_operation_name(tool_name, tool_args) not in {"process.run", "sandbox.run", "run_command"}:
+        return None
+    source = tool_args.get("arguments") if tool_name == "kitt_runtime" and isinstance(tool_args, dict) else tool_args
+    if not isinstance(source, dict) or not isinstance(source.get("argv"), list):
+        return None
+    return source, source["argv"]
+
+
+def _registry_scope(source: dict) -> dict:
+    return {key: source.get(key) for key in ("cwd", "network", "shell_session", "env", "sandbox_profile")}
+
+
+def _registry_failure_group(source: dict, query) -> str:
+    registry = tuple(field for field in query.fields if field.startswith("--registry="))
+    raw = _canonical_tool_args({"kind": "npm_version_not_found", "package": query.package,
+                                "scope": _registry_scope(source), "registry": registry})
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _registry_version_failure(tool_name: str, tool_args: object, output: object):
+    command = _registry_command(tool_name, tool_args)
+    return missing_npm_version(command[1], output) if command else None
+
+
+def _registry_version_feedback(tool_name: str, tool_args: object, output: object) -> str:
+    query = _registry_version_failure(tool_name, tool_args, output)
+    if query is None:
+        return ""
+    major = query.version.split(".")[0]
+    return (
+        "\n[KITT REGISTRY VERSION NOT FOUND] The registry reported no match for this exact version. "
+        f"Do not guess adjacent versions. Resolve once with npm view {query.package}@{major} version --json "
+        "or use the official scoped scaffold when appropriate. If the user pinned the missing version, "
+        "report it unavailable instead of substituting."
+    )
+
+
 def _is_environment_discovery(operation: str, tool_args: object) -> bool:
     """Count environment probes, not Git mutations or productive commands."""
     if operation in {"repo.list", "repo.context_map", "project.probe_env"}:
         return True
+    if operation in {"process.run", "sandbox.run", "run_command"} and isinstance(tool_args, dict):
+        source = tool_args.get("arguments", tool_args)
+        if isinstance(source, dict) and registry_progress_key(source.get("argv")) is not None:
+            return True
     if operation != "process.run" or not isinstance(tool_args, dict):
         return False
     script = _shell_script_from_args(tool_args)
@@ -459,6 +502,9 @@ def _tool_failure_error_fingerprint(
     diag = normalize_failure_diagnostic(error) or normalize_failure_diagnostic(output)
     if not diag:
         return None
+    command = _registry_command(tool_name, tool_args)
+    if command and (missing := missing_npm_version(command[1], output)):
+        return _registry_failure_group(command[0], missing)
     operation = _runtime_operation_name(tool_name, tool_args)
     source_args = (
         tool_args.get("arguments", {}) if tool_name == "kitt_runtime" and isinstance(tool_args, dict)
@@ -523,6 +569,11 @@ def _cross_turn_stalled(cmd, name: str, args: object, arguments_digest: str, res
     ):
         return False
     action = hashlib.sha256(f"{name}\0{arguments_digest}".encode()).hexdigest()
+    command = _registry_command(name, args)
+    if command and (key := registry_progress_key(command[1])):
+        action = hashlib.sha256(_canonical_tool_args({"registry": key, "scope": _registry_scope(command[0])}).encode()).hexdigest()
+        if result.success and outcome and (query := observed_npm_version_query(command[1], result.output)):
+            history.refresh_failure(outcome, _registry_failure_group(command[0], query))
     failure = (
         None if result.success
         else _tool_failure_error_fingerprint(name, args, error=error, output=result.output)
@@ -641,6 +692,7 @@ def _observational_fingerprint(
     tool_name: str,
     tool_args: object,
     output: object,
+    *, include_registry: bool = True,
 ) -> str | None:
     operation = _runtime_operation_name(tool_name, tool_args)
     source_args = (
@@ -649,7 +701,12 @@ def _observational_fingerprint(
     )
     if operation in {"process.run", "sandbox.run", "run_command"}:
         script = _shell_script_from_args(tool_args)
-        tokens = readonly_shell_progress_key(script) if script is not None else None
+        tokens = readonly_shell_progress_key(script, include_registry=include_registry) if script is not None else None
+        if include_registry and isinstance(source_args, dict):
+            registry_key = registry_progress_key(source_args.get("argv"))
+            if registry_key is not None:
+                raw = _canonical_tool_args({"registry": registry_key, "scope": _registry_scope(source_args), "output": _normalize_volatile_ids(str(output or ""))})
+                return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
         if tokens is not None:
             cwd = (source_args.get("cwd") or ".") if isinstance(source_args, dict) else "."
             raw = f"{operation}.ro\0{cwd}\0{tokens!r}\0{_normalize_volatile_ids(str(output or ''))}"
@@ -685,7 +742,7 @@ def rescue_effect_signature(tool_name: str, args: object) -> str | None:
             and not validation_status_is_ambiguous(argv) and not payload.get("network")
         ):
             return None
-        if _observational_fingerprint(tool_name, args, "") is not None:
+        if _observational_fingerprint(tool_name, args, "", include_registry=False) is not None:
             return None
     return hashlib.sha256(f"{tool_name}\0{_canonical_tool_args(args)}".encode("utf-8", "replace")).hexdigest()
 

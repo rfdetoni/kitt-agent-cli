@@ -65,6 +65,14 @@ class CrossTurnProgress:
     def snapshot(self) -> list[list[str]]:
         return [list(record) for record in self._records]
 
+    def refresh_failure(self, observation: str, failure: str) -> None:
+        """New positive evidence can supersede the corresponding negative streak."""
+        if any(digest == observation for _, _, digest, _ in self._records):
+            return
+        current = [record for record in self._records if record[3] != failure]
+        self._records.clear()
+        self._records.extend(current)
+
     def observe(
         self,
         turn_id: str,

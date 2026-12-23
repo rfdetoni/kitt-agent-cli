@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .bridge import NativeCodeEngine
+from .registry_versions import compact_registry_versions
 from kitt.runtime.output_retention import normalize_terminal_output
 
 
@@ -68,14 +69,25 @@ class OutputOptimizer:
     ) -> OptimizedOutput:
         token_budget = max(64, min(int(token_budget or 1200), 32_000))
         raw = stdout if not stderr else stderr if not stdout else stdout + "\n" + stderr
-        try:
-            result = self.engine.compress_output(
-                argv, stdout, stderr, returncode, token_budget=token_budget
-            )
-        except TypeError:
-            # Compatibility with a stale extension while the Python package is
-            # upgraded. The post-processing below still enforces metadata truth.
-            result = self.engine.compress_output(argv, stdout, stderr, returncode)
+        registry_result = None
+        # Never select a maximum from a head/tail capture. Do the semantic
+        # projection before generic/native output compression can discard rows.
+        if (not capture_truncated
+                and (not raw_total_bytes or raw_total_bytes == len(raw.encode("utf-8")))):
+            registry_result = compact_registry_versions(argv, stdout, stderr, returncode)
+            if registry_result and len(registry_result["output"].encode("utf-8")) + 128 > token_budget * 4:
+                registry_result = None
+        if registry_result is not None:
+            result = registry_result
+        else:
+            try:
+                result = self.engine.compress_output(
+                    argv, stdout, stderr, returncode, token_budget=token_budget
+                )
+            except TypeError:
+                # Compatibility with a stale extension while the Python package is
+                # upgraded. The post-processing below still enforces metadata truth.
+                result = self.engine.compress_output(argv, stdout, stderr, returncode)
 
         proposed = str(result.get("output", raw))
         candidate = normalize_terminal_output(proposed)
@@ -107,6 +119,14 @@ class OutputOptimizer:
             except Exception as exc:
                 artifact_error = f"{type(exc).__name__}: {exc}"
 
+        # This projection intentionally drops version evidence. If the
+        # complete raw artifact could not be retained, return the captured
+        # output instead of presenting an unrecoverable semantic summary.
+        if registry_result is not None and not artifact_id:
+            candidate = normalize_terminal_output(raw)
+            native_changed = False
+            result = {"family": "generic", "raw_sha256": registry_result["raw_sha256"]}
+
         output = candidate
         if native_changed:
             if artifact_id:
@@ -114,7 +134,10 @@ class OutputOptimizer:
                     f"\n[KITT raw capture artifact: {artifact_id}; "
                     f"full={'false' if capture_truncated else 'true'}]"
                 )
-                output = _fit_with_footer(candidate, footer, token_budget)
+                if registry_result is not None and len((candidate + footer).encode("utf-8")) > token_budget * 4:
+                    output = normalize_terminal_output(raw)
+                else:
+                    output = _fit_with_footer(candidate, footer, token_budget)
             elif raw:
                 # Never claim that raw output was retained when no artifact exists.
                 footer = "\n[KITT compacted output; raw capture unavailable]"

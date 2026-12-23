@@ -365,16 +365,23 @@ def _is_safe_readonly_segment(tokens: list[str], *, environment_probes: bool = F
 
 def is_readonly_shell_script(script: str, *, for_progress: bool = False) -> bool:
     """Recognize read-only scripts; cosmetic output redirects count only for progress."""
-    return _readonly_shell_tokens(script, for_progress=for_progress) is not None
+    return (readonly_shell_progress_key(script) is not None if for_progress
+            else _readonly_shell_tokens(script, for_progress=False) is not None)
 
 
-def readonly_shell_progress_key(script: str) -> tuple[str, ...] | None:
+def readonly_shell_progress_key(script: str, *, include_registry: bool = True) -> tuple[str, ...] | None:
     """Reuse the classifier's tokens without collapsing spaces inside arguments."""
+    if include_registry:
+        from kitt.domain.registry_observation import registry_progress_key
+        if registry_key := registry_progress_key(("sh", "-c", script)):
+            return registry_key
     return _readonly_shell_tokens(script, for_progress=True)
 
 
 def is_environment_discovery_script(script: str) -> bool:
-    return _readonly_shell_tokens(script, for_progress=True, environment_probes=True) is not None
+    from kitt.domain.registry_observation import registry_progress_key
+    return (registry_progress_key(("sh", "-c", script)) is not None
+            or _readonly_shell_tokens(script, for_progress=True, environment_probes=True) is not None)
 
 
 def _readonly_shell_tokens(

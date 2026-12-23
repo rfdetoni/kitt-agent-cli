@@ -78,6 +78,7 @@ from kitt.core.turn_tool_helpers import (
     _tool_execution_identity,
     _side_effecting_tool_call,
     _runtime_operation_name,
+    _registry_version_feedback,
     _shell_script_from_args,
     _shell_streams_empty,
     _is_environment_discovery,
@@ -1716,6 +1717,8 @@ class TurnToolLoopMixin:
                     "Use ls to find the file or cat <path> to read it."
                 )
             tool_suffix += _pipeline_feedback(script, tool_result, mutation_requested=mutation_requested)
+            if not tool_result.success:
+                tool_suffix += _registry_version_feedback(tool_name, tool_args, tool_result.output)
             if environment_blocked:
                 tool_suffix += (
                     "\n[KITT HOST SANDBOX BLOCKED]\n"
@@ -2163,6 +2166,8 @@ class TurnToolLoopMixin:
                 state["discovery_streak"], state["tool_calls"], operation)
             script = _shell_script_from_args(args)
             tool_suffix += _pipeline_feedback(script, tool_result)
+            if not tool_result.success:
+                tool_suffix += _registry_version_feedback(name, args, tool_result.output)
             try:
                 output_str = self._fit_tool_output(
                     request.system_prompt, execution_messages, output_str,

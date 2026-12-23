@@ -773,3 +773,28 @@ def test_turn_processor_compaction_invalidates_matching_retrieval_guard():
     )
     assert compacted_match > 0
     assert guard._generation == 1
+
+
+def test_registry_metadata_loop_stalls_before_redundant_batches():
+    first = {"argv": ["sh", "-c", "npm view @angular/core@21.2.28 peerDependencies 2>&1; echo '---'; npm view @angular/cli@21.2.28 peerDependencies"]}
+    second = {"argv": ["sh", "-c", "npm view @angular/core@21.2.28 peerDependenciesMeta; npm view @angular/cli@21.2.28 peerDependenciesMeta"]}
+    script = [(first if i % 2 == 0 else second, ToolResult(success=True, output="metadata " * 40)) for i in range(12)]
+    loop = _ScriptedLoop(script)
+    events, _ = _run_loop(loop)
+    assert loop.calls == 4
+    assert any(isinstance(event, TurnBlocked) for event in events)
+
+
+def test_adjacent_npm_guesses_get_one_typed_redirect_and_bounded_stall():
+    from tests.test_registry_progress import failure
+
+    script = [
+        ({"argv": ["sh", "-c", f"npm view @angular/core@21.2.{version} peerDependencies"]},
+         ToolResult(success=False, output=failure(f"21.2.{version}"), error="sandbox failed"))
+        for version in range(34, 22, -1)
+    ]
+    loop = _ScriptedLoop(script)
+    events, messages = _run_loop(loop)
+    assert loop.calls == 3
+    assert any(isinstance(event, TurnBlocked) for event in events)
+    assert any("KITT REGISTRY VERSION NOT FOUND" in message["content"] for message in messages)

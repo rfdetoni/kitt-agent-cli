@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.11 — bounded package registry observations
+
+- Count strict npm, pip, Cargo and Go registry metadata queries as observations for progress only; existing stall guards stop repeated batches without weakening execution policy, authorization, sandboxing or effect receipts. The scripted alternating-batch regression stops after four actions rather than executing twelve redundant queries.
+- Group exact npm E404 version-miss receipts by package and scope; suggest one actual range lookup instead of decrementing guessed versions, preserving user-pinned versions. Three adjacent unsupported guesses stop the scripted retry loop; genuinely new matching version evidence permits a fresh attempt.
+- Reduce large successful npm version lists to distinct observed versions per package and preserve the full host artifact. The public fixture reduces estimated context from 734 to 75 tokens (89.8%); this is a deterministic fixture result, not measured model speed.
+
 ## 2.9.10 — autonomous contract package networking
 
 - New host-created autonomous contracts inherit the same default network authority as root development turns, constrained to strong workspace sandboxes. Revalidate current privacy, autonomy and opt-out on each task; never expand older or manually created goal grants.
