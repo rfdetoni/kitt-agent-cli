@@ -28,6 +28,7 @@ from kitt.runtime.state import RuntimeStateStore
 from kitt.security.capabilities import (
     CAP_BROWSER_READ,
     CAP_BROWSER_WRITE,
+    CAP_NETWORK_ACCESS,
     capabilities_for_tools,
 )
 from kitt.security.context import ExecutionSecurityContext
@@ -67,12 +68,31 @@ def goal_active_turn_key(goal_id: str) -> str:
     return f"goal.active_turn:{goal_id}"
 
 
-def automatic_contract_capabilities() -> list[str]:
+def automatic_contract_capabilities(processor=None, command: TurnCommand | None = None) -> list[str]:
     """Mirror the canonical auto tool surface without inventing new authority."""
     capabilities = capabilities_for_tools(LLM_FIRST_CAPABILITY_TOOLS)
     capabilities.update({CAP_BROWSER_READ, CAP_BROWSER_WRITE})
+    from kitt.security.autonomous_network import autonomous_network_allowed
+
+    if (command is not None and command.mode == "auto" and command.security_context is None
+            and not command.dry_run and not command.no_history and command.approval_grant is None
+            and not command.harness_goal_trial and autonomous_network_allowed(processor, capabilities)):
+        capabilities.add(CAP_NETWORK_ACCESS)
     return sorted(capabilities)
 
+
+
+def effective_contract_capabilities(processor, goal, item, inputs) -> frozenset[str]:
+    """Only the reserved host marker authorizes default network for an auto task."""
+    capabilities = frozenset(goal.capabilities)
+    if not isinstance(inputs, dict) or inputs.get("autonomous_network") is not True:
+        return capabilities
+    from kitt.security.autonomous_network import autonomous_network_allowed
+
+    capabilities -= {CAP_NETWORK_ACCESS}
+    if getattr(item, "kind", None) == "task" and autonomous_network_allowed(processor, capabilities):
+        return capabilities | {CAP_NETWORK_ACCESS}
+    return capabilities
 
 def _pending_action_for_goal(runtime, goal_id: str, conversation_id: str):
     pending = runtime.approval.list_pending(
@@ -267,20 +287,25 @@ def iter_automatic_contract(runtime, command: TurnCommand) -> Iterator[TurnEvent
         cancellation.raise_if_cancelled()
         if not bool(getattr(runtime.goal_scheduler, "_running", False)):
             raise RuntimeError("Automatic contract requires the GoalScheduler to be running")
+        capabilities = automatic_contract_capabilities(processor, command)
         goal = runtime.goals.create_contract(
             command.conversation_id,
             command.prompt,
             items,
-            automatic_contract_capabilities(),
+            # Fail closed if interrupted before the reserved input marker is
+            # committed: the durable goal row never carries default egress.
+            [cap for cap in capabilities if cap != CAP_NETWORK_ACCESS],
             None,
             1800,
             5,
             start_paused=False,
         )
-        state.set(
-            goal_inputs_key(goal.id),
-            {"explicit_files": sorted(command.explicit_files), "attachments": sorted(command.attachments)},
-        )
+        inputs = {"explicit_files": sorted(command.explicit_files), "attachments": sorted(command.attachments)}
+        if CAP_NETWORK_ACCESS in capabilities:
+            # goal.inputs: is a reserved host runtime key, not writable by model tools.
+            inputs["autonomous_network"] = True
+        if not state.set(goal_inputs_key(goal.id), inputs):
+            raise RuntimeError("Could not persist automatic contract input authority")
         state.set(
             _outer_state_key(command.turn_id),
             {"goal_id": goal.id},

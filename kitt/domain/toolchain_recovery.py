@@ -9,14 +9,20 @@ from dataclasses import dataclass
 from kitt.domain.maven import (
     MAVEN_CACHE_DIR, is_maven_validation, maven_environment_blocker, sandbox_home_cache_blocker,
 )
-from kitt.domain.shell_facade import shell_command_script
+from kitt.domain.shell_facade import shell_command_script, unconfirmed_command_status
 
 WORKSPACE_CACHE_DIR = ".kitt-toolchain-cache"
 _MAVEN_REPOSITORY = "-Dmaven.repo.local="
 _MAVEN_WARM = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:go-offline"
 _PLAIN_SHELL = re.compile(r"[A-Za-z0-9_./=:@+, \t-]+")
 _EXECUTABLE_PROBE = re.compile(r"(?:which|command[ \t]+-v)[ \t]+([a-zA-Z0-9_-]+)[ \t]*&&[ \t]+")
+# Strip only these literal presentation suffixes for diagnostics/retry identity.
+# They are not accepted by the recovery recipe parser or executed differently.
+_STATUS_ECHO = re.compile(r'[ \t]*;[ \t]*echo[ \t]+(?:"EXIT:\$\?"|EXIT:\$\?|EXIT:\$\{PIPESTATUS\[0\]\})$')
 _OUTPUT_TAIL = re.compile(r"[ \t]+2>&1[ \t]*\|[ \t]*tail[ \t]+(?:-[0-9]{1,4}|-n[ \t]+[0-9]{1,4})$")
+_DIAGNOSTIC_TAIL = re.compile(
+    r"(?:[ \t]+2>&1)?[ \t]*\|[ \t]*tail(?:[ \t]+(?:-[0-9]{1,4}|-n[ \t]+[0-9]{1,4}))?$"
+)
 _MAVEN_TEST = re.compile(r"-Dtest=[A-Za-z0-9_.$-]{1,160}(?:,[A-Za-z0-9_.$-]{1,160})*")
 _CACHE_SEGMENTS = frozenset({
     ".mvn-local", ".kitt-maven-cache", WORKSPACE_CACHE_DIR, "node_modules", ".venv", ".m2",
@@ -57,13 +63,14 @@ _RETRY_PRESENTATION_FLAGS = {
     "maven": {"-o", "--offline", "-q", "--quiet", "-B", "--batch-mode", "-ntp", "--no-transfer-progress"},
     "gradle": {"--offline", "-q", "--quiet", "--console=plain"},
     "cargo": {"--offline", "-q", "--quiet"},
-    "npm": {"--offline", "-s", "--silent"},
+    "npm": {"--offline", "--offline=true", "--offline=false", "--no-offline",
+            "--prefer-online", "--prefer-offline", "-s", "--silent", "--no-audit", "--no-fund"},
 }
 _RETRY_LITERAL_SWITCHES = {
     "maven": {"-DskipTests", "-am", "--also-make"},
     "gradle": {"--no-daemon", "--no-build-cache", "--rerun-tasks"},
     "cargo": {"--locked", "--release", "--all-targets", "--all-features"},
-    "npm": {"--ignore-scripts"},
+    "npm": {"--ignore-scripts", "-g", "--global"},
 }
 
 
@@ -78,7 +85,7 @@ class RecoveryRecipe:
     step: str
 
 
-def _literal_command(argv: Sequence[str]) -> tuple[str, ...]:
+def _literal_command(argv: Sequence[str], *, diagnostic: bool = False) -> tuple[str, ...]:
     if not isinstance(argv, (list, tuple)) or not 1 <= len(argv) <= 32:
         return ()
     if not all(isinstance(arg, str) and 0 < len(arg) <= 1024 for arg in argv):
@@ -87,7 +94,11 @@ def _literal_command(argv: Sequence[str]) -> tuple[str, ...]:
     if script is not None:
         # Ignore only a literal output-only tail; the recovery gate runs the
         # original validator directly and obtains its real exit status.
-        script = _OUTPUT_TAIL.sub("", script.strip(" \t"))
+        script = script.strip(" \t")
+        if diagnostic:
+            script = _DIAGNOSTIC_TAIL.sub("", _STATUS_ECHO.sub("", script))
+        else:
+            script = _OUTPUT_TAIL.sub("", script)
         script = re.sub(r"[ \t]+2>&1$", "", script)
         # A literal executable-presence check followed by the same executable
         # adds no side effect. Do not strip arbitrary conditional prefixes.
@@ -113,9 +124,9 @@ def _basename(executable: str) -> str:
     return executable.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".cmd").removesuffix(".exe")
 
 
-def literal_validation_command(argv: Sequence[str]) -> tuple[str, tuple[str, ...]] | None:
+def literal_validation_command(argv: Sequence[str], *, diagnostic: bool = False) -> tuple[str, tuple[str, ...]] | None:
     """Identify a bounded literal tool invocation with optional output-only tail."""
-    literal = _literal_command(argv)
+    literal = _literal_command(argv, diagnostic=diagnostic)
     if literal and (family := _TOOLCHAINS.get(_basename(literal[0]))):
         return family, literal
     return None
@@ -125,7 +136,7 @@ def environment_retry_identity(argv: Sequence[str]) -> tuple[str, ...] | None:
     """Normalize presentation flags, never semantic options, in known offline commands."""
     if not isinstance(argv, (tuple, list)) or not argv or not all(isinstance(arg, str) for arg in argv):
         return None
-    command = literal_validation_command(argv)
+    command = literal_validation_command(argv, diagnostic=True)
     if command:
         family, literal = command
         if literal[0] == "npx":
@@ -141,6 +152,9 @@ def environment_retry_identity(argv: Sequence[str]) -> tuple[str, ...] | None:
                 return (
                     literal[0], *(arg for arg in literal[1:boundary] if arg not in ignored), *literal[boundary:],
                 )
+        # Unknown switches may carry values. Preserve all literal arguments
+        # exactly while still ignoring the proven presentation wrapper.
+        return literal
     return tuple(argv)
 
 
@@ -160,14 +174,18 @@ def classify_toolchain_failure(
 ) -> tuple[str, str] | None:
     """Return remediation for failed execution, not authorization for any command."""
     bounded = output if len(output) <= 32768 else output[:16384] + "\n" + output[-16384:]
-    literal = literal_validation_command(argv)
+    # A zero shell status is not a typed failure unless a real known
+    # package/build command was embedded in a status-masking script.
+    if returncode == 0 and unconfirmed_command_status(argv) is None:
+        return None
+    literal = literal_validation_command(argv, diagnostic=True)
     family = literal[0] if literal else ""
     clean = _TERMINAL_CSI.sub("", bounded).casefold()
     # npm may append a secondary log-file write failure to a genuine package
     # resolver error. The resolver diagnostic determines recovery, not logging.
     npm_resolution_missing = (
-        network_isolated and family == "npm" and returncode not in {0, 127}
-        and literal[1][0] in {"npm", "npx"} and "npm err" in clean
+        network_isolated and family == "npm" and returncode != 127
+        and _basename(literal[1][0]) in {"npm", "npx"} and "npm err" in clean
         and (
             "enotcached" in clean
             or (any(code in clean for code in ("eai_again", "enotfound"))
@@ -206,9 +224,17 @@ def classify_toolchain_failure(
         if cache_missing:
             return (
                 f"{family.upper()}_DEPENDENCIES_UNAVAILABLE",
-                "Required dependencies are absent from the offline worker. Prepare them only under "
-                "separate approval or have an operator provision the project-specific cache.",
+                "Required dependencies are absent from the offline worker. Do not retry with online/cache flags "
+                "inside the same network-isolated worker. Prepare them under separate approval or have "
+                "an operator provision the project-specific cache.",
             )
+    script = shell_command_script(argv)
+    if returncode not in {0, None} and script and "${PIPESTATUS[" in script and "bad substitution" in clean:
+        return (
+            "SHELL_STATUS_SYNTAX_UNSUPPORTED",
+            "This worker's POSIX sh does not support Bash PIPESTATUS. Run the package/build/test "
+            "command alone; do not append a status echo or retry the unsupported syntax.",
+        )
     if returncode == 127 or _EXEC_FAILURE.search(clean):
         return (
             "TOOLCHAIN_EXECUTABLE_UNAVAILABLE",

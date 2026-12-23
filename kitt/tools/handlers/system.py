@@ -290,7 +290,9 @@ class RunCommandHandler:
                 if network_requested
                 else "workspace-write"
             )
-            from kitt.domain.shell_facade import is_validation_process, shell_command_script, validation_status_is_ambiguous
+            from kitt.domain.shell_facade import (
+                is_validation_process, shell_command_script, unconfirmed_command_status, validation_status_is_ambiguous,
+            )
             validation_toolchain = (
                 not shell_session and shell_command_script(argv) is None
                 and (
@@ -369,9 +371,9 @@ class RunCommandHandler:
             command_error = f"Command exited with code {result.returncode}"
         else:
             command_error = None
-        if not command_error and is_validation_process(argv) and validation_status_is_ambiguous(argv):
-            command_error = "Validation exit status is unconfirmed; execute the validator alone."
-            metadata.update(failure_kind="VALIDATION_STATUS_UNCONFIRMED", retry_same_command=False)
+        if not command_error and (unconfirmed := unconfirmed_command_status(argv)):
+            kind, command_error = unconfirmed
+            metadata.update(failure_kind=kind, retry_same_command=False, command_status_confirmed=False)
         if not result.timed_out and not result.cancelled and command_error:
             from kitt.domain.toolchain_recovery import classify_toolchain_failure
 

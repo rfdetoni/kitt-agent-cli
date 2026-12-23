@@ -94,3 +94,75 @@ def test_delegated_network_reaches_worker_without_model_argument(tmp_path, monke
         assert "network" not in raw  # original action identity remains unchanged
     finally:
         registry.close()
+
+
+def test_automatic_contract_grants_root_network_only_and_revalidates_on_resume(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from kitt.core.autonomy_policy import AutonomyPolicy
+    from kitt.core.turn_command import TurnCommand
+    from kitt.goals.auto_contract import automatic_contract_capabilities, effective_contract_capabilities
+    from kitt.security.capabilities import CAP_PROCESS_RUN, CAP_REPO_WRITE
+
+    monkeypatch.delenv("KITT_AUTOPILOT_DELEGATE_NETWORK", raising=False)
+    processor = SimpleNamespace(config=SimpleNamespace(privacy_mode="hybrid_redacted", autonomous_shell_network=True),
+        registry=SimpleNamespace(policy=SimpleNamespace(autonomy=AutonomyPolicy.preset("autonomous"))))
+    command = TurnCommand("conv", "Install exact packages")
+    base = set(automatic_contract_capabilities())
+    granted = set(automatic_contract_capabilities(processor, command))
+    assert granted == base | {CAP_NETWORK_ACCESS}
+    for blocked in (
+        replace(command, mode="plan"), replace(command, mode="ask"),
+        replace(command, dry_run=True), replace(command, no_history=True),
+        replace(command, harness_goal_trial=True),
+        replace(command, approval_grant=object()),
+        replace(command, security_context=ExecutionSecurityContext.create_user_context(
+            "ws", "conv", capabilities=[CAP_PROCESS_RUN, CAP_REPO_WRITE], path_scope=["src"])),
+    ):
+        assert CAP_NETWORK_ACCESS not in automatic_contract_capabilities(processor, blocked)
+    goal = SimpleNamespace(capabilities=base)
+    task = SimpleNamespace(kind="task")
+    final = SimpleNamespace(kind="final")
+    marker = {"autonomous_network": True}
+    assert effective_contract_capabilities(processor, goal, task, marker) == granted
+    assert effective_contract_capabilities(processor, goal, final, marker) == base
+    # A crash before the host marker was committed cannot grant egress.
+    assert effective_contract_capabilities(processor, goal, task, {}) == base
+    assert effective_contract_capabilities(processor, goal, task, None) == base
+    # Explicit/manual existing caps keep their pre-existing semantics.
+    assert effective_contract_capabilities(processor, SimpleNamespace(capabilities=granted), final, {}) == granted
+    for privacy in ("offline", "local_only"):
+        processor.config.privacy_mode = privacy
+        assert CAP_NETWORK_ACCESS not in automatic_contract_capabilities(processor, command)
+        assert effective_contract_capabilities(processor, goal, task, marker) == base
+    processor.config.privacy_mode = "hybrid_redacted"
+    processor.config.autonomous_shell_network = False
+    assert CAP_NETWORK_ACCESS not in automatic_contract_capabilities(processor, command)
+    assert effective_contract_capabilities(processor, goal, task, marker) == base
+    processor.config.autonomous_shell_network = True
+    monkeypatch.setenv("KITT_AUTOPILOT_DELEGATE_NETWORK", "false")
+    assert CAP_NETWORK_ACCESS not in automatic_contract_capabilities(processor, command)
+    assert effective_contract_capabilities(processor, goal, task, marker) == base
+    monkeypatch.setenv("KITT_AUTOPILOT_DELEGATE_NETWORK", "true")
+    processor.registry.policy.autonomy = AutonomyPolicy.preset("supervised")
+    assert CAP_NETWORK_ACCESS not in automatic_contract_capabilities(processor, command)
+    assert effective_contract_capabilities(processor, goal, task, marker) == base
+    processor.registry.policy.autonomy = replace(AutonomyPolicy.preset("autonomous"), allow_run_command_auto=False)
+    assert CAP_NETWORK_ACCESS not in automatic_contract_capabilities(processor, command)
+    assert effective_contract_capabilities(processor, goal, task, marker) == base
+
+
+def test_default_goal_network_cannot_be_inherited_by_delegated_principals():
+    from dataclasses import replace
+    from kitt.security.capabilities import CAP_PROCESS_RUN, CAP_REPO_WRITE
+
+    caps = frozenset({CAP_PROCESS_RUN, CAP_REPO_WRITE, CAP_NETWORK_ACCESS})
+    root = ExecutionSecurityContext("w", "c", "t", "SCHEDULE", "GOAL", "g", caps, "trace",
+                                    autonomous_network_default=True)
+    assert ExecutionSecurityContext.from_dict(root.to_dict()) == root
+    assert CAP_NETWORK_ACCESS not in root.delegable_capabilities
+    assert CAP_NETWORK_ACCESS not in root.derive_child_context("child", caps, allowed_paths=["src"]).capabilities
+    assert CAP_NETWORK_ACCESS not in root.derive_skill_context("skill", caps).capabilities
+    explicit = replace(root, autonomous_network_default=False)
+    assert CAP_NETWORK_ACCESS in explicit.derive_child_context("child", caps, allowed_paths=["src"]).capabilities
+    assert CAP_NETWORK_ACCESS in explicit.derive_skill_context("skill", caps).capabilities

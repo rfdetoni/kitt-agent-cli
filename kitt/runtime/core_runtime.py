@@ -1314,9 +1314,7 @@ class SafeRuntime:
             notify = getattr(self.registry, "note_process_workspace_change", None)
             if notify is not None:
                 notify(argv)
-        from kitt.domain.shell_facade import (
-            is_validation_process, validation_status_is_ambiguous,
-        )
+        from kitt.domain.shell_facade import unconfirmed_command_status
 
         success = result.returncode == 0 and not result.timed_out and not result.cancelled
         if result.cancelled:
@@ -1326,16 +1324,13 @@ class SafeRuntime:
         else:
             error = None if success else "Sandbox command failed; inspect the exit status and output"
         metadata = {}
-        if success and is_validation_process(argv) and validation_status_is_ambiguous(argv):
-            # Report the real shell return code separately. It is not proof
-            # that Maven/pytest/etc. succeeded inside a compound command.
+        if success and (unconfirmed := unconfirmed_command_status(argv)):
+            # Preserve the actual outer shell return code; neither a trailing
+            # echo nor a model-reported EXIT marker is execution evidence.
             success = False
-            metadata = {"failure_kind": "VALIDATION_STATUS_UNCONFIRMED",
-                        "retry_same_command": False}
-            error = (
-                "The shell exited with code 0, but this command can mask build/test failures. "
-                "Run the validation command alone to record its actual exit status."
-            )
+            kind, error = unconfirmed
+            metadata = {"failure_kind": kind, "retry_same_command": False,
+                        "command_status_confirmed": False}
         if not success and not result.timed_out and not result.cancelled:
             raw_output = f"{result.stdout or ''}\n{result.stderr or ''}"
             host_home = str(getattr(getattr(runner, "sandbox", None), "home", ""))

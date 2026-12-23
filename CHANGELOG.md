@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.10 — autonomous contract package networking
+
+- New host-created autonomous contracts inherit the same default network authority as root development turns, constrained to strong workspace sandboxes. Revalidate current privacy, autonomy and opt-out on each task; never expand older or manually created goal grants.
+- Keep final verification, scoped children/skills and offline adaptive trials isolated. Network-enabled execution is excluded from offline harness samples.
+- Treat a masked npm/build failure or conflicting explicit exit marker as failed evidence rather than accepting zero from a later shell command.
+
 ## 2.9.9 — context-safe tool results in tight model windows
 
 - Reserve space before the first tool-enabled request at 4k context; reclaim consumed history and retain sanitized tool evidence before compacting the current result into a bounded status-preserving receipt. Do not replay completed actions.

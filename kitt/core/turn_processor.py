@@ -4,7 +4,6 @@ import asyncio as _asyncio
 import hashlib
 import json
 import logging
-import os
 import re
 import threading
 import time
@@ -74,8 +73,6 @@ from kitt.security.capabilities import (
     CAP_ARTIFACT_READ,
     CAP_ARTIFACT_WRITE,
     CAP_NETWORK_ACCESS,
-    CAP_PROCESS_RUN,
-    CAP_REPO_WRITE,
 )
 
 logger = logging.getLogger(__name__)
@@ -1189,27 +1186,14 @@ class TurnProcessor(
         caps.add(CAP_ARTIFACT_READ)
         if cmd.mode not in {"plan", "ask"}:
             caps.add(CAP_ARTIFACT_WRITE)
-        privacy = getattr(getattr(self, "egress_policy", None), "mode",
-                          getattr(getattr(self, "config", None), "privacy_mode", "hybrid_redacted"))
+        from kitt.security.autonomous_network import autonomous_network_allowed, autonomous_network_disabled
+
         read_only = cmd.mode in {"plan", "ask"}
-        offline = (
-            privacy in {"offline", "local_only"}
-            or not getattr(getattr(self, "config", None), "autonomous_shell_network", True)
-            or cmd.harness_goal_trial
-        )
+        offline = autonomous_network_disabled(self) or cmd.harness_goal_trial
         if read_only:
             caps &= set(READ_ONLY_CAPABILITIES)
-        else:
-            autonomy = getattr(getattr(getattr(self, "registry", None), "policy", None), "autonomy", None)
-            # Only a host-created autonomous development principal receives
-            # default egress. Existing delegated/scoped principals are unchanged.
-            if (
-                getattr(autonomy, "level", None) == "autonomous"
-                and {CAP_PROCESS_RUN, CAP_REPO_WRITE} <= caps
-                and not offline
-                and os.environ.get("KITT_AUTOPILOT_DELEGATE_NETWORK", "true").lower() == "true"
-            ):
-                caps.add(CAP_NETWORK_ACCESS)
+        elif not offline and autonomous_network_allowed(self, caps):
+            caps.add(CAP_NETWORK_ACCESS)
         context = ExecutionSecurityContext.create_user_context(
             workspace_id=self.workspace_id,
             conversation_id=cmd.conversation_id,

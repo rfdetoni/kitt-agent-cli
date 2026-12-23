@@ -41,7 +41,7 @@ from kitt.goals.scheduler import GoalScheduler
 from kitt.goals.service import GoalService
 from kitt.history.database import HistoryDatabase
 from kitt.history.migrations import CURRENT_SCHEMA_VERSION, MigrationRunner
-from kitt.security.capabilities import CAP_MCP_CALL
+from kitt.security.capabilities import CAP_MCP_CALL, CAP_NETWORK_ACCESS
 from kitt.adapters.providers.agent_contract import parse_structured_result
 from kitt.goals.completion import AutonomousCompletionEngine
 from kitt.goals.review import AdversarialCodeReviewer
@@ -1420,7 +1420,7 @@ class GoalContractTests(unittest.TestCase):
                 self.scheduled = (goal_id, kwargs)
                 from kitt.runtime.state import RuntimeStateStore
                 inputs = RuntimeStateStore(test_case.db, "ws", "conv").get(goal_inputs_key(goal_id))
-                test_case.assertEqual(inputs, {"explicit_files": ["selected.py"], "attachments": ["reference.png"]})
+                test_case.assertEqual(inputs, {"explicit_files": ["selected.py"], "attachments": ["reference.png"], "autonomous_network": True})
                 publish_goal_progress(
                     goal_id,
                     ToolStarted(
@@ -1431,7 +1431,10 @@ class GoalContractTests(unittest.TestCase):
                 )
                 return True
 
+        from kitt.core.autonomy_policy import AutonomyPolicy
         runtime = SimpleNamespace(
+            processor=SimpleNamespace(config=RuntimeConfig(), registry=SimpleNamespace(
+                policy=SimpleNamespace(autonomy=AutonomyPolicy.preset("autonomous")))),
             canonical_root=Path(self.tmp.name),
             database=self.db,
             workspace_id="ws",
@@ -1474,6 +1477,75 @@ class GoalContractTests(unittest.TestCase):
         self.assertIn(CAP_MCP_CALL, automatic_contract_capabilities())
         capabilities = runtime.goals.created[0][3]
         self.assertIn(CAP_MCP_CALL, capabilities)
+        self.assertNotIn(CAP_NETWORK_ACCESS, capabilities)  # reserved marker owns the default grant
+
+    def test_automatic_network_authority_reaches_scheduler_step_but_not_harness_or_final(self):
+        from kitt.core.autonomy_policy import AutonomyPolicy
+        from kitt.core.turn_events import TurnBlocked
+        captured = []
+        def run_turn(command):
+            captured.append(command)
+            yield TurnBlocked(reason="fixture stops before host execution")
+        processor = SimpleNamespace(config=RuntimeConfig(), run_turn=run_turn,
+            registry=SimpleNamespace(policy=SimpleNamespace(autonomy=AutonomyPolicy.preset("autonomous"))))
+        capabilities = automatic_contract_capabilities(processor, TurnCommand("conv", "Install dependencies"))
+        goal = self.goals.create_contract("conv", "Install and validate", [
+            _item("T01", check_ids=["python.tests"]),
+            _item("FINAL", kind="final", depends_on=["T01"]),
+        ], [cap for cap in capabilities if cap != CAP_NETWORK_ACCESS])
+        self.assertNotIn(CAP_NETWORK_ACCESS, goal.capabilities)
+        with self.db.get_connection() as connection:
+            connection.execute("UPDATE goal_contract_items SET attempts=1 WHERE goal_id=?", (goal.id,))
+        RuntimeStateStore(self.db, "ws", "conv").set(goal_inputs_key(goal.id), {"autonomous_network": True})
+        runtime = SimpleNamespace(database=self.db, workspace_id="ws", goals=self.goals,
+            processor=processor, policy=processor.registry.policy,
+            registry=SimpleNamespace(process_runner=object()))
+        executor = GoalStepExecutor(lambda: runtime)
+        with patch("kitt.goals.executor.parallel_contract_result", return_value=None):
+            executor(goal, lease_id="lease", lease_owner_id="owner")
+            first = captured[-1]
+            self.assertIn(CAP_NETWORK_ACCESS, first.security_context.capabilities)
+            self.assertTrue(first.security_context.autonomous_network_default)
+            self.assertEqual(first.security_context.fencing_token, "lease")
+            self.assertEqual(first.security_context.fencing_owner_id, "owner")
+            self.assertFalse(first.harness_goal_trial)
+            processor.config = replace(processor.config, autonomous_shell_network=False)
+            executor(goal, lease_id="lease", lease_owner_id="owner")
+            self.assertNotIn(CAP_NETWORK_ACCESS, captured[-1].security_context.capabilities)
+            self.assertTrue(captured[-1].harness_goal_trial)
+            processor.config = replace(processor.config, autonomous_shell_network=True)
+            with self.db.get_connection() as connection:
+                connection.execute("UPDATE goal_contract_items SET status='DONE' WHERE goal_id=? AND local_id='T01'", (goal.id,))
+            executor(goal, lease_id="lease", lease_owner_id="owner")
+            self.assertNotIn(CAP_NETWORK_ACCESS, captured[-1].security_context.capabilities)
+
+    def test_automatic_network_marker_write_failure_cancels_without_scheduling(self):
+        from kitt.core.autonomy_policy import AutonomyPolicy
+        processor = SimpleNamespace(config=RuntimeConfig(), registry=SimpleNamespace(
+            policy=SimpleNamespace(autonomy=AutonomyPolicy.preset("autonomous"))))
+        scheduled = []
+        runtime = SimpleNamespace(canonical_root=Path(self.tmp.name), database=self.db,
+            workspace_id="ws", goals=self.goals, processor=processor,
+            goal_scheduler=SimpleNamespace(_running=True, schedule_goal=lambda *a, **kw: scheduled.append(a)))
+        planned = [_item("T01"), _item("FINAL", kind="final", depends_on=["T01"])]
+        def iter_planned(*args, **kwargs):
+            if False:
+                yield None
+            return planned
+        original_set = RuntimeStateStore.set
+        def refuse_marker(store, key, value, *args, **kwargs):
+            if key.startswith("goal.inputs:"):
+                return False
+            return original_set(store, key, value, *args, **kwargs)
+        with patch("kitt.goals.auto_contract.ContractPlanner.iter_plan", side_effect=iter_planned), \
+                patch.object(RuntimeStateStore, "set", refuse_marker):
+            results = list(iter_automatic_contract(runtime, TurnCommand("conv", "Install packages")))
+        self.assertIsInstance(results[-1], TurnFailed)
+        goal = self.goals.latest_contract("conv")
+        self.assertEqual(goal.state, "CANCELLED")
+        self.assertNotIn(CAP_NETWORK_ACCESS, goal.capabilities)
+        self.assertIsNone(RuntimeStateStore(self.db, "ws", "conv").get(goal_inputs_key(goal.id)))
+        self.assertEqual(scheduled, [])
 
     def test_contract_approval_resume_keeps_attempt_count(self):
         goal = self._contract(max_attempts=4)

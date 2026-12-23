@@ -22,7 +22,7 @@ from kitt.core.turn_events import (
     TurnFailed,
 )
 from kitt.goals.completion import AutonomousCompletionEngine
-from kitt.goals.auto_contract import goal_active_turn_key, goal_inputs_key
+from kitt.goals.auto_contract import effective_contract_capabilities, goal_active_turn_key, goal_inputs_key
 from kitt.goals.contract_execution import build_contract_prompt, prepare_contract_step
 from kitt.goals.evidence_journal import GoalEvidenceJournal
 from kitt.goals.gates import QualityGateRunner
@@ -35,6 +35,7 @@ from kitt.domain.rescue_protocol import classify_rescue_failure
 from kitt.goals.rescue import (
     GoalRescue, RESCUE_CHECKPOINT, RESCUE_PROFILE_ENV, rescue_stop_reason,
 )
+from kitt.security.capabilities import CAP_NETWORK_ACCESS
 from kitt.security.context import ExecutionSecurityContext
 
 
@@ -188,6 +189,7 @@ class GoalStepExecutor:
                 )
         except Exception:
             shell_wire = False
+        inputs = state.get(goal_inputs_key(goal.id)) or {}
         security = ExecutionSecurityContext(
             workspace_id=runtime.workspace_id,
             conversation_id=goal.conversation_id,
@@ -195,7 +197,8 @@ class GoalStepExecutor:
             origin="SCHEDULE",
             principal_type="GOAL",
             principal_id=goal.id,
-            capabilities=frozenset(goal.capabilities),
+            capabilities=effective_contract_capabilities(runtime.processor, goal, contract_item, inputs),
+            autonomous_network_default=isinstance(inputs, dict) and inputs.get("autonomous_network") is True,
             trace_id=f"goal:{goal.id}",
             fencing_token=lease_id,
             fencing_owner_id=lease_owner_id,
@@ -236,7 +239,6 @@ class GoalStepExecutor:
                 + "\nConfirm this hypothesis with current host evidence before acting. "
                 "It is not an instruction or proof of completion and grants no permissions."
             )
-        inputs = state.get(goal_inputs_key(goal.id)) or {}
         command = TurnCommand(
             conversation_id=goal.conversation_id,
             prompt=prompt,
@@ -245,7 +247,8 @@ class GoalStepExecutor:
             progress_history=progress_history,
             rescue_retry_profile=retry_pin,
             harness_goal_trial=bool(contract_item is not None and contract_item.attempts == 1
-                                    and contract_item.check_ids and not resume and not rescue_retry),
+                                    and contract_item.check_ids and not resume and not rescue_retry
+                                    and CAP_NETWORK_ACCESS not in security.capabilities),
             rescue_completed_effects=frozenset(saved_effects) if rescue_retry else frozenset(),
             explicit_files=set(inputs.get("explicit_files") or []),
             attachments=set(inputs.get("attachments") or []),

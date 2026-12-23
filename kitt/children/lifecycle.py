@@ -318,7 +318,7 @@ class ChildAgentManager:
             or ["read_file", "search", "repository_map"]
         )
         parent_caps = (
-            security_context.capabilities
+            security_context.delegable_capabilities
             if security_context is not None
             else (
                 parent_capabilities

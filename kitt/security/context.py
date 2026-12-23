@@ -99,6 +99,12 @@ class ExecutionSecurityContext:
     fencing_subject_type: Optional[str] = None
     fencing_subject_id: Optional[str] = None
     fencing_subject_conversation_id: Optional[str] = None
+    autonomous_network_default: bool = False
+
+    @property
+    def delegable_capabilities(self) -> FrozenSet[str]:
+        # Default root-only auto-contract authority is never inherited.
+        return self.capabilities - {CAP_NETWORK_ACCESS} if self.autonomous_network_default else self.capabilities
 
     def has_capability(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -161,6 +167,7 @@ class ExecutionSecurityContext:
             "fencing_subject_type": self.fencing_subject_type,
             "fencing_subject_id": self.fencing_subject_id,
             "fencing_subject_conversation_id": self.fencing_subject_conversation_id,
+            **({"autonomous_network_default": True} if self.autonomous_network_default else {}),
         }
 
     @classmethod
@@ -183,6 +190,7 @@ class ExecutionSecurityContext:
             principal_type=str(payload.get("principal_type", "UNKNOWN")),
             principal_id=str(payload.get("principal_id", "unknown")),
             capabilities=caps,
+            autonomous_network_default=payload.get("autonomous_network_default") is True,
             trace_id=str(payload.get("trace_id") or uuid.uuid4().hex),
             parent_principal_id=payload.get("parent_principal_id"),
             path_scope=path_scope,
@@ -266,7 +274,7 @@ class ExecutionSecurityContext:
         the parent's path scope unchanged.
         """
         requested_caps = canonicalize_capabilities(requested_capabilities)
-        skill_caps = requested_caps & set(self.capabilities)
+        skill_caps = requested_caps & set(self.delegable_capabilities)
         requested_scope = None if allowed_paths is None else list(allowed_paths)
         skill_scope = _intersect_path_scopes(self.path_scope, requested_scope)
         if requested_scope is not None and skill_scope == frozenset():
@@ -309,7 +317,7 @@ class ExecutionSecurityContext:
     ) -> ExecutionSecurityContext:
         child_caps = compute_child_privileges(
             requested=requested_capabilities,
-            parent_capabilities=self.capabilities,
+            parent_capabilities=self.delegable_capabilities,
             policy_allowed=workspace_policy_caps,
         )
         if autonomy_policy_caps is not None:

@@ -73,7 +73,7 @@ def shell_contract(*, compact: bool = False, network: bool = False) -> str:
             'and content to the complete executable POSIX command, including real file paths. '
             'Use relative workspace paths; cwd/variables/functions persist. Respect sandbox/permissions. '
             'Read missing source; ' + discovery + ' Edit real files. '
-            'When validating, run tests directly, never in output pipelines. '
+            'Run install/build/test alone; no pipes or echoes. '
             + (online + ' Never' if network else 'Request approved dependency provisioning and verify offline; never')
             + ' fake artifacts, downgrade versions or skip tests. '
             'Set type to final only after the host confirms the requested work, or to report an actual blocker. '
@@ -90,7 +90,7 @@ def shell_contract(*, compact: bool = False, network: bool = False) -> str:
         "Verify evidence paths/ranges; inferred calls are hints. "
         "Batch small related reads into one shell script (use targeted sed -n A,Bp ranges for larger files), "
         "edit and verify in few actions. "
-        "Run build/test commands alone: output pipelines can hide failure status. Missing dependencies are "
+        "Install/build/test alone: output pipelines can hide failure status. Missing dependencies are "
         "environment blockers. "
         + (online if network else "Request approved provisioning and rerun offline.")
         + " Never fabricate, copy or rename "
@@ -458,10 +458,10 @@ def _validation_executable(argv: Sequence[str]) -> bool:
     )
 
 
-def is_validation_process(argv: Sequence[str]) -> bool:
+def _contains_command(argv: Sequence[str], predicate) -> bool:
     script = shell_command_script(argv)
     if script is None:
-        return _validation_executable(argv)
+        return predicate(argv)
     try:
         lexer = shlex.shlex(script.strip(), posix=True, punctuation_chars=True)
         lexer.whitespace = " \t\r"
@@ -476,12 +476,60 @@ def is_validation_process(argv: Sequence[str]) -> bool:
     segment: list[str] = []
     for token in [*tokens, ";"]:
         if token in {"\n", ";", ";;", "&&", "||", "&", "|", "(", ")", "{", "}"}:
-            if _validation_executable(segment):
+            if predicate(segment):
                 return True
             segment = []
         elif segment or (token not in {"!", "command", "exec", "time"} and not _ENV_ASSIGN_RE.match(token)):
             segment.append(token)
     return False
+
+
+
+def is_validation_process(argv: Sequence[str]) -> bool:
+    return _contains_command(argv, _validation_executable)
+
+
+# Package managers and generators can report success only when their own
+# exit status is observed, just like build/test executables. Keep this
+# distinct from validation: installing dependencies is not a passing test.
+_DEPENDENCY_COMMAND_RE = re.compile(
+    r"^(?:npm|pnpm|yarn|bun)\s+(?:-[^\s]+\s+)*(?:install|i|ci|add|update|upgrade|remove|uninstall|exec|dlx|create|init)(?:\s|$)"
+    r"|^npx(?:\s|$)"
+    r"|^cargo\s+(?:install|fetch|update)(?:\s|$)"
+    r"|^go\s+(?:get|install|build|vet|mod\s+(?:download|tidy))(?:\s|$)"
+    r"|^(?:pip3?|python3?\s+-m\s+pip)\s+(?:install|download|wheel|uninstall)(?:\s|$)"
+    r"|^uv\s+(?:sync|run|pip\s+install|tool\s+install)(?:\s|$)"
+    r"|^dotnet\s+(?:restore|tool\s+(?:install|update))(?:\s|$)"
+    r"|^(?:composer|bundle)\s+(?:install|update|require)(?:\s|$)"
+    r"|^mvnw?\s+(?:-[^\s]+\s+)*(?:dependency:[^\s]+|[^\s]+:go-offline)(?:\s|$)",
+    re.IGNORECASE,
+)
+
+
+def _dependency_executable(argv: Sequence[str]) -> bool:
+    if not argv:
+        return False
+    head = argv[0].replace("\\", "/").rsplit("/", 1)[-1]
+    return bool(_DEPENDENCY_COMMAND_RE.match(" ".join([head, *argv[1:]])))
+
+
+def unconfirmed_command_status(argv: Sequence[str]) -> tuple[str, str] | None:
+    """Status evidence only; never rewrite commands or infer exit codes from text."""
+    if not validation_status_is_ambiguous(argv):
+        return None
+    if is_validation_process(argv):
+        return (
+            "VALIDATION_STATUS_UNCONFIRMED",
+            "The shell exited with code 0, but this command can mask build/test failures. "
+            "Run the validation command alone to record its actual exit status.",
+        )
+    if _contains_command(argv, _dependency_executable):
+        return (
+            "TOOLCHAIN_STATUS_UNCONFIRMED",
+            "The shell exited with code 0, but a package/build command's own exit status is unknown. "
+            "Run that command alone, without output pipelines or status echoes.",
+        )
+    return None
 
 
 def validation_status_is_ambiguous(argv: Sequence[str]) -> bool:

@@ -1,4 +1,4 @@
-# K.I.T.T. Agent CLI 2.9.9
+# K.I.T.T. Agent CLI 2.9.10
 
 No modo autônomo, comandos comuns podem baixar, instalar e atualizar dependências dentro do workspace. Escrita fora dele continua protegida. Defina `KITT_AUTOPILOT_DELEGATE_NETWORK=false` antes de iniciar para manter execução offline.
 
