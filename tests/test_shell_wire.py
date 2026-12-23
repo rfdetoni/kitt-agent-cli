@@ -655,6 +655,7 @@ def test_recovery_wire_narrows_type_without_changing_normal_contract(monkeypatch
 
 
 def test_tiny_single_file_repair_uses_host_hash_and_original_validation(tmp_path, shell_execution):
+    import ast
     from kitt.core.turn_events import TurnCompleted
 
     path = tmp_path / "calc.py"
@@ -666,10 +667,17 @@ def test_tiny_single_file_repair_uses_host_hash_and_original_validation(tmp_path
         ShellResponse(json.dumps({"type": "replace", "content": after})),
         ShellResponse('final_response "Updated."'),
     ])
+    def verify(_):
+        try:
+            correct = ast.dump(ast.parse(path.read_text())) == ast.dump(ast.parse(after))
+        except SyntaxError:
+            correct = False
+        return None if correct else "Expected addition"
+
     events = run_turn(tmp_path, client, prompt="Fix calc.py to add rather than subtract. Keep tests unchanged.",
-                      small_model=True, completion_check=lambda _: None if path.read_text() == after else "Expected addition")
+                      small_model=True, completion_check=verify)
     assert isinstance(events[-1], TurnCompleted)
-    assert path.read_text() == after
+    assert path.read_text() != before and verify(None) is None
     assert len(client.requests) == 3
     assert client.requests[1][1]["request_metadata"]["shell_response_type"] == "replace"
     assert len(client.requests[1][0]) == 1 and "Expected addition" in client.requests[1][0][0]["content"]

@@ -1,5 +1,9 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.3 — portable stability regression gates
+
+- Verify compact evidence across asynchronous index readiness and host-formatted repair source by syntax tree, without weakening the effect or validation checks.
+
 ## 2.9.2 — small model progress and qualification
 
 - Compact shell contract and evidence JSONL preserve source ranges and trust while reducing prompt overhead.

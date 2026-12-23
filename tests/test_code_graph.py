@@ -194,5 +194,11 @@ def test_compact_context_retains_structural_evidence_and_isolates_cache(tmp_path
         rows = [json.loads(line) for line in light.content.splitlines() if line.startswith("{")]
         assert any(row.get("content") == source and row["trust"] == "WORKSPACE_DATA" for row in rows)
         assert not any("fake" in row for row in rows)
-        assert get(False).content == full.content
-        assert get(True).content == light.content
+        # Native indexing can transition PARTIAL -> READY between reads.
+        # Compare stable evidence and wire format, not asynchronous readiness.
+        full_again = get(False).content.splitlines()
+        light_again = get(True).content.splitlines()
+        assert full_again[0].endswith("serialization=jsonl")
+        assert light_again[0].endswith("serialization=compact-jsonl")
+        assert full_again[1:] == full.content.splitlines()[1:]
+        assert light_again[1:] == light.content.splitlines()[1:]
