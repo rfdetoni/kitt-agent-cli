@@ -105,7 +105,7 @@ def run_coding_trial(client, fixture: dict[str, str], task: str, harness: str, *
         conversation = history.new_conversation()
         processor = build_turn_processor(str(root), context_client=client, execution_client=client,
             history_service=history, config=RuntimeConfig(persistence_enabled=False, semantic_mode="local",
-                max_model_calls_per_turn=6, max_tool_calls_per_turn=8, max_turn_duration_seconds=600,
+                autonomous_shell_network=False, max_model_calls_per_turn=6, max_tool_calls_per_turn=8, max_turn_duration_seconds=600,
                 provider_failover_enabled=False, max_output_limit_recoveries=0))
         cleanup.callback(processor.registry.close)
         cleanup.callback(processor.close)

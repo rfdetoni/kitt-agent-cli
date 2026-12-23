@@ -129,11 +129,20 @@ class ManagedProcessManager:
                 process_id = self._shell_sessions.get(shell_key)
             session = self._get(process_id) if process_id else None
             if session is not None:
-                self._validate_control(session, security_context)
                 if session.plan.profile != sandbox_profile:
-                    raise PermissionError("persistent shell sandbox profile changed")
-                if session.process.poll() is not None:
+                    # Retire the old worker before changing egress authority;
+                    # never run an offline action in a retained online shell.
+                    ProcessRunner._terminate_tree(session.process)
+                    if session.process.poll() is None:
+                        raise PermissionError("cannot retire persistent shell with previous sandbox profile")
+                    self._cleanup_plan(session)
+                    with self._lock:
+                        self._shell_sessions.pop(shell_key, None)
                     session = None
+                elif session.process.poll() is not None:
+                    session = None
+                else:
+                    self._validate_control(session, security_context)
             if session is None:
                 info = self.start(argv=["sh"], conversation_id=conversation_id,
                                   turn_id=turn_id, security_context=security_context,
@@ -150,7 +159,11 @@ class ManagedProcessManager:
                     raise RuntimeError("persistent shell is not accepting stdin")
                 # Keep completion markers on the original streams even if a
                 # script persistently redirects standard output or error.
-                session.process.stdin.write(b"exec 8>&1 9>&2\n")
+                session.process.stdin.write(
+                    b'exec 8>&1 9>&2\n'
+                    b'if [ -n "${KITT_WORKSPACE_PACKAGE_BINS:-}" ]; then '
+                    b'export PATH="$KITT_WORKSPACE_PACKAGE_BINS:$PATH"; fi\n'
+                )
                 session.process.stdin.flush()
                 with self._lock:
                     self._shell_sessions[shell_key] = process_id

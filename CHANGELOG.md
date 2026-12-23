@@ -1,5 +1,10 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.5 — autonomous workspace package networking
+
+- Enable network for ordinary autonomous root development commands by default, without requiring the model to supply a flag; preserve offline verification gates, explicit opt-out, scoped principals, privacy modes and filesystem confinement.
+- Initialize persistent-shell package caches and CLI paths before a project manifest exists; install npm global-style tools into a workspace-local prefix and retire old shells on network profile changes.
+
 ## 2.9.4 — environment and shell reliability
 
 - Prepare manifestless literal npm generators offline after one exact, explicit network approval; package downloads disable lifecycle scripts and non-registry transports, and scaffolding is not a build/test receipt.

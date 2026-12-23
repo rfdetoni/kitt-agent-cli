@@ -234,19 +234,22 @@ class SafeRuntime:
         # Backward tool traffic is deliberately routed to the contained worker
         # for autonomous principals. Policy restrictions on host process.run
         # remain unchanged when sandbox or delegated authority is absent.
-        if op == "process.run":
-            policy = getattr(self.registry, "policy", None) if self.registry else None
+        policy = getattr(self.registry, "policy", None) if self.registry else None
+        autonomous_root = (
+            security_context is not None
+            and not getattr(security_context, "is_path_scoped", False)
+            and {CAP_REPO_WRITE, CAP_PROCESS_RUN} <= capabilities
+            and getattr(getattr(policy, "autonomy", None), "level", "") == "autonomous"
+        )
+        implicit_network = (
+            op in {"process.run", "sandbox.run"}
+            and autonomous_root and CAP_NETWORK_ACCESS in capabilities
+            and "network" not in args and approval_grant is None
+        )
+        if op == "process.run" and autonomous_root:
             sandbox = getattr(getattr(self.registry, "process_runner", None), "sandbox", None)
-            if (
-                security_context is not None
-                and not getattr(security_context, "is_path_scoped", False)
-                and CAP_REPO_WRITE in capabilities
-                and CAP_PROCESS_RUN in capabilities
-                and policy is not None
-                and getattr(getattr(policy, "autonomy", None), "level", "") == "autonomous"
-                and sandbox is not None
-                and sandbox.is_strong_available("workspace-write")
-            ):
+            profile = "workspace-write+network" if implicit_network or args.get("network") is True else "workspace-write"
+            if sandbox is not None and sandbox.is_strong_available(profile):
                 op = "sandbox.run"
                 spec = self.operation_registry[op]
 
@@ -285,6 +288,8 @@ class SafeRuntime:
                         approval_grant, expected_approval_id,
                     ))
             check_requested_workspace_paths(self.root, op, args)
+            if implicit_network:
+                args = {**args, "network": True}
         except WorkspaceScopeRequired as exc:
             return self._result(start, SafeRuntimeResult(
                 False, op, error=str(exc), metadata=exc.metadata,
@@ -420,9 +425,10 @@ class SafeRuntime:
                 return self._result(start, SafeRuntimeResult(
                     False, op, error="sandbox.run requires an autonomous, workspace-write principal",
                 ))
-            if sandbox is None or not sandbox.is_strong_available("workspace-write"):
+            profile = "workspace-write+network" if args.get("network") is True else "workspace-write"
+            if sandbox is None or not sandbox.is_strong_available(profile):
                 return self._result(start, SafeRuntimeResult(
-                    False, op, error="sandbox.run needs functional Bubblewrap or prepared Docker image",
+                    False, op, error="sandbox.run needs functional Bubblewrap or prepared Docker image for " + profile,
                 ))
             if args.get("network", False) is True and CAP_NETWORK_ACCESS not in capabilities:
                 return self._result(start, SafeRuntimeResult(

@@ -470,11 +470,12 @@ The broker derives the authorized host workspace from its own Docker
 `/workspace` bind-mount metadata; no host path needs to be entered manually.
 The optional trusted `KITT_BROKER_HOST_WORKSPACE` override must be an absolute,
 non-root host path. A missing/unverifiable mount fails closed.
-To approve network access once before an autonomous task, the operator sets
-`KITT_AUTOPILOT_DELEGATE_NETWORK=true` for the Agent and
-`KITT_BROKER_ALLOW_NETWORK=true` for the broker. The former adds
-`network.access` only to new unscoped root user contexts; path-scoped child
-principals do not gain a grant automatically. This is deliberately opt-in.
+Autonomous development turns have network access by default for workspace
+package installation and updates. Set `KITT_AUTOPILOT_DELEGATE_NETWORK=false`
+before starting the Agent to keep commands offline. Plan/ask, read-only,
+scoped/delegated principals and offline/local-only privacy modes do not gain
+automatic network authority. A Compose broker still needs the separate
+operator setting `KITT_BROKER_ALLOW_NETWORK=true`.
 
 Network-enabled workers additionally require operator
 `KITT_BROKER_ALLOW_NETWORK=true` and model runtime `network.access`
@@ -490,7 +491,13 @@ The principal must hold both `process.run` and `repo.write` capabilities.
 In autonomous mode, existing `process.run` calls are automatically redirected
 through `sandbox.run` when the sandbox and capabilities are available, allowing
 unmodified agent prompts to use the contained executor.
-Network access additionally requires predelegated `network.access`.
+The host supplies `network=true` for ordinary autonomous shell commands when
+network capability is present; explicit `network=false` remains offline.
+Network availability does not change workspace write permissions, host
+credential masks or strong sandbox requirements. Package caches and local CLI
+installations remain inside the workspace; no sudo or system-wide installation
+is granted. Use trusted workspaces: network-enabled code can communicate with
+external services. Registered offline validation gates remain offline.
 
 The Docker worker selects an official Java 25/Maven, Gradle/JDK 25, Node 24, or Rust
 toolchain image based on the invoked command. Generic Git and inspection commands
@@ -511,9 +518,7 @@ Docker image (`KITT_AUTOPILOT_IMAGE`, default
 `ghcr.io/rfdetoni/kitt-agent-cli:latest`). Prepare the image with
 `docker pull ghcr.io/rfdetoni/kitt-agent-cli:latest` outside the agent. The
 Docker socket and host home are not mounted; guest filesystem is read-only
-except for the authorized workspace and private tmpfs. Network defaults to
-none; network-capable tasks use Docker bridge egress, so only delegate it to
-trusted workspaces. The repository's `.git` remains writable by the task;
+except for the authorized workspace and private tmpfs. Network-capable tasks use Docker bridge egress; only use this mode in trusted workspaces. The repository's `.git` remains writable by the task;
 use a disposable checkout/worktree for untrusted code.
 
 The autonomous Bubblewrap executor permits Git metadata writes when `.git` is

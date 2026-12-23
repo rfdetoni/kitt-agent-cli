@@ -301,7 +301,7 @@ def run(only=None, context_window=65536):
             (workspace / name).write_text(text, encoding="utf-8")
         if only == "process.run":
             (workspace / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
-        with patch.dict(os.environ, {"KITT_HOME": str(private), "KITT_CONTROL_CENTER_CONFIG": str(overlay), "KITT_DAEMON": "0", "KITT_SCHEDULER": "0", "KITT_MEMORY_AUTOSTART": "0"}):
+        with patch.dict(os.environ, {"KITT_HOME": str(private), "KITT_CONTROL_CENTER_CONFIG": str(overlay), "KITT_DAEMON": "0", "KITT_SCHEDULER": "0", "KITT_MEMORY_AUTOSTART": "0", "KITT_AUTOPILOT_DELEGATE_NETWORK": "false"}):
             trust = ProviderEndpointTrustStore()
             trust.trust("local", ENDPOINT)
             profile = ModelProfile(backend="local", protocol="openai-compatible", model="qwen4", base_url=ENDPOINT,

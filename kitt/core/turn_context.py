@@ -21,7 +21,7 @@ from kitt.context_filter.semantic_filter import (
 )
 from kitt.core.execution_request import ExecutionRequest
 from kitt.core.roles import resolve_agent_role, restrict_tools
-from kitt.security.capabilities import CAP_CHILD_SPAWN, CAP_REPO_READ
+from kitt.security.capabilities import CAP_CHILD_SPAWN, CAP_NETWORK_ACCESS, CAP_REPO_READ
 from kitt.core.turn_command import TurnCommand
 from kitt.core.turn_helpers import (
     _attachment_path_key,
@@ -1128,7 +1128,7 @@ class TurnContextMixin:
             if shell_wire:
                 from kitt.domain.shell_facade import shell_contract
 
-                tool_instructions = shell_contract(compact=compact)
+                tool_instructions = shell_contract(compact=compact, network=CAP_NETWORK_ACCESS in plan.enabled_tools)
             builder.add(
                 ContextKind.TOOL_SCHEMA,
                 {

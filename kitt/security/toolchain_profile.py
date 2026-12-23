@@ -56,7 +56,8 @@ _SCRUB_ENV = frozenset({
     "CARGO_HOME", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
     "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
     "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "RUSTUP_HOME",
-    "VIRTUAL_ENV", "GOMODCACHE", "GOCACHE", "GOENV", "GOPATH", "GOTOOLCHAIN",
+    "VIRTUAL_ENV", "GOMODCACHE", "GOCACHE", "GOENV", "GOPATH", "GOBIN", "GOTOOLCHAIN",
+    "PYTHONUSERBASE", "KITT_WORKSPACE_PACKAGE_BINS",
     "GOFLAGS", "GOWORK", "GOPROXY", "GOSUMDB", "GONOPROXY", "GOPRIVATE", "GONOSUMDB",
     "GOINSECURE", "GOVCS", "GOAUTH",
     "DOTNET_CLI_HOME",
@@ -96,6 +97,13 @@ def detect_toolchains(root: Path, cwd: Path, argv: Sequence[str] = ()) -> tuple[
     if "dotnet" not in found and any(_has_dotnet_manifest(place) for place in directories):
         found.add("dotnet")
     return tuple(sorted(found))
+
+
+def retained_shell_toolchains(root: Path, cwd: Path) -> tuple[str, ...]:
+    # A shell can create a project or install a CLI before a manifest exists.
+    # Set workspace-local defaults once at shell startup, not on each frame.
+    return tuple(sorted(set(detect_toolchains(root, cwd)) |
+                        {"npm", "python", "cargo", "go", "gradle", "dotnet"}))
 
 
 def _has_dotnet_manifest(directory: Path) -> bool:
@@ -214,7 +222,8 @@ def _workspace_cache_environment(
     cache_families = [name for name in toolchains if name != "maven"]
     if cache_families:
         fs = WorkspaceFileSystem(root)
-        children = {"python": ("uv", "pip"), "go": ("modules", "build"), "dotnet": ("packages", "http")}
+        children = {"npm": ("global",), "python": ("uv", "pip", "user"),
+                    "go": ("modules", "build", "bin"), "dotnet": ("packages", "http")}
         for name in cache_families:
             directories = tuple(f"{name}/{child}" for child in children[name]) if name in children else (name,)
             for rel in directories:
@@ -225,7 +234,8 @@ def _workspace_cache_environment(
         # npm 11 refuses the same path for user and global config. Both
         # paths are non-injectable in POSIX workers: /dev/null is a device,
         # and a child under that device cannot exist (ENOTDIR is ignored).
-        env.update(npm_config_cache=str(cache / "npm"), npm_config_userconfig="/dev/null",
+        env.update(npm_config_cache=str(cache / "npm"), npm_config_prefix=str(cache / "npm" / "global"),
+                   npm_config_userconfig="/dev/null",
                    npm_config_globalconfig="/dev/null/kitt", npm_config_color="false")
     if "cargo" in toolchains:
         env.update(CARGO_HOME=str(cache / "cargo"), CARGO_TERM_COLOR="never")
@@ -233,15 +243,20 @@ def _workspace_cache_environment(
         python = cache / "python"
         env.update(UV_CACHE_DIR=str(python / "uv"), UV_PYTHON_DOWNLOADS="never",
                    PIP_CACHE_DIR=str(python / "pip"), PIP_CONFIG_FILE="/dev/null",
-                   PIP_DISABLE_PIP_VERSION_CHECK="1")
+                   PIP_DISABLE_PIP_VERSION_CHECK="1", PYTHONUSERBASE=str(python / "user"))
     if "go" in toolchains:
         go = cache / "go"
         env.update(GOMODCACHE=str(go / "modules"), GOCACHE=str(go / "build"),
-                   GOENV="off", GOTOOLCHAIN="local")
+                   GOENV="off", GOTOOLCHAIN="local", GOBIN=str(go / "bin"))
     if "dotnet" in toolchains:
         dotnet = cache / "dotnet"
         env.update(NUGET_PACKAGES=str(dotnet / "packages"), NUGET_HTTP_CACHE_PATH=str(dotnet / "http"),
                    DOTNET_CLI_TELEMETRY_OPTOUT="1")
+    package_bins = {"npm": cache / "npm" / "global" / "bin",
+                    "python": cache / "python" / "user" / "bin",
+                    "cargo": cache / "cargo" / "bin", "go": cache / "go" / "bin"}
+    if bins := [str(package_bins[family]) for family in toolchains if family in package_bins]:
+        env["KITT_WORKSPACE_PACKAGE_BINS"] = ":".join(bins)
     if network_isolated:
         for family, name, value in (
             ("cargo", "CARGO_NET_OFFLINE", "true"), ("npm", "npm_config_offline", "true"),
@@ -277,10 +292,9 @@ def container_toolchain_environment(
     """Return fixed env overrides on the existing /workspace bind, never a host-home mount."""
     if not writable:
         return {}, ()
-    # A retained shell cannot state its future commands. Use the same project
-    # signals as the image selector, but do not create caches for ordinary git
-    # and inspection commands merely because the project has build manifests.
-    families = (detect_toolchains(root, cwd) if tuple(argv) == ("sh",)
+    # Retained shells need package defaults before a manifest exists. Do not
+    # create caches for ordinary direct Git/inspection commands.
+    families = (retained_shell_toolchains(root, cwd) if tuple(argv) == ("sh",)
                 else tuple(sorted(_command_toolchains(argv))))
     guest_root = PurePosixPath("/workspace")
     env = _workspace_cache_environment(root, guest_root, families, network_isolated=network_isolated)

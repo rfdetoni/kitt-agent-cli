@@ -213,7 +213,10 @@ def classify_toolchain_failure(
         return (
             "TOOLCHAIN_EXECUTABLE_UNAVAILABLE",
             "A required executable is unavailable in the active worker. Use project.probe_env "
-            "and provision the matching toolchain as operator; do not retry the unchanged command.",
+            + ("and provision the matching toolchain as operator; " if network_isolated else
+               "and install the missing CLI using the workspace package manager if available; "
+               "ask the operator only for a missing base runtime; ")
+            + "do not retry the unchanged command.",
         )
     if network_isolated:
         if any(phrase in clean for phrase in (

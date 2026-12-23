@@ -379,7 +379,7 @@ def run(root: Path, url: str, model: str, *, simulated: bool, allow_lan: bool = 
     with tempfile.TemporaryDirectory(prefix="kitt-maven-private-") as private, ExitStack() as cleanup:
         cleanup.enter_context(patch.dict(os.environ, {
             "KITT_HOME": private, "KITT_CONTROL_CENTER_CONFIG": str(Path(private) / "overlay.json"),
-            "KITT_DAEMON": "0", "KITT_SCHEDULER": "0", "KITT_MEMORY_AUTOSTART": "0",
+            "KITT_DAEMON": "0", "KITT_SCHEDULER": "0", "KITT_MEMORY_AUTOSTART": "0", "KITT_AUTOPILOT_DELEGATE_NETWORK": "false",
             "KITT_LOG_STREAM_CHUNKS": "0",
         }))
         for module in (openai_chat, local_server, rustingstrata):

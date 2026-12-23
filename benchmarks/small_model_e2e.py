@@ -416,7 +416,7 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
             "KITT_CONTROL_CENTER_CONFIG": str(Path(private) / "overlay.json"),
             "KITT_DAEMON": "0",
             "KITT_SCHEDULER": "0",
-            "KITT_MEMORY_AUTOSTART": "0",
+            "KITT_MEMORY_AUTOSTART": "0", "KITT_AUTOPILOT_DELEGATE_NETWORK": "false",
             "KITT_PROVIDER_FAILOVER": "0",
         },
     ), patch.object(openai_chat, "secure_urlopen", transport), patch.object(

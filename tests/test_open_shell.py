@@ -248,7 +248,9 @@ def test_shell_turn_dispatches_script(tmp_path, shell_execution):
     assert any("HELLO" in message["content"] for message in client.requests[1][0])
 
 
-def test_shell_state_survives_multiple_turns(tmp_path, shell_execution, monkeypatch):
+@pytest.mark.parametrize("network_enabled", [True, False])
+def test_shell_state_survives_multiple_turns(tmp_path, shell_execution, monkeypatch, network_enabled):
+    monkeypatch.setenv("KITT_AUTOPILOT_DELEGATE_NETWORK", "true" if network_enabled else "false")
     from kitt.composition.turn import build_turn_processor
     from kitt.core.runtime_config import RuntimeConfig
     from kitt.core.turn_command import TurnCommand
@@ -273,7 +275,7 @@ def test_shell_state_survives_multiple_turns(tmp_path, shell_execution, monkeypa
 
     def record_plan(argv, cwd, **kwargs):
         if argv == ["sh"]:
-            shell_launches.append(kwargs.get("preinstalled_toolchain_only"))
+            shell_launches.append((kwargs.get("profile"), bool(kwargs.get("preinstalled_toolchain_only"))))
         return plan(argv, cwd, **kwargs)
 
     monkeypatch.setattr(sandbox, "plan", record_plan)
@@ -285,7 +287,9 @@ def test_shell_state_survives_multiple_turns(tmp_path, shell_execution, monkeypa
         list(processor.run_turn(TurnCommand("conv", "Create a file using shell.", turn_id="t1", no_history=True)))
         list(processor.run_turn(TurnCommand("conv", "Create a file using shell.", turn_id="t2", no_history=True)))
         assert (tmp_path / "sub" / "state.txt").read_text() == "hello"
-        assert shell_launches == [True]  # one retained worker, with no implicit image pull
+        assert shell_launches == [
+            ("workspace-write+network" if network_enabled else "workspace-write", not network_enabled)
+        ]  # one retained worker; the offline profile cannot pull an image
     finally:
         processor.close()
         processor.registry.close()

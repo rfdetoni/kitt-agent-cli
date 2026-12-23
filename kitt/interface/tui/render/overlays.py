@@ -88,10 +88,10 @@ def _autonomy_text(ui) -> str:
         f"│ Perfil Atual: [ {curr.level.upper()} ]  Comandos: [ {command_mode} ]\n" +
         "│\n" +
         "│ Política para comandos e alterações:\n" +
-        f"│ {hover_marker('autonomy.profile', 'autonomous')}[1/A] ALLOW ALL (PADRÃO): Automático no workspace / VMs, com sandbox\n" +
+        f"│ {hover_marker('autonomy.profile', 'autonomous')}[1/A] ALLOW ALL (PADRÃO): Sandbox com rede* e escrita no workspace\n" +
         f"│ {hover_marker('autonomy.profile', 'supervised')}[2/S] ASK       : Pedir aprovação antes de comandos e alterações\n" +
         f"│ {hover_marker('autonomy.profile', 'read_only')}[3/D] DENY      : Bloquear comandos, alterações e subagentes\n" +
-        "│\n" +
+        "│ *Rede no modo autônomo; respeita configuração offline e permissões.\n" +
         "│ Regras Salvas no Workspace:\n" +
         f"{rules_str}\n" +
         "│\n" +

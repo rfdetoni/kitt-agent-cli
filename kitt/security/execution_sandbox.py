@@ -27,6 +27,7 @@ from kitt.security.toolchain_profile import (
     container_env_arguments,
     container_toolchain_environment,
     detect_toolchains,
+    retained_shell_toolchains,
 )
 from kitt.security.workspace_fs import WorkspaceFileSystem
 
@@ -742,7 +743,8 @@ class ExecutionSandbox:
         scratch = self._scratch()
         network_isolated = profile == "workspace-write"
         toolchains = (
-            detect_toolchains(self.root, cwd, argv)
+            (retained_shell_toolchains(self.root, cwd) if tuple(argv) == ("sh",)
+             else detect_toolchains(self.root, cwd, argv))
             if profile in {"workspace-write", "workspace-write+network"} else ()
         )
         temp_dir = scratch

@@ -46,6 +46,7 @@ class RuntimeConfig:
     history_enabled: bool = True
     persistence_enabled: bool = True
     privacy_mode: str = "hybrid_redacted"
+    autonomous_shell_network: bool = True
 
     artifact_inline_limit: int = 32768
     max_artifact_bytes: int = 8 * 1024 * 1024

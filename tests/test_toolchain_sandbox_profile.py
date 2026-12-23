@@ -263,3 +263,23 @@ def test_private_source_aliases_are_rejected_by_semantic_and_handle_readers(work
             adapter._safe_path("innocent.py")
     with pytest.raises(PermissionError, match="operator-only"):
         ContextHandleResolver(root)._resolve_file_slice("innocent.py")
+
+
+def test_empty_workspace_shell_can_install_local_cli_before_manifest(tmp_path, monkeypatch):
+    sandbox = ExecutionSandbox(tmp_path, auto_detect=False)
+    monkeypatch.setattr(sandbox, "_probe_bwrap", lambda **_: ("/usr/bin/bwrap", (0, 12, 0)))
+    plan = sandbox.plan(["sh"], tmp_path, profile="workspace-write+network", require_strong=True)
+    try:
+        env = sandbox_subprocess_env(plan)
+        prefix = tmp_path / ".kitt-toolchain-cache/npm/global"
+        assert env["npm_config_prefix"] == str(prefix)
+        assert prefix.is_dir()
+        assert str(prefix / "bin") in env["KITT_WORKSPACE_PACKAGE_BINS"].split(":")
+        assert "npm_config_offline" not in env
+        assert "GOPROXY" not in env or env["GOPROXY"] != "off"
+        assert "--unshare-net" not in plan.argv
+        assert plan.strong and not plan.network_isolated
+        assert plan.argv[plan.argv.index("--ro-bind") + 1:plan.argv.index("--ro-bind") + 3] == ["/", "/"]
+        assert not any(value in env for value in ("GITHUB_TOKEN", "OPENAI_API_KEY"))
+    finally:
+        sandbox.cleanup(plan)

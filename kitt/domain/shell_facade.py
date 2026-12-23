@@ -63,7 +63,8 @@ def parse_shell_action(raw: str) -> ShellAction:
     return ShellAction("sh", "process.run", arguments)
 
 
-def shell_contract(*, compact: bool = False) -> str:
+def shell_contract(*, compact: bool = False, network: bool = False) -> str:
+    online = "Install/update dependencies inside the workspace using local tools and noninteractive flags, not system-wide installs."
     if compact:
         return (
             'Return one JSON object with keys type and content. For an action, set type to shell '
@@ -71,8 +72,9 @@ def shell_contract(*, compact: bool = False) -> str:
             'Use relative paths from '
             'the workspace; cwd, variables and functions persist. Respect sandbox and permissions. '
             'Read missing source only, then edit the actual files (e.g. sed or a patch). '
-            'When validating, run tests directly, never in output pipelines. Request approved dependency provisioning '
-            'and verify offline; never fake artifacts, downgrade versions or skip tests. '
+            'When validating, run tests directly, never in output pipelines. '
+            + (online + ' Never' if network else 'Request approved dependency provisioning and verify offline; never')
+            + ' fake artifacts, downgrade versions or skip tests. '
             'Set type to final only after the host confirms the requested work, or to report an actual blocker. '
             'Put the truthful result in content. Escape quotes and newlines.'
         )
@@ -87,7 +89,9 @@ def shell_contract(*, compact: bool = False) -> str:
         "Batch small related reads into one shell script (use targeted sed -n A,Bp ranges for larger files), "
         "then apply focused edits and verify in as few shell actions as possible. "
         "Run build/test commands alone: output pipelines can hide failure status. Missing dependencies are "
-        "environment blockers. Request approved provisioning and rerun offline. Never fabricate, copy or rename "
+        "environment blockers. "
+        + (online if network else "Request approved provisioning and rerun offline.")
+        + " Never fabricate, copy or rename "
         "artifacts, downgrade versions or skip tests to pass. Use standalone mvn or ./mvnw for the workspace cache. "
         'When finished, return {"type":"final","content":"summary"}. '
         'Escape newlines and quotes in JSON strings.'
