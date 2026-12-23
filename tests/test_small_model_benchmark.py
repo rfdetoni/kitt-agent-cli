@@ -112,3 +112,111 @@ def test_extended_fixtures_detect_failure_and_accept_fix(tmp_path, name, file, c
     assert run().returncode == 1
     (tmp_path / file).write_text(corrected, encoding="utf-8")
     assert run().returncode == 0
+
+
+def test_native_benchmark_uses_full_chat_shell_grammar_and_measured_usage(monkeypatch):
+    from kitt.domain.providers import ShellResponse
+    from kitt.domain.shell_facade import shell_grammar
+
+    endpoint = "http://127.0.0.1:8080"
+    props = {
+        "provider": "kitt-inference", "api_version": 1, "loaded_model": "small-model",
+        "server_id": "ef7c9b02-ba6a-4bb8-ad46-1c3746baa3a6",
+        "boot_id": "f23cf621-b0d4-4023-8028-c898a533d47c",
+        "context_window": 8192, "model_fingerprint": "model-fingerprint",
+        "session_protocols": ["kitt-session/1"],
+        "capabilities": ["sse", "full_chat", "grammar", "json_schema", "thinking"],
+        "session_limits": {"max_output_tokens": 4096},
+    }
+    seen = []
+
+    class Response(io.BytesIO):
+        status = 200
+
+        def __init__(self, raw, content_type="application/json"):
+            super().__init__(raw)
+            self.headers = {"Content-Type": content_type}
+
+    def wire(request, *, local_only, **kwargs):
+        assert local_only is True
+        seen.append((request.get_method(), request.full_url))
+        assert not request.has_header("Authorization")
+        if request.full_url == f"{endpoint}/v1/models":
+            return Response(b'{"data":[{"id":"small-model"},{"id":"fallback"}]}')
+        if request.full_url == f"{endpoint}/props":
+            return Response(json.dumps(props).encode())
+        assert request.full_url == f"{endpoint}/v1/chat/completions"
+        body = json.loads(request.data)
+        assert body["model"] == "small-model"
+        assert body["grammar"] == shell_grammar()
+        assert body["stream_options"] == {"include_usage": True}
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+        assert "thinking" not in body
+        assert "messages" in body and body["messages"][-1]["content"] == "test"
+        assert "tools" not in body and "response_format" not in body
+        chunks = [
+            {"choices": [{"delta": {"content": "pwd"}, "finish_reason": None}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 2},
+             "timings": {"predicted_per_second": 42}},
+        ]
+        return Response(
+            b"".join(b"data: " + json.dumps(chunk).encode() + b"\n\n" for chunk in chunks)
+            + b"data: [DONE]\n\n", "text/event-stream",
+        )
+
+    def trial(client, fixture, prompt, harness, *, verify_before_final):
+        assert client.profile.protocol == "kitt-inference"
+        assert client.profile.supports_grammar and not client.profile.supports_tools
+        usage = []
+        chunks = list(client.chat_stream(
+            [{"role": "user", "content": "test"}],
+            tool_definitions=[{"name": "kitt_runtime", "description": "", "parameters": {}}],
+            usage_callback=usage.append,
+        ))
+        assert len(chunks) == 1 and isinstance(chunks[0], ShellResponse)
+        assert str(chunks[0]) == "pwd"
+        assert len(usage) == 1 and usage[0]["finish_reason"] == "stop"
+        assert usage[0]["timings"]["predicted_per_second"] == 42
+        return dict(
+            validation_ok=True, model_calls=1, duration_ms=1,
+            complete_measured_usage=True, validation_strong_network_isolated=True,
+            measured_prompt_tokens=usage[0]["prompt_tokens"],
+            measured_completion_tokens=usage[0]["completion_tokens"], unchanged_tests=True,
+            terminal_event="TurnCompleted", completion_validation_runs=0, fixture_sha256="hash",
+        )
+
+    monkeypatch.setattr(bench, "secure_urlopen", wire)
+    monkeypatch.setattr(bench, "run_coding_trial", trial)
+    report = bench.run(f"{endpoint}/v1", "small-model", 8192, "edit", provider="kitt-inference")
+    assert report["passed"] and report["wire_model_calls"] == 1
+    assert report["wire_http_requests"] == len(seen)
+    assert seen == [
+        ("GET", f"{endpoint}/v1/models"), ("GET", f"{endpoint}/props"),
+        ("GET", f"{endpoint}/props"), ("POST", f"{endpoint}/v1/chat/completions"),
+    ]
+    assert report["scenarios"][0]["measured_prompt_tokens"] == 20
+    assert report["scenarios"][0]["measured_completion_tokens"] == 2
+
+
+@pytest.mark.parametrize("field,value", [
+    ("loaded_model", "fallback"), ("provider", "unrelated"),
+    ("capabilities", ["full_chat", "json_schema"]),
+])
+def test_native_benchmark_refuses_unqualified_props_before_model_call(monkeypatch, field, value):
+    props = {
+        "provider": "kitt-inference", "loaded_model": "small-model",
+        "capabilities": ["full_chat", "grammar", "json_schema"],
+    }
+    props[field] = value
+
+    def wire(request, **kwargs):
+        assert request.get_method() == "GET"
+        if request.full_url.endswith("/models"):
+            return io.BytesIO(b'{"data":[{"id":"small-model"}]}')
+        assert request.full_url.endswith("/props")
+        return io.BytesIO(json.dumps(props).encode())
+
+    monkeypatch.setattr(bench, "secure_urlopen", wire)
+    with pytest.raises(ValueError, match="exact loaded model|full-chat grammar"):
+        bench.run("http://127.0.0.1:8080/v1", "small-model", 8192, "edit", provider="kitt-inference")

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import copy
 import json
+import math
 import time
 import uuid
 from dataclasses import dataclass
@@ -44,8 +46,18 @@ class HarnessExperimentService:
     ) -> str:
         if baseline_snapshot_id == candidate_snapshot_id:
             raise ValueError("baseline and candidate snapshots must differ")
+        self._direction(primary_metric)
+        self._direction(guardrail_metric)
+        if not isinstance(task, dict) or not task:
+            raise ValueError("experiment requires a task specification")
         experiment_id = f"hexp_{uuid.uuid4().hex}"
         with self.db.get_connection() as conn:
+            snapshots = conn.execute(
+                "SELECT id FROM harness_snapshots WHERE workspace_id=? AND id IN (?,?)",
+                (workspace_id, baseline_snapshot_id, candidate_snapshot_id),
+            ).fetchall()
+            if len(snapshots) != 2:
+                raise ValueError("experiment snapshots must belong to its workspace")
             conn.execute(
                 """INSERT INTO harness_experiments(
                        id,workspace_id,intervention_id,name,task_json,
@@ -132,6 +144,8 @@ class HarnessExperimentService:
             ).fetchone()
         if not row:
             raise ValueError("experiment not found")
+        if row["workspace_id"] != self.coordinator.workspace_id:
+            raise PermissionError("experiment outside the active workspace")
 
         task = json.loads(row["task_json"] or "{}")
         primary_metric = json.loads(row["primary_metric_json"] or "{}")
@@ -142,37 +156,53 @@ class HarnessExperimentService:
         )
         results: dict[str, ExperimentArmResult] = {}
         with self.db.get_connection() as conn:
-            conn.execute(
-                "UPDATE harness_experiments SET state='RUNNING' WHERE id=?",
+            changed = conn.execute(
+                "UPDATE harness_experiments SET state='RUNNING' WHERE id=? AND state='CREATED'",
                 (experiment_id,),
             )
+            if changed.rowcount != 1:
+                raise ValueError("experiment has already been attempted")
 
         try:
+            base_revision = self.coordinator.experiment_base_revision()
             for arm, snapshot_id in arms:
                 owner_id = f"{experiment_id}-{arm}"
                 workspace = self.coordinator.prepare_isolated_workspace(
                     owner_id,
                     namespace="experiment",
+                    base_ref=base_revision,
                 )
-                if workspace.state == "SHARED_FALLBACK":
+                if workspace.state != "READY":
                     raise RuntimeError(
-                        "controlled experiments require a git-backed isolated worktree"
+                        "controlled experiments require a fresh git-backed isolated worktree"
                     )
                 try:
                     payload = evaluator(
                         arm,
                         workspace.path,
                         snapshot_id,
-                        dict(task),
+                        copy.deepcopy(task),
                     )
+                    for key in ("primary_value", "guardrail_value"):
+                        value = payload.get(key)
+                        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                            raise ValueError(f"experiment evaluator requires finite {key}")
+                    validation = payload.get("validation_ok")
+                    if type(validation) is not bool:
+                        raise ValueError("experiment evaluator requires a boolean validation result")
+                    refs = payload.get("evidence_refs")
+                    if not isinstance(refs, (tuple, list)) or not refs or any(
+                        not isinstance(ref, str) or not ref.strip() for ref in refs
+                    ):
+                        raise ValueError("experiment evaluator requires evidence references")
                     result = ExperimentArmResult(
                         arm=arm,
                         snapshot_id=snapshot_id,
                         workspace_path=workspace.path,
                         primary_value=float(payload["primary_value"]),
                         guardrail_value=float(payload["guardrail_value"]),
-                        validation_ok=bool(payload.get("validation_ok", False)),
-                        evidence_refs=tuple(payload.get("evidence_refs") or ()),
+                        validation_ok=validation,
+                        evidence_refs=tuple(refs),
                         details=dict(payload.get("details") or {}),
                     )
                     self._record_arm(experiment_id, result)
@@ -210,6 +240,7 @@ class HarnessExperimentService:
                 state = "NO_CHANGE"
             result_payload = {
                 "state": state,
+                "base_revision": base_revision,
                 "baseline": {
                     "primary_value": baseline.primary_value,
                     "guardrail_value": baseline.guardrail_value,

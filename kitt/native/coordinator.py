@@ -529,6 +529,21 @@ class WorkspaceCoordinator:
             wait_timeout=wait_timeout,
         )
 
+    def experiment_base_revision(self) -> str:
+        """Capture one committed revision for both experiment arms.
+
+        Dirty trees are not silently discarded from comparisons. No implicit
+        commit, stash, or checkout of the active workspace is performed.
+        """
+        if not self.is_git_repository():
+            raise RuntimeError("controlled experiments require a committed Git workspace")
+        revision = self._git(["rev-parse", "--verify", "HEAD^{commit}"]).stdout.strip()
+        if self._git(["status", "--porcelain", "--untracked-files=normal"]).stdout.strip():
+            raise RuntimeError("controlled experiments require a clean committed workspace")
+        if self._git(["rev-parse", "--verify", "HEAD^{commit}"]).stdout.strip() != revision:
+            raise RuntimeError("workspace revision changed while preparing experiment")
+        return revision
+
     def prepare_isolated_workspace(
         self,
         owner_id: str,

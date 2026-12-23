@@ -1,4 +1,4 @@
-# K.I.T.T. Agent CLI 2.8.0
+# K.I.T.T. Agent CLI 2.9.0
 
 Veja o [guia de instalação e uso](README.md) e o [histórico da versão](CHANGELOG.md#270--verified-small-model-autonomy).
 
@@ -318,3 +318,44 @@ O KITT usa regras determinísticas e o CodeGraph primeiro. Quando a solicitaçã
 Cada decisão tem até 96 tokens de saída, sem ferramentas ou thinking, e timeout de perfil de até 12 segundos. O cache é limitado e separado por conversa. O modelo principal distinto continua responsável pela execução. Provedores loopback e KITT Inference são elegíveis; a política offline/local-only bloqueia processamento remoto. Não há download automático de pesos. O comando existente `/model decision <instance> [model] [off|shadow|assist]` permanece exclusivo do Reverse Proxy.
 
 Configure um executor de escalonamento com `/model escalation ollama <modelo>` ou pelo seletor de modelos. O KITT pode escolhê-lo antes da execução ou uma única vez quando a recuperação baseada em evidências do host se esgotar. O orçamento e as permissões são preservados; a repetição exata de uma mutação concluída é bloqueada. Veja [arquitetura e benchmark](docs/DECISION_MODELS.md).
+
+### Benchmark local de modelos pequenos (KITT Inference + Agent)
+
+O script Linux `scripts/benchmark-models.sh` baixa quatro Qwen3 GGUF Q4_K_M
+(0,6B, 1,7B, 4B e 8B, aproximadamente 8,4 GiB no total). Os downloads retomáveis
+são fixados por revisão e verificados por SHA-256 antes do uso. O modelo 8B é
+o degrau mais próximo de 7B nesta família; os tamanhos não são estimativas de VRAM.
+São modelos candidatos compatíveis pela arquitetura, não uma certificação de desempenho.
+
+Requer Python 3, curl, Git, o binário `kitt-inference`, Bubblewrap funcional
+e Toolbox do Agent. Use um Python 3.14+ com dependências do Agent, ou instale
+`uv` para criar um ambiente isolado a partir do lock do checkout.
+
+```bash
+bash scripts/benchmark-models.sh --list-models
+bash scripts/benchmark-models.sh --quick
+bash scripts/benchmark-models.sh --backend cuda --model 0.6B --model 1.7B
+bash scripts/benchmark-models.sh --backend vulkan --ctx 4096
+bash scripts/benchmark-models.sh --download-only
+bash scripts/benchmark-models.sh --backend cpu --repeats 3 --data-dir ./bench-results
+```
+
+Se o binário não estiver no PATH, passe `--inference /caminho/kitt-inference`.
+Opcionalmente, `--agent-source /checkout/kitt-agent-cli` e `--agent-python /venv/bin/python`.
+O fluxo nativo requer Inference 0.2.3 ou posterior; para comparar a interface genérica use `--agent-provider openai-compatible`.
+Por padrão, a suite usa o checkout do próprio script; isoladamente, clona o
+Agent e registra o SHA. Os artefatos de download e cada execução ficam no
+diretório escolhido. Não altera o estado pessoal do usuário e não precisa
+abrir portas à rede externa. Somente o download dos modelos e eventual
+provisionamento das dependências/checkout fazem uso da internet.
+
+O relatório CSV/JSON registra tempo de carregamento, TTFT observado
+(primeiro conteúdo/reasoning), primeiro texto, tokens e tempos nativos
+quando disponíveis. O frio significa processo/cache novos, não cache do SO
+expurgado; quente repete o mesmo pedido. O backend solicitado não certifica
+que toda a inferência rodou na GPU; confira o log. A etapa Agent invoca o harness
+de avaliação do runtime real (não a TUI), com cinco tarefas Python ou uma em
+modo rápido, verificadas por testes predefinidos que não podem ser alterados.
+Registra taxa de conclusão, requisições e tokens completos quando mensurados;
+dados ausentes ficam vazios. Falha real, falta de sandbox ou desconexão gera
+código de saída não zero e logs; não relaxe a segurança para obter resultado.

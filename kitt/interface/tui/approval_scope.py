@@ -34,6 +34,7 @@ def project_prepare_details(args: object) -> tuple[str, ...]:
         f"Projeto relativo ao workspace: {project!r}",
         f"Cache local: {cache!r}",
         *(("O npm pode recriar node_modules no workspace.",) if toolchain == "npm" else ()),
+        *(("Go: proxy.golang.org e sum.golang.org; cópias temporárias de go.mod e go.sum.",) if toolchain == "go" else ()),
         "Preparar dependências com rede: " + " ".join(map(repr, argv)),
         "Se a preparação passar, verificar sem rede: " + " ".join(map(repr, offline_argv)),
     )

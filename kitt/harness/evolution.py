@@ -66,7 +66,7 @@ class HarnessEvolutionService:
             "components": components,
             "runtime": _jsonable(runtime_facts or {}),
         }
-        snapshot_id = f"hs_{_digest(payload)[:32]}"
+        snapshot_id = f"hs_{_digest([workspace_id, payload])[:32]}"
         now = time.time()
         with self.db.get_connection() as conn:
             conn.execute(

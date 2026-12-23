@@ -96,7 +96,10 @@ def _single_project(recipe, manifest):
         return isinstance(model, dict) and not model.get("workspaces")
     if recipe.toolchain == "go":
         text = manifest.decode("utf-8")
-        return not re.search(r'=>\s*"?[./]|=>\s*"?[A-Za-z]:', text)
+        # Refuse all replacements, including remote replacements and block form.
+        # The snapshot has a different location from go.mod; no local path
+        # may become reinterpreted relative to the staged copy.
+        return not re.search(r"(?m)^\s*replace\b", text)
     config = tomllib.loads(manifest.decode("utf-8"))
     if recipe.toolchain == "cargo":
         return "workspace" not in config
@@ -150,8 +153,16 @@ def candidate(runtime, args, security):
         if not _single_project(recipe, cache[recipe.project].content):
             return None
         input_hash = hashlib.sha256(repr(checks).encode()).hexdigest()
+        online = tuple(recipe.argv)
+        if recipe.toolchain == "go":
+            # Bind a unique snapshot destination to the exact approved turn
+            # and original manifest checksums. Go may rewrite its -modfile;
+            # never give the online operation the real project manifests.
+            nonce = hashlib.sha256(f"{security.turn_id}:{input_hash}".encode()).hexdigest()[:32]
+            snapshot = f"{repo}/kitt-recovery-{nonce}.mod"
+            online = (*online, f"-modfile={snapshot}")
         return RecoveryGate(
-            recipe.toolchain, recipe.project, repo, tuple(recipe.argv),
+            recipe.toolchain, recipe.project, repo, online,
             tuple(recipe.offline_argv), recipe.step, input_hash, fs.root,
         )
     except (OSError, ValueError, TypeError, AttributeError, RecursionError, ElementTree.ParseError):
@@ -333,6 +344,25 @@ def _receipt(result, *, isolated):
     )
 
 
+def _go_download(gate, runner, common):
+    fs = WorkspaceFileSystem(gate.workspace, max_file_bytes=2 * 1024 * 1024)
+    source = [(name, fs.read(name)) for name in ("go.mod", "go.sum")]
+    checks = sorted((name, item.sha256) for name, item in source)
+    if hashlib.sha256(repr(checks).encode()).hexdigest() != gate.input_hash:
+        raise ValueError("Go manifest changed before the approved download")
+    snapshot = gate.argv[-1].removeprefix("-modfile=")
+    fs.create_directory(gate.cache, parents=True, exist_ok=True)
+    staged = []
+    try:
+        for path, (_, item) in zip((snapshot, snapshot.removesuffix(".mod") + ".sum"), source, strict=True):
+            fs.atomic_write(path, item.content, expected_exists=False)
+            staged.append(path)
+        return runner.run(list(gate.argv), timeout_seconds=240, sandbox_profile="workspace-write+network", **common)
+    finally:
+        for path in reversed(staged):
+            fs.unlink(path, expected_exists=None)
+
+
 def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_id):
     """Consume one exact human grant and run provisioning then one offline gate."""
     def fail(message):
@@ -378,7 +408,10 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
         **({"cancellation": tokens.token(turn_id)} if tokens is not None else {}),
     }
     logger.info("toolchain preparation started turn=%s family=%s", turn_id, gate.toolchain)
-    downloaded = runner.run(args["argv"], timeout_seconds=240, sandbox_profile="workspace-write+network", **common)
+    if gate.toolchain == "go":
+        downloaded = _go_download(gate, runner, common)
+    else:
+        downloaded = runner.run(args["argv"], timeout_seconds=240, sandbox_profile="workspace-write+network", **common)
     logger.info("toolchain download finished turn=%s rc=%s timed_out=%s cancelled=%s",
                 turn_id, downloaded.returncode, downloaded.timed_out, downloaded.cancelled)
     if not _receipt(downloaded, isolated=False) or downloaded.returncode != 0:
@@ -392,6 +425,8 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
     )
     logger.info("toolchain offline verification finished turn=%s rc=%s timed_out=%s cancelled=%s",
                 turn_id, verified.returncode, verified.timed_out, verified.cancelled)
+    if gate.toolchain == "go" and candidate(runtime, {"argv": args["offline_argv"], "cwd": "."}, security) != gate:
+        return fail("Go project inputs changed during offline validation; review the manifest and go.sum changes")
     ok = _receipt(verified, isolated=True) and verified.returncode == 0
     raw_output = f"{verified.stderr or ''}\n{verified.stdout or ''}"
     output = redact(raw_output.strip())[-2400:]
@@ -422,7 +457,7 @@ def prepare(runtime, args, turn_id, origin, security, grant, expected_approval_i
         except (ValueError, sqlite3.Error):
             pass
     receipt = {
-        "source": "toolchain_recovery_gate" if gate.toolchain == "python" or gate.step == "java.selected_tests" else "registered_project_gate",
+        "source": "toolchain_recovery_gate" if gate.toolchain in {"python", "go"} or gate.step == "java.selected_tests" else "registered_project_gate",
         "step": gate.step, "argv": args["offline_argv"],
         "state": "OUTCOME_SUPPORTED" if ok else "EXERCISED" if _receipt(verified, isolated=True) else "UNOBSERVED",
     }

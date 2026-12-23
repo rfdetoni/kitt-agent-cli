@@ -72,7 +72,15 @@ dizem se o projeto passou.
 
 As receitas seguras têm escopo limitado: Maven (cache padrão ou
 `.mvn-local/repo`), npm com lock (sem scripts de instalação), Cargo com
-`Cargo.lock` e uv com `uv.lock` e wheels disponíveis, sem instalar Python.
+`Cargo.lock`, Go com `go.mod` e `go.sum` e uv com `uv.lock` e wheels disponíveis, sem instalar Python.
+Para Go, a preparação usa cópias temporárias dos manifestos ligadas à
+autorização, o proxy público proxy.golang.org e o serviço sum.golang.org, sem
+fallback para VCS, credenciais pessoais ou instalação automática de toolchain.
+Apenas `go test ./...` ou `go vet ./...` em módulo único, sem replace, vendor
+ou go.work, são elegíveis; a validação posterior executa com `-mod=readonly`
+sem rede. Mudanças nos manifestos durante ou após a preparação impedem a
+declaração de sucesso. Gradle, .NET e outras configurações sem receita
+comprovada continuam pedindo provisionamento pelo operador.
 Nenhuma receita altera globalmente o sistema ou libera a rede para o modelo.
 Onde não houver receita compatível, o KITT reporta o pré-requisito ausente em vez
 de repetir a tentativa, baixar executáveis arbitrários ou reclassificar o erro

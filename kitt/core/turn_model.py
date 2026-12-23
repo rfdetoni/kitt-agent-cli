@@ -981,17 +981,17 @@ class TurnModelMixin:
         fallback_profile = routed_profile if exe_profile_name == routed_name else configured_exe
         exe_profile = self.router.config.profiles.get(exe_profile_name, fallback_profile)
         if exe_profile:
-            from kitt.domain.local_model import effective_max_output_tokens
+            from kitt.domain.local_model import effective_max_output_tokens, effective_context_window, uses_local_model_budget
 
             desired_output = (
                 effective_max_output_tokens(exe_profile)
-                if getattr(exe_profile, "tier", None) in ("tiny", "small", "medium")
+                if uses_local_model_budget(exe_profile) or getattr(exe_profile, "tier", None) in ("tiny", "small", "medium")
                 else max(exe_profile.max_output_tokens,
                          min(4096, max(1024, exe_profile.context_window // 2)))
             )
             safe_output = min(
                 desired_output,
-                exe_profile.context_window - PromptBudget.MIN_INPUT_TOKENS,
+                (effective_context_window(exe_profile) or exe_profile.context_window) - PromptBudget.MIN_INPUT_TOKENS,
             )
             exe_profile = replace(exe_profile, max_output_tokens=max(64, safe_output))
         if cohort:

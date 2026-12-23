@@ -211,3 +211,13 @@ per day; the worker is stopped if execution resumes or after its bounded
 window. Free-form skill changes still require explicit promotion; rollback
 uses the exact prior backup and refuses a stale or externally edited skill.
 No agent-generated code, sandbox policy or permission is modified automatically.
+
+Controlled comparisons are one-shot and pin the committed Git revision before
+either arm runs. Dirty or uncommitted workspaces are blocked instead of silently
+dropping local changes. Both worktrees start from the same revision and receive
+independent copies of the task. The trusted evaluator must supply finite numeric
+metrics, a boolean validation result, and nonempty host evidence references.
+This service is a comparison primitive, not a sandbox authorization or a
+general autonomous replay of user requests: evaluator integrations must enforce
+their own execution budgets and permission policy. Results never directly
+promote an intervention.

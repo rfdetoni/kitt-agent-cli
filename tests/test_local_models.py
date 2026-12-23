@@ -346,3 +346,35 @@ def test_local_eval_records_failures():
     result = run_local_eval(lambda messages, **kw: "nope", model="bad:1b")
     assert result.completion_rate == 0.0
     assert not result.tool_call_valid_first_attempt
+
+
+def test_native_inference_small_model_tier_and_loopback_attribution():
+    from kitt.domain.local_model import is_local_profile, tier_for_profile
+    from kitt.router.evidence import profile_key
+
+    for model, tier, budget in (
+        ("Qwen3-0.6B-Q4_K_M.gguf", "tiny", 768),
+        ("Qwen3-1.7B", "tiny", 768),
+        ("Qwen3-4B", "small", 1024),
+        ("Qwen3-8B", "medium", 1536),
+    ):
+        profile = _profile(backend="kitt-inference", protocol="kitt-inference",
+                           base_url="http://127.0.0.1:18080/v1", model=model,
+                           context_window=32768)
+        assert is_local_profile(profile)
+        assert profile_key(profile) is not None
+        assert tier_for_profile(profile).name == tier
+        assert effective_max_output_tokens(profile) == budget
+        assert not auxiliaries_allowed(profile)
+        assert effective_context_window(profile) == 32768
+
+    alias = _profile(backend="kitt-inference", protocol="kitt-inference",
+                     base_url="http://localhost:18080", model="custom-model", context_window=32768)
+    assert tier_for_profile(alias).name == "large"
+    for url in ("https://192.168.1.8:8080/v1", "http://127.0.0.1:99999/v1",
+                "http://localhost@evil.example/v1"):
+        p = _profile(backend="kitt-inference", protocol="kitt-inference", base_url=url,
+                     model="Qwen3-0.6B", trust_local_network=True, context_window=32768)
+        assert not is_local_profile(p)
+        assert profile_key(p) is None
+        assert tier_for_profile(p).name == "tiny"

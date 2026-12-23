@@ -16,7 +16,7 @@ import urllib.request
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from kitt.adapters.providers.backends import openai_chat
+from kitt.adapters.providers.backends import kitt_inference, openai_chat
 from kitt.adapters.providers.client import LLMClient
 from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
 from kitt.adapters.providers.http_security import secure_urlopen
@@ -131,10 +131,12 @@ def loopback_endpoint(raw: str) -> str:
 class SingleModelTransport:
     """Check each wire request before sending; retain counts, not prompt bodies."""
 
-    def __init__(self, endpoint: str, model: str):
+    def __init__(self, endpoint: str, model: str, *, native: bool = False):
         self.endpoint = endpoint
         self.model = model
+        self.native = native
         self.calls = 0
+        self.http_requests = 0
         self.rejected = 0
 
     def __call__(self, request: urllib.request.Request, **kwargs):
@@ -146,20 +148,28 @@ class SingleModelTransport:
         if method == "POST" and url == f"{self.endpoint}/chat/completions":
             if json.loads(request.data).get("model") == self.model:
                 self.calls += 1
+                self.http_requests += 1
                 return secure_urlopen(request, local_only=True, **kwargs)
-        elif method == "GET" and url == f"{self.endpoint}/models":
+        elif method == "GET" and (
+            url == f"{self.endpoint}/models"
+            or (self.native and url in {f"{self.endpoint[:-3]}/props", f"{self.endpoint}/status"})
+        ):
+            self.http_requests += 1
             return secure_urlopen(request, local_only=True, **kwargs)
         self.rejected += 1
         raise RuntimeError("Benchmark blocked an off-profile provider request")
 
 
-def run(endpoint: str, model: str, context_window: int, only: str | None = None, *, repeats: int = 1, extended: bool = False) -> dict:
+def run(endpoint: str, model: str, context_window: int, only: str | None = None, *, repeats: int = 1, extended: bool = False, provider: str = "openai-compatible") -> dict:
     endpoint = loopback_endpoint(endpoint)
     if type(repeats) is not int or not 1 <= repeats <= 20:
         raise ValueError("1..20 repeats required")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", model):
         raise ValueError("Pass the exact model ID advertised by the local server")
-    transport = SingleModelTransport(endpoint, model)
+    if provider not in {"kitt-inference", "openai-compatible"}:
+        raise ValueError("Unsupported benchmark provider")
+    native = provider == "kitt-inference"
+    transport = SingleModelTransport(endpoint, model, native=native)
     request = urllib.request.Request(f"{endpoint}/models")
     with transport(request, timeout=5, max_body_bytes=1024 * 1024) as response:
         listing = json.load(response)
@@ -169,11 +179,20 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
     if not any(isinstance(entry, dict) and entry.get("id") == model for entry in entries):
         raise ValueError(f"Model {model!r} is not advertised; no model was loaded or switched")
 
+    caps = set()
+    if native:
+        with transport(urllib.request.Request(f"{endpoint[:-3]}/props"), timeout=5, max_body_bytes=1024 * 1024) as response:
+            props = json.load(response)
+        if props.get("provider") != "kitt-inference" or props.get("loaded_model") != model:
+            raise ValueError("Native Inference must advertise the exact loaded model")
+        caps = set(props.get("capabilities", ()))
+        if not {"full_chat", "grammar", "json_schema"} <= caps:
+            raise ValueError("Native benchmark requires full-chat grammar and JSON schema capabilities")
     chat_stream = LLMClient.chat_stream
 
     def pinned_chat_stream(client, *args, **kwargs):
         profile = client.profile
-        if (profile.model, profile.base_url, profile.protocol) != (model, endpoint, "openai-compatible"):
+        if (profile.model, profile.base_url, profile.protocol) != (model, endpoint, provider):
             transport.rejected += 1
             raise RuntimeError("Benchmark blocked an off-profile model client")
         return chat_stream(client, *args, **kwargs)
@@ -191,14 +210,18 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
             "KITT_PROVIDER_FAILOVER": "0",
         },
     ), patch.object(openai_chat, "secure_urlopen", transport), patch.object(
+        kitt_inference, "secure_urlopen", transport,
+    ), patch.object(
         LLMClient, "chat_stream", pinned_chat_stream,
     ):
         trust = ProviderEndpointTrustStore()
-        trust.trust("local", endpoint)
+        backend = "kitt-inference" if native else "local"
+        trust.trust(backend, endpoint)
         profile = ModelProfile(
-            backend="local", protocol="openai-compatible", model=model, base_url=endpoint,
+            backend=backend, protocol=provider, model=model, base_url=endpoint,
             context_window=context_window, max_output_tokens=1200, request_timeout_seconds=120,
-            wire_format="shell", supports_tools=True, supports_json=True, think=False,
+            wire_format="shell", supports_tools=not native or "tools" in caps,
+            supports_json=True, supports_grammar=native, think=False,
         )
         retry = RetryPolicy(RetryConfig(max_retries=0))
         with LLMClient(profile, endpoint_policy=trust, retry_policy=retry) as client:
@@ -239,7 +262,8 @@ def run(endpoint: str, model: str, context_window: int, only: str | None = None,
         "context_window": context_window, "repeats": repeats, "wire_format": "shell",
         "passed": bool(rows) and all(row["passed"] for row in rows),
         "completion_rate": sum(row["passed"] for row in rows) / len(rows) if rows else 0.0,
-        "wire_model_calls": transport.calls, "scenarios": rows,
+        "wire_model_calls": transport.calls, "wire_http_requests": transport.http_requests,
+        "provider": provider, "scenarios": rows,
     }
 
 
@@ -247,6 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Use an already-running local server")
     parser.add_argument("--model", required=True)
+    parser.add_argument("--provider", choices=("openai-compatible", "kitt-inference"), default="openai-compatible")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080/v1")
     parser.add_argument("--context-window", type=int, choices=(4096, 8192, 16384, 32768), default=8192)
     parser.add_argument("--only", choices=tuple({**SCENARIOS, **EXTENDED_SCENARIOS}))
@@ -265,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("model SHA-256 must be lowercase hexadecimal")
         if args.environment_id and not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", args.environment_id):
             raise ValueError("environment ID must be a short, non-secret identifier")
-        report = run(args.base_url, args.model, args.context_window, args.only, repeats=args.repeats, extended=args.extended)
+        report = run(args.base_url, args.model, args.context_window, args.only, repeats=args.repeats, extended=args.extended, provider=args.provider)
         report.update(model_sha256=args.model_sha256, environment_id=args.environment_id,
                       cache_condition=args.cache_condition, identity_scope="operator_declared")
         encoded = json.dumps(report, indent=2) + "\n"

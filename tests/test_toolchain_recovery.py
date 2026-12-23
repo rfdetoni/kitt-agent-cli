@@ -121,7 +121,8 @@ def test_real_environment_signatures_are_distinct_from_build_failures(argv, outp
 
 def test_unsupported_project_or_offline_keyword_cannot_enable_online_replay():
     assert _recipe(["gradle", "--offline", "test"], "gradle.lockfile") is None
-    assert _recipe(["go", "test", "./..."], "go.mod", "go.sum") is None
+    assert _recipe(["go", "test", "./..."], "go.mod") is None
+    assert _recipe(["go", "test", "./..."], "go.mod", "go.sum", "go.work") is None
     assert _recipe(["python3", "-m", "pytest"], "pyproject.toml") is None
     assert _recipe(["mvn", "-o", "test"], "pom.xml", ".mvn/extensions.xml") is None
     assert classify_toolchain_failure(
@@ -191,3 +192,56 @@ def test_same_executable_probe_is_language_agnostic(exe, args, files):
     assert _recipe(["sh", "-c", f"which {exe} && {exe} {args} 2>&1 | tail -30"], *files) == _recipe(
         [exe, *args.split()], *files,
     )
+
+
+def test_go_approved_download_uses_readonly_validation():
+    recipe = _recipe(["go", "test", "./..."], "go.mod", "go.sum")
+    assert recipe.cache == ".kitt-toolchain-cache/go/modules"
+    assert recipe.argv == ("go", "mod", "download")
+    assert recipe.offline_argv == ("go", "test", "-mod=readonly", "./...")
+    assert _recipe(recipe.offline_argv, *recipe.required_files) == recipe
+    assert _recipe(["go", "test", "-mod=mod", "./..."], "go.mod", "go.sum") is None
+    assert _recipe(["go", "test", "./..."], "go.mod", "go.sum", "vendor/modules.txt") is None
+    assert classify_toolchain_failure(["dotnet", "build"], "error NETSDK1004: Assets file not found",
+                                      network_isolated=True, returncode=1)[0] == "DOTNET_DEPENDENCIES_UNAVAILABLE"
+
+
+def test_go_recovery_plan_hashes_and_preserves_originals(tmp_path):
+    from types import SimpleNamespace
+    from kitt.runtime.toolchain_recovery import candidate, _go_download
+    from kitt.security.capabilities import CAP_REPO_WRITE, CAP_PROCESS_RUN
+
+    mod = tmp_path / "go.mod"
+    sums = tmp_path / "go.sum"
+    mod.write_text("module example.org/test\n")
+    sums.write_text("example.org/x v1.0.0 h1:example\n")
+    security = SimpleNamespace(turn_id="turn", is_path_scoped=False,
+                               capabilities={CAP_REPO_WRITE, CAP_PROCESS_RUN})
+    runtime = SimpleNamespace(root=tmp_path)
+    args = {"argv": ["go", "test", "./..."], "cwd": "."}
+    gate = candidate(runtime, args, security)
+    assert gate is not None
+    def runner(argv, **kwargs):
+        assert kwargs["sandbox_profile"] == "workspace-write+network"
+        staged = tmp_path / argv[-1].removeprefix("-modfile=")
+        assert staged.read_bytes() == mod.read_bytes()
+        assert staged.with_suffix(".sum").read_bytes() == sums.read_bytes()
+        staged.write_text("go rewrote this snapshot")
+        return "downloaded"
+    assert _go_download(gate, SimpleNamespace(run=runner), {}) == "downloaded"
+    assert mod.read_text() == "module example.org/test\n"
+    assert not list(tmp_path.glob(".kitt-toolchain-cache/go/modules/kitt-recovery-*"))
+    mod.write_text("module example.org/test\nreplace example.org/x => ../local\n")
+    assert candidate(runtime, args, security) is None
+
+
+def test_go_recovery_transport_environment_is_constrained(tmp_path):
+    from kitt.security.toolchain_profile import container_toolchain_environment
+    argv = ["go", "mod", "download", "-modfile=.kitt-toolchain-cache/go/modules/kitt-recovery-" + "a" * 32 + ".mod"]
+    env, _ = container_toolchain_environment(tmp_path, tmp_path, argv, writable=True, network_isolated=False)
+    assert env["GOPROXY"] == "https://proxy.golang.org"
+    assert env["GOSUMDB"] == "sum.golang.org" and env["GOVCS"] == "*:off"
+    assert env["GOWORK"] == "off" and env["GOTOOLCHAIN"] == "local"
+    env, _ = container_toolchain_environment(tmp_path, tmp_path, ["go", "test", "-mod=readonly", "./..."],
+                                             writable=True, network_isolated=True)
+    assert env["GOPROXY"] == "off"

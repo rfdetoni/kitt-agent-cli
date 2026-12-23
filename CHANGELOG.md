@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.0 — bounded inference and verified local-model benchmarks
+
+- Same-revision, isolated worktree comparisons with strict evidence and replay prevention.
+- Governed Go dependency preparation using temporary, hash-bound manifests and one-shot network consent; typed .NET dependency diagnostics.
+- Native KITT Inference loopback routing evidence, conservative small dense-model tiers, constrained shell grammar and SSE usage.
+- Pinned Qwen3 GGUF download and benchmark script, including actual host-verified coding tasks and cold/warm inference measurements.
+
 ## 2.8.0 — persistent automatic harness evolution
 
 - Select bounded, packaged strategy variants per local model and comparable task cohort using real host-verified outcomes, measured latency, requests and tokens; no extra execution-model calls.

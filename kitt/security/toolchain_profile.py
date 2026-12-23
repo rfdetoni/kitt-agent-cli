@@ -57,6 +57,8 @@ _SCRUB_ENV = frozenset({
     "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
     "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "RUSTUP_HOME",
     "VIRTUAL_ENV", "GOMODCACHE", "GOCACHE", "GOENV", "GOPATH", "GOTOOLCHAIN",
+    "GOFLAGS", "GOWORK", "GOPROXY", "GOSUMDB", "GONOPROXY", "GOPRIVATE", "GONOSUMDB",
+    "GOINSECURE", "GOVCS", "GOAUTH",
     "DOTNET_CLI_HOME",
 })
 _SCRUB_PREFIXES = ("NPM_CONFIG_", "CARGO_REGISTRY_", "CARGO_REGISTRIES_", "PIP_", "UV_", "NUGET_")
@@ -248,6 +250,24 @@ def _workspace_cache_environment(
     return env
 
 
+def _go_recovery_environment(argv: Sequence[str], *, network_isolated: bool) -> dict[str, str]:
+    # Explicit, pre-installed Go plus public checksum-verified module proxy.
+    # Never invoke VCS clients, use host credentials, or auto-download Go.
+    argv = tuple(argv)
+    online = len(argv) == 4 and argv[:3] == ("go", "mod", "download") and re.fullmatch(
+        r"-modfile=\.kitt-toolchain-cache/go/modules/kitt-recovery-[a-f0-9]{32}\.mod", argv[3],
+    )
+    offline = argv in {("go", "test", "-mod=readonly", "./..."), ("go", "vet", "-mod=readonly", "./...")}
+    if online or offline:
+        return {
+            "GOWORK": "off", "GOTOOLCHAIN": "local", "GOVCS": "*:off",
+            "GOPROXY": "off" if network_isolated else "https://proxy.golang.org",
+            "GOSUMDB": "sum.golang.org", "GOPRIVATE": "", "GONOPROXY": "none",
+            "GONOSUMDB": "none", "GOAUTH": "off", "GOFLAGS": "", "GOINSECURE": "",
+        }
+    return {}
+
+
 def container_toolchain_environment(
     root: Path, cwd: Path, argv: Sequence[str], *, writable: bool, network_isolated: bool,
 ) -> tuple[dict[str, str], tuple[str, ...]]:
@@ -261,6 +281,7 @@ def container_toolchain_environment(
                 else tuple(sorted(_command_toolchains(argv))))
     guest_root = PurePosixPath("/workspace")
     env = _workspace_cache_environment(root, guest_root, families, network_isolated=network_isolated)
+    env.update(_go_recovery_environment(argv, network_isolated=network_isolated))
     if "maven" in families:
         fs = WorkspaceFileSystem(root)
         for member in ("repository", "wrapper-home"):
@@ -298,6 +319,7 @@ def bubblewrap_toolchain_profile(
         "XDG_DATA_HOME": f"{_GUEST_HOME}/data",
     }
     env.update(_workspace_cache_environment(root, root, toolchains, network_isolated=network_isolated))
+    env.update(_go_recovery_environment(argv, network_isolated=network_isolated))
     if "maven" in toolchains:
         staged = _prepare_maven_settings(root, scratch, ephemeral=ephemeral_maven_settings)
         arguments += ["--ro-bind", str(staged), GUEST_MAVEN_SETTINGS,

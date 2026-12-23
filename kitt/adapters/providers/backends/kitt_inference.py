@@ -816,8 +816,14 @@ class KittInferenceAdapter:
 
             generation["grammar"] = action_envelope_grammar(max_actions=MAX_PACKED_ACTIONS)
 
-        if request.wire_format == "shell" and request.structured_action and caps.get("shell") is False:
-            raise ProviderCapabilityError("KITT Inference server does not announce shell capability")
+        if request.wire_format == "shell" and request.structured_action:
+            if caps.get("shell") is False:
+                raise ProviderCapabilityError("KITT Inference server does not announce shell capability")
+            if not ("response_format" in generation or "grammar" in generation):
+                if not caps.get("grammar", False):
+                    raise ProviderCapabilityError("KITT Inference server does not announce shell grammar capability")
+                from kitt.domain.shell_facade import shell_grammar
+                generation["grammar"] = shell_grammar()
 
         if request.think is True and not caps.get("thinking", False):
             raise ProviderCapabilityError("KITT Inference server does not announce thinking capability")
@@ -1484,6 +1490,12 @@ class KittInferenceAdapter:
             "messages": msgs,
             **generation,
         }
+        if "thinking" in payload:
+            # Native full-chat uses the OpenAI-compatible template kwargs;
+            # incremental providers retain their negotiated legacy field.
+            payload["chat_template_kwargs"] = {"enable_thinking": payload.pop("thinking")}
+        if use_stream:
+            payload["stream_options"] = {"include_usage": True}
         body_bytes = _canonical_json_bytes(payload)
         result = self._send_with_single_replay(
             url=f"{origin}/v1/chat/completions",

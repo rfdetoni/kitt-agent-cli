@@ -306,3 +306,54 @@ def test_missing_parent_warms_project_instead_of_only_fetching_parent(workspace,
     assert approval.args["argv"][-1].endswith(":go-offline")
     assert calls[0][0][0] == "mvn"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_go_dependency_recovery_approval_and_offline_replay(workspace, tmp_path, monkeypatch, stale):
+    runtime, sec, calls, _ = workspace
+    mod, sums = tmp_path / "go.mod", tmp_path / "go.sum"
+    mod.write_text("module example.org/app\ngo 1.25\n")
+    sums.write_text("example.org/pkg v1.0.0 h1:fixture\n")
+    downloaded = False
+    def worker(argv, **options):
+        nonlocal downloaded
+        calls.append((tuple(argv), options))
+        online = options["sandbox_profile"] == "workspace-write+network"
+        if online:
+            assert argv[:3] == ["go", "mod", "download"]
+            copy = tmp_path / argv[-1].removeprefix("-modfile=")
+            assert copy.read_text() == mod.read_text()
+            assert copy.with_suffix(".sum").read_text() == sums.read_text()
+            copy.write_text("changed only the staged file")
+            downloaded = True
+        else:
+            assert tuple(argv) == ("go", "test", "-mod=readonly", "./...")
+        return ProcessResult(
+            list(argv), 0 if downloaded else 1, "",
+            "" if downloaded else "module lookup disabled by GOPROXY=off", 1,
+            sandbox_profile=options["sandbox_profile"], sandbox_backend="bubblewrap",
+            sandbox_strong=True, sandbox_network_isolated=not online,
+        )
+    monkeypatch.setattr(runtime.registry.process_runner, "run", worker)
+    approval = _from_model(runtime, sec, raw={"argv": ["go", "test", "./..."]})
+    assert approval.args["toolchain"] == "go"
+    assert len(calls) == 1
+    assert not _call(runtime, sec, {"argv": ["go", "test", "-mod=readonly", "./..."]}).success
+    assert len(calls) == 1
+    if stale:
+        sums.write_text("different lock checksum")
+    grant = runtime.approval.issue_grant(sec.turn_id, sec.conversation_id, sec.workspace_id,
+                                        approval.action_hash, approval_id=approval.approval_request_id)
+    assert grant is not None
+    with patch.object(runtime.processor, "_stream_execution_response", side_effect=AssertionError("no model calls")):
+        events = list(runtime.processor.continue_turn(sec.turn_id, grant))
+    if stale:
+        assert any(isinstance(event, TurnFailed) for event in events)
+        assert not downloaded and len(calls) == 1
+    else:
+        assert any(isinstance(event, TurnCompleted) and "offline check passed" in event.response for event in events)
+        assert downloaded and len(calls) == 3
+        assert calls[0][0] == calls[2][0]
+        assert mod.read_text() == "module example.org/app\ngo 1.25\n"
+        assert sums.read_text() == "example.org/pkg v1.0.0 h1:fixture\n"
+        assert runtime.approval.is_nonce_used(grant.nonce)

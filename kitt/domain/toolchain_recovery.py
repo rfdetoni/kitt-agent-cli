@@ -169,6 +169,8 @@ def classify_toolchain_failure(
                 "not found in the cache" in clean or "not available in the cache" in clean
             )),
             "go": "module lookup disabled by goproxy=off" in clean,
+            "dotnet": ("error netsdk1004" in clean or "error nu1301" in clean)
+                or ("error nu1101" in clean and "unable to find package" in clean),
         }.get(family, False)
         if cache_missing:
             return (
@@ -311,6 +313,28 @@ def _python_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> 
     )
 
 
+def _go_recipe(argv: tuple[str, ...], is_regular: Callable[[str], bool]) -> RecoveryRecipe | None:
+    # All-packages validation only. No source selectors, generated flags,
+    # local replacements, vendor mode or workspace-wide downloads.
+    if argv[0] != "go" or argv[1:] not in {
+        ("test", "./..."), ("vet", "./..."),
+        ("test", "-mod=readonly", "./..."), ("vet", "-mod=readonly", "./..."),
+    }:
+        return None
+    required = ("go.mod", "go.sum")
+    if not all(is_regular(path) for path in required) or any(
+        is_regular(path) for path in ("go.work", "go.work.sum", "vendor/modules.txt")
+    ):
+        return None
+    step = argv[1]
+    return RecoveryRecipe(
+        "go", "go.mod", f"{WORKSPACE_CACHE_DIR}/go/modules",
+        ("go", "mod", "download"),
+        ("go", step, "-mod=readonly", "./..."), required,
+        "go.tests" if step == "test" else "go.vet",
+    )
+
+
 def recovery_recipe(argv: Sequence[str], *, is_regular: Callable[[str], bool]) -> RecoveryRecipe | None:
     """Choose a host-owned dependency preparation using an anchored regular-file probe.
 
@@ -322,7 +346,7 @@ def recovery_recipe(argv: Sequence[str], *, is_regular: Callable[[str], bool]) -
     if command is None:
         return None
     family, literal = command
-    select = {"maven": _maven_recipe, "npm": _npm_recipe, "cargo": _cargo_recipe, "python": _python_recipe}.get(family)
+    select = {"maven": _maven_recipe, "npm": _npm_recipe, "cargo": _cargo_recipe, "python": _python_recipe, "go": _go_recipe}.get(family)
     return select(literal, is_regular) if select is not None else None
 
 

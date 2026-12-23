@@ -79,6 +79,14 @@ def is_local_profile(profile: Any) -> bool:
     protocol = str(getattr(profile, "protocol", "") or "").strip().lower()
     if "proxy" in protocol or "proxy" in backend:
         return False
+    if backend == "kitt-inference":
+        # A native loopback inference server is a local model. Its separately
+        # authorized LAN transport is not a loopback privacy grant.
+        if protocol not in {"", "kitt-inference"}:
+            return False
+        endpoint = str(getattr(profile, "base_url", "") or "").strip()
+        match = re.fullmatch(r"https?://(127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?(?:/v1)?/?", endpoint, re.IGNORECASE)
+        return bool(match and (match[2] is None or 0 < int(match[2]) <= 65535))
     if backend not in LOCAL_BACKENDS:
         return False
     endpoint = str(getattr(profile, "base_url", "") or "").strip()
@@ -138,7 +146,19 @@ def tier_for_profile(profile: Any) -> WindowTier:
     override = getattr(profile, "tier", None)
     if isinstance(override, str) and override in _TIER_WINDOWS:
         return tier_for_window(_TIER_WINDOWS[override])
-    return tier_for_window(effective_context_window(profile) or 32768)
+    window = effective_context_window(profile) or 32768
+    if str(getattr(profile, "backend", "") or "").lower() == "kitt-inference":
+        # A long advertised window is not evidence of a large model. Use a
+        # conservative default only for an unambiguous dense size in its ID;
+        # aliases without a size and mixture-of-experts keep the window tier.
+        model = str(getattr(profile, "model", "") or "").lower()
+        sizes = re.findall(r"(?<![a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])", model)
+        if len(sizes) == 1 and not re.search(r"(?:^|[-_.])(?:moe|a\d+(?:\.\d+)?b)(?:$|[-_.])", model):
+            size = float(sizes[0])
+            if 0 < size <= 8:
+                automatic = 4096 if size <= 2 else 8192 if size <= 4 else 16384
+                window = min(window, automatic)
+    return tier_for_window(window)
 
 
 def uses_local_model_budget(profile: Any) -> bool:
