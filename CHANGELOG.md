@@ -1,5 +1,12 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.6 — selective verified rescue and outcome throughput
+
+- In the fenced goal recovery path (automatic for explicitly configured small trusted loopback models), test one exact candidate in an isolated snapshot and request the second configured model only if warranted. Preserve immutable test inputs, budgets, egress checks and final live verification.
+- Measure verified completions per active minute from the existing execution-wallet receipts, including failed attempts. Require non-regressing calls, tokens, tool calls, failed actions and estimated cost per verified completion; retain historical evidence and quarantine regressions.
+- Expose bounded rescue attempt, gate and elapsed counters without storing source or prompts in the adaptive history.
+- Allow npm configuration only in the ephemeral worker HOME for ordinary development; keep host-controlled recovery and verification sealed and preserve workspace-local package prefixes.
+
 ## 2.9.5 — autonomous workspace package networking
 
 - Enable network for ordinary autonomous root development commands by default, without requiring the model to supply a flag; preserve offline verification gates, explicit opt-out, scoped principals, privacy modes and filesystem confinement.

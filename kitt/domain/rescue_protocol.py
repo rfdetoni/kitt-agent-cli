@@ -44,6 +44,11 @@ RESCUE_DIAGNOSTICS = {
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
+def rescue_model_identity(profile) -> str:
+    """Different endpoints or :latest spelling do not prove model diversity."""
+    return str(getattr(profile, "model", "") or "").strip().casefold().removesuffix(":latest")
+
+
 def classify_rescue_failure(call, event) -> str | None:
     """Reduce the actual blocking receipt to a fixed diagnostic, never raw output."""
     if call is None or event.success or event.metadata.get("replayed_execution"):

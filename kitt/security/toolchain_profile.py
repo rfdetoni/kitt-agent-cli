@@ -216,6 +216,7 @@ def _prepare_maven_settings(root: Path, scratch: Path, *, ephemeral: bool = Fals
 
 def _workspace_cache_environment(
     root: Path, guest_root: PurePath, toolchains: tuple[str, ...], *, network_isolated: bool,
+    guest_home: str, sealed_npm_config: bool,
 ) -> dict[str, str]:
     env: dict[str, str] = {}
     cache = guest_root / TOOLCHAIN_CACHE_DIR
@@ -231,11 +232,13 @@ def _workspace_cache_environment(
     if "gradle" in toolchains:
         env["GRADLE_USER_HOME"] = str(cache / "gradle")
     if "npm" in toolchains:
-        # npm 11 refuses the same path for user and global config. Both
-        # paths are non-injectable in POSIX workers: /dev/null is a device,
-        # and a child under that device cannot exist (ENOTDIR is ignored).
+        # Ordinary npm config writes belong to the private guest HOME, not
+        # /dev/null (npm config set tries to chmod it) or the host's .npmrc.
+        # Host-controlled recovery/validation must not import mutable config
+        # from an earlier worker command. npm 11 requires distinct paths;
+        # /dev/null/kitt cannot exist and npm ignores ENOTDIR there.
         env.update(npm_config_cache=str(cache / "npm"), npm_config_prefix=str(cache / "npm" / "global"),
-                   npm_config_userconfig="/dev/null",
+                   npm_config_userconfig="/dev/null" if sealed_npm_config else f"{guest_home}/.npmrc",
                    npm_config_globalconfig="/dev/null/kitt", npm_config_color="false")
     if "cargo" in toolchains:
         env.update(CARGO_HOME=str(cache / "cargo"), CARGO_TERM_COLOR="never")
@@ -288,6 +291,7 @@ def _go_recovery_environment(argv: Sequence[str], *, network_isolated: bool) -> 
 
 def container_toolchain_environment(
     root: Path, cwd: Path, argv: Sequence[str], *, writable: bool, network_isolated: bool,
+    sealed_npm_config: bool = False,
 ) -> tuple[dict[str, str], tuple[str, ...]]:
     """Return fixed env overrides on the existing /workspace bind, never a host-home mount."""
     if not writable:
@@ -297,7 +301,10 @@ def container_toolchain_environment(
     families = (retained_shell_toolchains(root, cwd) if tuple(argv) == ("sh",)
                 else tuple(sorted(_command_toolchains(argv))))
     guest_root = PurePosixPath("/workspace")
-    env = _workspace_cache_environment(root, guest_root, families, network_isolated=network_isolated)
+    env = _workspace_cache_environment(
+        root, guest_root, families, network_isolated=network_isolated,
+        guest_home=CONTAINER_HOME_ENV["HOME"], sealed_npm_config=sealed_npm_config,
+    )
     env.update(_go_recovery_environment(argv, network_isolated=network_isolated))
     if "maven" in families:
         fs = WorkspaceFileSystem(root)
@@ -325,7 +332,7 @@ def container_env_arguments(values: dict[str, str]) -> list[str]:
 
 def bubblewrap_toolchain_profile(
     root: Path, scratch: Path, argv: Sequence[str], toolchains: tuple[str, ...], *,
-    network_isolated: bool, ephemeral_maven_settings: bool = False,
+    network_isolated: bool, ephemeral_maven_settings: bool = False, sealed_npm_config: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
     """Return added mounts and sanitized environment; no writable host bind is added."""
     arguments = ["--dir", _GUEST_HOME]
@@ -335,7 +342,10 @@ def bubblewrap_toolchain_profile(
         "XDG_CACHE_HOME": f"{_GUEST_HOME}/cache",
         "XDG_DATA_HOME": f"{_GUEST_HOME}/data",
     }
-    env.update(_workspace_cache_environment(root, root, toolchains, network_isolated=network_isolated))
+    env.update(_workspace_cache_environment(
+        root, root, toolchains, network_isolated=network_isolated,
+        guest_home=_GUEST_HOME, sealed_npm_config=sealed_npm_config,
+    ))
     env.update(_go_recovery_environment(argv, network_isolated=network_isolated))
     if "maven" in toolchains:
         staged = _prepare_maven_settings(root, scratch, ephemeral=ephemeral_maven_settings)

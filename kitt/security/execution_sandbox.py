@@ -532,6 +532,7 @@ class ExecutionSandbox:
         try:
             tool_env, toolchains = container_toolchain_environment(
                 self.root, cwd, argv, writable=writable, network_isolated=network_isolated,
+                sealed_npm_config=preinstalled_toolchain_only,
             )
         except (OSError, ValueError) as exc:
             raise SandboxUnavailable("Cannot prepare the workspace-local Docker toolchain cache") from exc
@@ -731,6 +732,7 @@ class ExecutionSandbox:
         autonomous_git_write: bool = False,
         reason: str = "bubblewrap>=0.12",
         ephemeral_maven_settings: bool = False,
+        sealed_npm_config: bool = False,
     ) -> SandboxPlan:
         control_plane = self.root / ".kitt"
         if control_plane.is_symlink() or (control_plane.exists() and not control_plane.is_dir()):
@@ -757,6 +759,7 @@ class ExecutionSandbox:
                 toolchain_mounts, toolchain_env = bubblewrap_toolchain_profile(
                     self.root, scratch, argv, toolchains, network_isolated=network_isolated,
                     ephemeral_maven_settings=ephemeral_maven_settings,
+                    sealed_npm_config=sealed_npm_config,
                 )
             except MavenSettingsPreparationDenied:
                 shutil.rmtree(scratch, ignore_errors=True)
@@ -995,6 +998,7 @@ class ExecutionSandbox:
                 bwrap[0], target, argv, cwd_path,
                 autonomous_git_write=autonomous_git_write, reason=reason,
                 ephemeral_maven_settings=ephemeral_maven_settings,
+                sealed_npm_config=preinstalled_toolchain_only,
             )
 
         docker = docker if docker is not None else self._probe_docker()

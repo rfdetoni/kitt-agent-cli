@@ -529,13 +529,18 @@ class DurableTurnJournal:
         cmd.harness_trial = trial
         return RECIPES[trial.recipe]
 
+    def _harness_budget_usage(self, cmd):
+        budget = getattr(self.processor, "execution_budgets", {}).get(cmd.turn_id)
+        return budget.snapshot()["usage"] if budget is not None else None
+
     def finish_harness_goal(self, cmd, result):
         from kitt.harness.adaptive import goal_outcome
 
         trial = cmd.harness_trial
         if trial is not None and trial.goal:
             trial.tokens = max(trial.tokens, int(result.get("tokens") or 0))
-            trial.finish(self.adaptive_harness, cmd.turn_id, goal_outcome(result))
+            trial.finish(self.adaptive_harness, cmd.turn_id, goal_outcome(result),
+                         usage=self._harness_budget_usage(cmd))
 
     def _observe_harness_trial(self, cmd, event, name, state):
         trial = self.harness_trials.get((cmd.conversation_id, cmd.turn_id))
@@ -544,11 +549,12 @@ class DurableTurnJournal:
         if name in {"ApprovalRequired", "ChildAgentSpawned"}:
             trial.receipt.valid = False
         elif name in {"ToolStarted", "ToolCompleted"}:
-            trial.receipt.observe_tool(event)
+            trial.observe_tool(event)
         elif name == "MetricsRecorded":
             trial.tokens += event.input_tokens + event.output_tokens
         if state in TERMINAL and not trial.goal:
-            trial.finish(self.adaptive_harness, cmd.turn_id, trial.receipt.terminal_outcome(state, event))
+            trial.finish(self.adaptive_harness, cmd.turn_id, trial.receipt.terminal_outcome(state, event),
+                         usage=self._harness_budget_usage(cmd))
         if state == "CANCELLED":
             trial.receipt.valid = False
 

@@ -64,7 +64,8 @@ def parse_shell_action(raw: str) -> ShellAction:
 
 
 def shell_contract(*, compact: bool = False, network: bool = False) -> str:
-    online = "Install/update dependencies inside the workspace using local tools and noninteractive flags, not system-wide installs."
+    online = ("Install dependencies locally, noninteractively, without sudo. "
+              "For missing Node CLIs use npm exec --yes --package <pkg>@<version> -- <cli> or the local prefix.")
     if compact:
         return (
             'Return one JSON object with keys type and content. For an action, set type to shell '

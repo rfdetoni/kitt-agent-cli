@@ -282,3 +282,28 @@ def test_rescue_replay_guard_stops_committed_effect_before_dispatch(tmp_path, mo
     finally:
         processor.close()
         processor.registry.close()
+
+
+def test_failed_selective_branch_never_dispatches_diagnostic_fallback(rescue, monkeypatch):
+    from kitt.goals import rescue_trials
+
+    helper, profiles, security, _ = rescue
+    profiles["advisor"] = ModelProfile("local", "secondary", "http://127.0.0.1:8081/v1", context_window=8192)
+    monkeypatch.setattr("kitt.goals.rescue._registered_gate", lambda *_: {"gate": "fixed-gate"})
+    attempts = []
+    def selective(*_args, **_kwargs):
+        attempts.append("selective")
+        return rescue_trials.TrialOutcome("parallel_not_verified", model_attempts=2, gate_attempts=3, wall_ms=100)
+    monkeypatch.setattr(rescue_trials, "run_rescue_trials", selective)
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("No advisory fallback is permitted after candidate attempts")
+    monkeypatch.setattr("kitt.goals.rescue.ReviewModelCall", unexpected)
+    usage = {"tokens": 0, "cost": 0.0, "redactions": 0, "requested": False}
+    assert helper.consult("test_assertion", "primary", "turn", security, usage,
+                          observed_profile_id=execution_profile_id(profiles["primary"])) == "parallel_not_verified"
+    assert attempts == ["selective"]
+    assert helper.trial_metrics == {"model_attempts": 2, "gate_attempts": 3, "wall_ms": 100}
+    assert helper.claim_retry(security) is None
+    assert helper.consult("test_assertion", "primary", "turn", security, usage,
+                          observed_profile_id=execution_profile_id(profiles["primary"])) == "already_attempted"

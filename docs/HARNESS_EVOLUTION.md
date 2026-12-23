@@ -178,7 +178,7 @@ owned by `kitt-toolbox` and can implement the same stable contracts later if a
 measured hot path justifies it.
 
 
-## Automatic adaptive strategies (2.8)
+## Automatic adaptive strategies (2.8; throughput objective in 2.9.6)
 
 The packaged baseline and two bounded execution advisories are compared on
 eligible, comparable local-model tasks. No extra execution-model request is
@@ -188,13 +188,24 @@ independent registered verification; ambiguous, cancelled, approved or
 provider-fallback outcomes do not qualify.
 
 After eight baseline observations, bounded deterministic exploration probes
-the alternatives on ordinary tasks. Promotion requires verified completion
-and the existing confidence/latency comparison, without higher observed
-request or token medians. Recent repeated failures quarantine a recipe and
-regressions fall back to baseline. No external prompt or capability is
-accepted from the learning store.
+the alternatives on ordinary tasks. Comparable new trials use the existing
+execution wallet to measure verified completions per active minute, including
+the wall time of failed trials and the registered goal completion checks.
+A candidate needs at least eight observations per arm, non-regressing verified
+completion quality and a 20% throughput improvement or statistically separated
+quality improvement with higher throughput. Calls, accounted tokens,
+tool calls, failed tool actions and estimated cost per verified completion may
+not increase. When baseline solved nothing, the resource guardrail compares
+per-attempt values. The wallet's elapsed duration excludes approval pauses;
+approved, unaccounted helper/retry or mixed-model trials remain ineligible.
+Recent repeated failures quarantine a recipe; measured regressions automatically
+return to the baseline. No external prompt or capability is accepted from
+the learning store. Historical five-field model-time receipts are retained
+and can preserve the old advisory winner until comparable wall receipts exist;
+they never count as elapsed-wall measurements.
 
-`kitt evolve adaptive` shows cohort IDs, active recipes and sample counts.
+`kitt evolve adaptive` shows cohort IDs, active recipes, objective, sample counts
+and observed (not hardware-attested) tasks per active minute.
 `KITT_HARNESS_EVOLUTION=0` disables adaptation without deleting evidence.
 The private KITT_HOME workspace evolution directory stores versioned,
 bounded history, independent of the installed package. Compatibility is

@@ -33,8 +33,16 @@ uv/pip, Go e NuGet usam subdiretórios próprios de `.kitt-toolchain-cache/`.
 A rede autorizada pode abastecer esses diretórios para uma execução offline
 posterior no mesmo workspace. A configuração Maven com mirrors do operador
 acima é do Bubblewrap; os containers não montam o HOME nem settings do host.
-Executores de leitura não criam caches no workspace. O KITT não altera o
-`PATH`, não instala os executáveis ausentes e não muda a `.venv` padrão do uv.
+Executores de leitura não criam caches no workspace. O shell persistente inclui
+no `PATH` os bins dos prefixos de pacotes locais; não modifica o PATH do host,
+não instala runtimes ausentes e não muda a `.venv` padrão do uv.
+O npm usa um prefixo dentro de `.kitt-toolchain-cache/npm/global` e um
+`.npmrc` no HOME temporário do worker. Alterações com `npm config set`
+valem apenas enquanto esse worker existir; cache, prefixo e isolamento de
+rede continuam sendo definidos pelo host. Preparações/verificações controladas
+pelo host ignoram esse npmrc mutável. Para CLIs Node ausentes, use
+`npm exec --yes --package <pkg>@<version> -- <cli>` ou o prefixo local,
+sem sudo nem configuração global do sistema.
 Use um worker com a ferramenta e a versão de runtime já instaladas. Caches
 não são um substituto para um lockfile ou uma verificação real.
 Adicione ao `.gitignore` local:

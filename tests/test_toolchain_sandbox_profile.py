@@ -67,7 +67,7 @@ def test_compound_and_retained_shell_use_sealed_profile(workspace, monkeypatch):
             assert GUEST_MAVEN_REPOSITORY in env["MAVEN_OPTS"]
             assert "JAVA_TOOL_OPTIONS" not in env and "GRADLE_OPTS" not in env
             assert "NPM_CONFIG_USERCONFIG" not in env
-            assert env["npm_config_userconfig"] == "/dev/null"
+            assert env["npm_config_userconfig"] == "/tmp/kitt-toolchain-home/.npmrc"
             for key in ("npm_config_cache", "GRADLE_USER_HOME", "CARGO_HOME"):
                 assert Path(env[key]).is_relative_to(root)
             assert (sandbox.home / ".m2" / "settings.xml").read_text() == "<settings>real home credentials</settings>"
@@ -283,3 +283,81 @@ def test_empty_workspace_shell_can_install_local_cli_before_manifest(tmp_path, m
         assert not any(value in env for value in ("GITHUB_TOKEN", "OPENAI_API_KEY"))
     finally:
         sandbox.cleanup(plan)
+
+
+def test_npm_guest_config_can_be_modified_but_sealed_recovery_stays_empty(workspace):
+    root, sandbox = workspace
+    argv = ["sh", "-c", "npm config set cache /workspace/npm-cache && npm config set script-shell sh"]
+    worker = sandbox.plan(argv, root, require_strong=True, profile="workspace-write")
+    recovery = sandbox.plan(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], root,
+                            require_strong=True, profile="workspace-write+network", preinstalled_toolchain_only=True)
+    try:
+        assert worker.env_overrides["npm_config_userconfig"] == worker.env_overrides["HOME"] + "/.npmrc"
+        assert worker.env_overrides["npm_config_offline"] == "true"
+        assert worker.env_overrides["npm_config_globalconfig"] == "/dev/null/kitt"
+        assert worker.argv[-3:] == argv
+        assert recovery.env_overrides["npm_config_userconfig"] == "/dev/null"
+        assert "npm_config_offline" not in recovery.env_overrides
+    finally:
+        sandbox.cleanup(worker)
+        sandbox.cleanup(recovery)
+
+
+def test_real_npm_guest_config_write_without_host_config(tmp_path, monkeypatch):
+    """Actual npm CLI in an emulated private guest HOME, no network or host writes."""
+    import os
+    import shutil
+    import subprocess
+
+    from kitt.security.toolchain_profile import (
+        _workspace_cache_environment,
+        sanitize_toolchain_environment,
+    )
+
+    npm = shutil.which("npm")
+    if os.name != "posix" or not npm:
+        pytest.skip("requires POSIX npm")
+    root, guest, host = (tmp_path / name for name in ("workspace", "guest", "host"))
+    for path in (root, guest, host):
+        path.mkdir()
+    host_npmrc = host / ".npmrc"
+    host_npmrc.write_text("script-shell=/host/never-import-this\n")
+    monkeypatch.setenv("NPM_CONFIG_USERCONFIG", str(host_npmrc))
+    env = dict(os.environ)
+    sanitize_toolchain_environment(env)
+    env.update(HOME=str(guest))
+    env.update(_workspace_cache_environment(
+        root, root, ("npm",), network_isolated=True, guest_home=str(guest), sealed_npm_config=False,
+    ))
+
+    def run(*args, values=env):
+        return subprocess.run([npm, *args], cwd=root, env=values, stdin=subprocess.DEVNULL,
+                              text=True, capture_output=True, timeout=15, check=True).stdout.strip()
+
+    run("config", "set", "cache", str(root / "npm-cache"))
+    run("config", "set", "script-shell", "sh")
+    assert run("config", "get", "script-shell") == "sh"
+    assert run("config", "get", "cache") == env["npm_config_cache"]
+    assert run("config", "get", "offline") == "true"
+    assert "script-shell=sh" in (guest / ".npmrc").read_text()
+    assert host_npmrc.read_text() == "script-shell=/host/never-import-this\n"
+    fixture = root / "fixture-cli"
+    fixture.mkdir()
+    (fixture / "package.json").write_text(json.dumps({
+        "name": "kitt-fixture-cli", "version": "1.0.0", "bin": {"kitt-fixture-cli": "cli.js"},
+    }))
+    (fixture / "cli.js").write_text("#!/usr/bin/env node\nconsole.log('fixture-ok');\n")
+    run("install", "-g", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", str(fixture))
+    bin_path = Path(env["npm_config_prefix"]) / "bin" / "kitt-fixture-cli"
+    direct = subprocess.run([str(bin_path)], cwd=root, env=env, text=True,
+                            capture_output=True, timeout=5, check=True)
+    assert direct.stdout.strip() == "fixture-ok"
+    shell = subprocess.run(
+        ["sh", "-c", 'export PATH="$KITT_WORKSPACE_PACKAGE_BINS:$PATH"; kitt-fixture-cli'],
+        cwd=root, env=env, text=True, capture_output=True, timeout=5, check=True,
+    )
+    assert shell.stdout.strip() == "fixture-ok"
+    sealed = {**env, **_workspace_cache_environment(
+        root, root, ("npm",), network_isolated=True, guest_home=str(guest), sealed_npm_config=True,
+    )}
+    assert run("config", "get", "script-shell", values=sealed) != "sh"

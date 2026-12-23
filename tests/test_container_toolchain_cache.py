@@ -20,7 +20,7 @@ def _env(argv: list[str]) -> dict[str, str]:
                               "MAVEN_ARGS": "-B -ntp -o -Dmaven.repo.local=/workspace/.kitt-maven-cache/repository"}),
     (["./gradlew", "--offline", "test"], "gradle", {"GRADLE_USER_HOME": "/workspace/.kitt-toolchain-cache/gradle"}),
     (["npm", "test"], "npm", {"npm_config_cache": "/workspace/.kitt-toolchain-cache/npm",
-                              "npm_config_userconfig": "/dev/null", "npm_config_offline": "true"}),
+                              "npm_config_userconfig": "/home/kitt/.npmrc", "npm_config_offline": "true"}),
     (["cargo", "check"], "cargo", {"CARGO_HOME": "/workspace/.kitt-toolchain-cache/cargo", "CARGO_NET_OFFLINE": "true"}),
     (["uv", "run", "pytest"], "python", {"UV_CACHE_DIR": "/workspace/.kitt-toolchain-cache/python/uv",
                                        "PIP_CACHE_DIR": "/workspace/.kitt-toolchain-cache/python/pip", "UV_OFFLINE": "true"}),
@@ -137,3 +137,36 @@ def test_pipeline_wrapper_keeps_original_node_image_cache_and_isolation(tmp_path
     assert plan.toolchains == ("npm",)
     assert _env(plan.argv)["npm_config_offline"] == "true"
     assert plan.network_isolated and plan.strong
+
+
+def test_preinstalled_recovery_docker_does_not_import_guest_npmrc(tmp_path, monkeypatch):
+    sandbox = ExecutionSandbox(tmp_path, auto_detect=False)
+    monkeypatch.setattr(sandbox, "_ensure_toolchain_image", lambda *_a, **_kw: None)
+    plan = sandbox._docker_plan("docker", "prepared:image", "workspace-write+network",
+                                ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], tmp_path,
+                                preinstalled_toolchain_only=True)
+    resolved = _env(plan.argv)
+    assert resolved["npm_config_userconfig"] == "/dev/null"
+    assert resolved["npm_config_globalconfig"] == "/dev/null/kitt"
+    assert "npm_config_offline" not in resolved
+
+
+def test_broker_keeps_recovery_config_sealed_from_retained_worker(tmp_path, monkeypatch):
+    monkeypatch.setenv("KITT_BROKER_ALLOW_NETWORK", "true")
+    broker = DockerBroker(str(tmp_path), broker_root=str(tmp_path))
+    calls: list[list[str]] = []
+    monkeypatch.setattr(broker, "_worker", lambda *_a, **_kw: "worker-kept-by-broker")
+
+    def run(argv, **_kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="", timed_out=False)
+
+    monkeypatch.setattr(broker.runner, "run", run)
+    payload = {"argv": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+               "profile": "workspace-write+network"}
+    assert broker.execute(payload)["returncode"] == 0
+    assert broker.execute(payload, preinstalled_toolchain_only=True)["returncode"] == 0
+    normal, sealed = map(_env, calls)
+    assert normal["npm_config_userconfig"] == "/home/kitt/.npmrc"
+    assert sealed["npm_config_userconfig"] == "/dev/null"
+    assert normal["npm_config_cache"] == sealed["npm_config_cache"]

@@ -16,7 +16,7 @@ from kitt.core.execution_budget import ExecutionBudgetExceeded
 from kitt.core.turn_command import execution_profile_id
 from kitt.domain.sensitive_data import SensitiveDataScanner
 from kitt.domain.rescue_protocol import (
-    RESCUE_DIAGNOSTICS, RESCUE_HYPOTHESES, RESCUE_OPTIONS, unique_json_fields,
+    RESCUE_DIAGNOSTICS, RESCUE_HYPOTHESES, RESCUE_OPTIONS, rescue_model_identity, unique_json_fields,
     classify_rescue_failure as classify_rescue_failure,
 )
 from kitt.goals.review_runtime import ReviewModelCall, redact_for_review
@@ -114,12 +114,6 @@ class RescueProof:
         return False
 
 
-def _model_identity(profile) -> str:
-    # Do not treat a different profile name, endpoint or Ollama :latest alias
-    # as an independent model. Ambiguous aliases select no advisor.
-    return str(getattr(profile, "model", "") or "").strip().casefold().removesuffix(":latest")
-
-
 def _lease_current(runtime, goal, security) -> bool:
     if not security.fencing_token or not security.fencing_owner_id:
         return False
@@ -143,6 +137,7 @@ class GoalRescue:
         self.key = RESCUE_STATE_PREFIX + goal.id
         self.ttl = max(86_400, int(goal.max_wall_seconds) + 86_400)
         self.trial_proof: RescueProof | None = None
+        self.trial_metrics: dict[str, int] | None = None
 
     def _recipe_is_current(self, record) -> bool:
         if not record.get("recipe_key"):
@@ -244,8 +239,8 @@ class GoalRescue:
             return "unknown_primary_profile"
         advisor = profiles.get(configured)
         if (
-            primary is None or advisor is None or not _model_identity(advisor)
-            or not _model_identity(primary) or _model_identity(primary) == _model_identity(advisor)
+            primary is None or advisor is None or not rescue_model_identity(advisor)
+            or not rescue_model_identity(primary) or rescue_model_identity(primary) == rescue_model_identity(advisor)
         ):
             return "no_distinct_profile"
         backend = advisor.backend.strip().casefold()
@@ -280,9 +275,9 @@ class GoalRescue:
         if not self._record(previous, claimed):
             return "already_attempted"
 
-        from kitt.goals.rescue_trials import RESCUE_TRIALS_ENV, run_rescue_trials
+        from kitt.goals.rescue_trials import run_rescue_trials
 
-        if os.environ.get(RESCUE_TRIALS_ENV) == "1" and claimed.get("gate"):
+        if claimed.get("gate"):
             trial = run_rescue_trials(
                 self.runtime, self.goal, self.item, security, turn_id, usage,
                 diagnostic=diagnostic, event=stalled_event,
@@ -290,6 +285,8 @@ class GoalRescue:
                 lease_current=lambda: _lease_current(self.runtime, self.goal, security),
             )
             if trial is not None:
+                self.trial_metrics = {"model_attempts": trial.model_attempts,
+                                      "gate_attempts": trial.gate_attempts, "wall_ms": trial.wall_ms}
                 if trial.status == "parallel_verified_edit":
                     self.trial_proof = RescueProof(claimed["gate"], diagnostic, claimed["family"])
                     try:
@@ -368,8 +365,8 @@ def rescue_stop_reason(status):
         "lease_unavailable": "The advisor could not reserve an active execution slot.",
         "already_attempted": "The second-opinion slot was already spent.",
         "no_new_hypothesis": "The advisor did not select a new testable hypothesis.",
-        "parallel_no_distinct_variants": "The isolated recovery did not receive two distinct scoped patches.",
-        "parallel_not_verified": "Neither bounded alternative was verified by the original isolated check.",
+        "parallel_no_distinct_variants": "The isolated recovery received a duplicate of a failed scoped patch.",
+        "parallel_not_verified": "No bounded alternative was verified by the original isolated check.",
         "parallel_stale": "The workspace changed while alternatives were evaluated; none was applied.",
         "parallel_apply_refused": "The verified replacement could not be applied using the current permissions or preconditions.",
     }.get(status, "The advisor was not available or its response could not be verified.")

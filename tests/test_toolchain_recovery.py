@@ -322,7 +322,7 @@ def test_bootstrap_config_gate_refuses_older_actual_worker(tmp_path):
 def test_npm_bootstrap_profile_uses_distinct_unwritable_configs(tmp_path):
     from kitt.security.toolchain_profile import container_toolchain_environment
     env, _ = container_toolchain_environment(tmp_path, tmp_path, ["npx", "--offline", "-y", "create-fixture@1", "demo"],
-                                             writable=True, network_isolated=True)
+                                             writable=True, network_isolated=True, sealed_npm_config=True)
     assert env["npm_config_userconfig"] == "/dev/null"
     assert env["npm_config_globalconfig"] == "/dev/null/kitt"
     assert env["npm_config_offline"] == "true"

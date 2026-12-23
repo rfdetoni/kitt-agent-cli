@@ -1,11 +1,10 @@
-"""Bounded parallel rescue exercises real fixtures; sandbox transport is simulated."""
+"""Bounded selective rescue exercises real fixtures; sandbox transport is simulated."""
 from __future__ import annotations
 
 import hashlib
 import json
 import subprocess
 import sys
-import threading
 import time
 from types import SimpleNamespace
 
@@ -54,7 +53,6 @@ def trial(tmp_path, monkeypatch):
     witnessed = []
     proposals = []
     applied = []
-    barrier = threading.Barrier(2, timeout=4)
     behavior = SimpleNamespace(make_stale=False, refuse=False, alternatives=(_GOOD, _BAD))
 
     class Model:
@@ -68,7 +66,8 @@ def trial(tmp_path, monkeypatch):
             assert set(body) == {"category", "hypothesis", "source"}
             assert body["source"] == _START
             proposals.append(body["hypothesis"])
-            return json.dumps({"before": _BEFORE, "after": behavior.alternatives[self.idx]})
+            alternative = behavior.alternatives[self.idx]
+            return json.dumps({"before": _BEFORE, "after": alternative}) if alternative is not None else "{}"
 
     def sandbox_adapter(path):
         def run(argv, **kwargs):
@@ -77,10 +76,8 @@ def trial(tmp_path, monkeypatch):
             assert argv == _CHECK.argv
             assert path != root and not (path / ".git").exists()
             witnessed.append(path.name)
-            if path.name.startswith("candidate"):
-                barrier.wait()
-                if behavior.make_stale and path.name == "candidate-1":
-                    (root / "other.txt").write_text("changed after snapshot")
+            if behavior.make_stale and path.name == "candidate-0":
+                (root / "other.txt").write_text("changed after snapshot")
             p = subprocess.run(argv, cwd=path, capture_output=True, text=True, timeout=5, check=False)
             return ProcessResult(
                 argv, p.returncode, p.stdout, p.stderr, 0,
@@ -121,7 +118,7 @@ def trial(tmp_path, monkeypatch):
     )
     goal = SimpleNamespace(id="goal", conversation_id="conv", started_at=time.time(), max_wall_seconds=60)
     item = SimpleNamespace(paths=["calc.py"], attempts=3)
-    profiles = [(name, ModelProfile(backend="local", model=name, base_url="http://127.0.0.1:9800/v1"))
+    profiles = [(name, ModelProfile(backend="local", model=name, base_url="http://127.0.0.1:9800/v1", context_window=8192))
                 for name in ("first", "second")]
     event = SimpleNamespace(metadata={
         "project_verification": {
@@ -140,21 +137,50 @@ def trial(tmp_path, monkeypatch):
         )
 
     return SimpleNamespace(execute=execute, root=root, behavior=behavior, witnessed=witnessed,
-                           proposals=proposals, applied=applied, security=security)
+                           proposals=proposals, applied=applied, security=security, profiles=profiles)
 
 
-def test_parallel_tests_distinguish_real_repairs(trial):
+def test_selective_first_pass_avoids_eager_second_model_and_gate(trial):
     result = trial.execute()
     assert (result.status, result.hypothesis) == ("parallel_verified_edit", "compare_expected_actual")
-    assert trial.witnessed[0] == "baseline" and set(trial.witnessed[1:]) == {"candidate-0", "candidate-1"}
+    assert trial.witnessed == ["baseline", "candidate-0"]
+    assert len(trial.applied) == 1 and len(trial.proposals) == 1
+    assert (result.model_attempts, result.gate_attempts) == (1, 2)
+    assert result.wall_ms > 0
+    # Baseline eager policy always requested two models and three gates for this
+    # exact fixture; the selective policy keeps the same verified result.
+    assert (trial.root / "calc.py").read_text() == _START.replace(_BEFORE, _GOOD)
+
+
+@pytest.mark.parametrize(("first", "expected_gates"), [(_BAD, 3), (None, 2)])
+def test_second_alternative_only_after_failed_or_malformed_first(trial, first, expected_gates):
+    trial.behavior.alternatives = (first, _GOOD)
+    result = trial.execute()
+    assert result.status == "parallel_verified_edit"
+    assert (result.model_attempts, result.gate_attempts) == (2, expected_gates)
     assert len(trial.applied) == 1 and len(trial.proposals) == 2
     assert (trial.root / "calc.py").read_text() == _START.replace(_BEFORE, _GOOD)
+
+
+def test_shared_source_prefix_precedes_only_variable_hypothesis(trial, monkeypatch):
+    # The same fixed source/diagnostic prefix is positioned before the
+    # changing hypothesis; no previous deliberation or raw test log is added.
+    trial.behavior.alternatives = (_BAD, _GOOD)
+    original = trials.ReviewModelCall
+    payloads = []
+    class Capture(original):
+        def __call__(self, system, payload):
+            payloads.append((system, payload.split(', "hypothesis":')[0]))
+            return super().__call__(system, payload)
+    monkeypatch.setattr(trials, "ReviewModelCall", Capture)
+    assert trial.execute().status == "parallel_verified_edit"
+    assert len(payloads) == 2 and payloads[0] == payloads[1]
 
 
 @pytest.mark.parametrize(("attribute", "value", "expected"), [
     ("make_stale", True, "parallel_stale"),
     ("refuse", True, None),
-    ("alternatives", (_GOOD, _GOOD), "parallel_no_distinct_variants"),
+    ("alternatives", (_BAD, _BAD), "parallel_no_distinct_variants"),
     ("alternatives", ("    __import__('os')._exit(0)\n", _BAD), "parallel_not_verified"),
     ("alternatives", ("    raise __import__('unittest').SkipTest('reason')\n", _BAD), "parallel_not_verified"),
 ])
@@ -163,6 +189,44 @@ def test_no_unauthorized_stale_or_unexercised_promotion(trial, attribute, value,
     result = trial.execute()
     assert (result.status if result else None) == expected
     assert not trial.applied and (trial.root / "calc.py").read_text() == _START
+
+
+def test_automatic_trials_require_already_trusted_small_literal_loopback(trial, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.delenv(trials.RESCUE_TRIALS_ENV)
+    assert trial.execute() is None
+    assert not trial.witnessed and not trial.proposals
+    profile = trial.profiles[0][1]
+    trials.ProviderEndpointTrustStore().trust(profile.backend, profile.base_url)
+    assert trials._selective_enabled(trial.profiles)
+    for alternate in (
+        replace(profile, model="remote", base_url="https://external.example/v1"),
+        replace(profile, model="lan", base_url="http://192.168.1.2:9800/v1", trust_local_network=True),
+        replace(profile, model="large", context_window=32768),
+        replace(profile, model=profile.model + ":latest"),
+        replace(profile, model="localhost", base_url="http://localhost:9800/v1"),
+    ):
+        assert not trials._selective_enabled([trial.profiles[0], ("other", alternate)])
+    monkeypatch.setenv(trials.RESCUE_TRIALS_ENV, "0")
+    assert trial.execute() is None
+    monkeypatch.delenv(trials.RESCUE_TRIALS_ENV)
+    assert trial.execute().status == "parallel_verified_edit"
+    assert len(trial.proposals) == 1
+
+
+def test_provider_failure_stops_bounded_candidate_budget(trial, monkeypatch):
+    from kitt.domain.providers import ProviderConnectionError
+
+    original = trials.ReviewModelCall
+    class Unavailable(original):
+        def __call__(self, *_args):
+            raise ProviderConnectionError("model unavailable")
+    monkeypatch.setattr(trials, "ReviewModelCall", Unavailable)
+    result = trial.execute()
+    assert result.status == "parallel_not_verified"
+    assert (result.model_attempts, result.gate_attempts) == (1, 1)
+    assert not trial.applied
 
 
 def test_restricted_principal_does_not_read_snapshot(trial, monkeypatch):

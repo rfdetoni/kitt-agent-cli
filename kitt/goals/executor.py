@@ -452,6 +452,8 @@ class GoalStepExecutor:
             if rescue is not None:
                 self._account_execution_budget(runtime, command.turn_id, result)
             result["rescue"] = {"status": status, "requested": usage["requested"]}
+            if rescue is not None and rescue.trial_metrics is not None:
+                result["rescue"]["trial_metrics"] = rescue.trial_metrics
             if status in {"retry_scheduled", "verified_recipe_retry"}:
                 result.update(status="INCOMPLETE", error=RESCUE_CHECKPOINT, block_reason="RESOLVABLE")
             elif status == "parallel_verified_edit" and rescue is not None and rescue.trial_proof is not None:
@@ -460,7 +462,7 @@ class GoalStepExecutor:
                 rescue_proof = rescue.trial_proof
                 rescue_retry = True
                 current_review_paths.extend(contract_item.paths)
-                result.update(status="SUCCEEDED", response="Applied the smallest isolated alternative that passed the original check.")
+                result.update(status="SUCCEEDED", response="Applied the first isolated alternative that passed the original check.")
                 result.pop("error", None)
                 result.pop("block_reason", None)
             else:
@@ -498,6 +500,8 @@ class GoalStepExecutor:
                 verified_result["rescue"] = {"status": (
                     "verified_after_parallel" if rescue is not None and rescue.trial_proof else "verified_after_retry"
                 )}
+                if rescue is not None and rescue.trial_metrics is not None:
+                    verified_result["rescue"]["trial_metrics"] = rescue.trial_metrics
             if rescue_retry:
                 self._remember_rescue(rescue, verified_result, security)
                 self._account_execution_budget(runtime, command.turn_id, verified_result)
@@ -544,5 +548,5 @@ class GoalStepExecutor:
             status="BLOCKED", block_reason="NO_PROGRESS",
             error="The single second-opinion retry did not verify this item. "
                   + str(result.get("error") or "Review the host results before resuming."),
-            rescue={"status": "retry_not_verified"},
+            rescue={**(result.get("rescue") or {}), "status": "retry_not_verified"},
         )

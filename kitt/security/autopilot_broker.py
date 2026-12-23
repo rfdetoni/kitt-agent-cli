@@ -231,6 +231,7 @@ class DockerBroker:
                 tool_env, _ = container_toolchain_environment(
                     task_root, task_root / cwd, argv, writable=profile != "read-only",
                     network_isolated=profile != "workspace-write+network",
+                    sealed_npm_config=preinstalled_toolchain_only,
                 )
             except (OSError, ValueError) as exc:
                 raise RuntimeError("Cannot prepare the workspace-local broker toolchain cache") from exc
