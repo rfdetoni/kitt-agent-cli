@@ -182,7 +182,7 @@ wheels = [
 
 [[package]]
 name = "kitt-agent-cli"
-version = "2.9.11"
+version = "2.9.12"
 source = { editable = "." }
 dependencies = [
     { name = "defusedxml" },

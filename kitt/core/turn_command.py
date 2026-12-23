@@ -37,6 +37,7 @@ class TurnCommand:
     rescue_observed_profile_id: str = field(default="", init=False, repr=False, compare=False)
     rescue_stalled_call_id: str = field(default="", init=False, repr=False, compare=False)
     harness_goal_trial: bool = field(default=False, repr=False, compare=False)
+    operator_prompt: str | None = field(default=None, repr=False, compare=False)
     harness_trial: Optional[Any] = field(default=None, init=False, repr=False, compare=False)
     rescue_completed_effects: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
 

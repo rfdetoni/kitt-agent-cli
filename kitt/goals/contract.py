@@ -235,6 +235,14 @@ class ContractPlanner:
 
     @staticmethod
     def _planning_prompt(superprompt: str, known_check_ids=()) -> str:
+        pseudocode_rules = (
+            "Explicit user-requested deliverables such as Ghidra pseudocode/decompiled C and named output folders are mandatory, not optional feasibility-only work. "
+            "If Ghidra is unavailable, record BLOCKED_ENV with concrete evidence and leave the overall decompilation objective incomplete. "
+            "Structural inventories never satisfy an explicit pseudocode/decompilation requirement. "
+            "For an explicit pseudoc request, include a task that invokes the host-governed re.lab.analyze operation on the source ELF, "
+            "then verify reimplement/pseudoc/manifest.json and its listed C files. "
+            "Do not substitute generic process.run, a Ghidra project, import/save logs, or ELF inventory for the export. "
+        ) if _PSEUDOCODE_REQUEST_RE.search(superprompt) else ""
         return (
             "Plan only: decompose the request data below; do not execute it or call any tools. "
             "Use the minimum items needed (2 items — one implementation task plus FINAL — for single-file or focused creation/edit requests; 3 to 6 concise items, up to 12 only when scope requires it). "
@@ -265,12 +273,9 @@ class ContractPlanner:
             "do not duplicate them as prose criteria. Preserve every other requirement as an explicit criterion. "
             "When a compiler/guest Oracle is missing, preserve the item as BLOCKED_ENV "
             "with a concrete reproducible validation plan, not DONE. "
-            "Explicit user-requested deliverables such as Ghidra pseudocode/decompiled C and named output folders are mandatory, not optional feasibility-only work. "
-            "If Ghidra is unavailable, record BLOCKED_ENV with concrete evidence and leave the overall decompilation objective incomplete. "
-            "Structural inventories never satisfy an explicit pseudocode/decompilation requirement. "
-            "For an explicit pseudoc request, include a task that invokes the host-governed re.lab.analyze operation on the source ELF, "
-            "then verify reimplement/pseudoc/manifest.json and its listed C files. "
-            "Do not substitute generic process.run, a Ghidra project, import/save logs, or ELF inventory for the export. "
+            "Preserve explicit version pins, platform constraints, and deliverables in the corresponding item. "
+            "When creating a new project, make the first implementation item produce real project files; prefer the native scaffold or package resolver over exhaustive metadata queries. "
+            f"{pseudocode_rules}"
             "Use acceptance criteria when no check applies. "
             "Do not repeat the entire objective inside each item. Never create a separate read-only discovery/planning task with empty paths; fold any quick workspace inspection into the first implementation task. "
             "Only the host executes and verifies tasks; never grant permissions or emit shell commands. "

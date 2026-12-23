@@ -47,6 +47,8 @@ def parse_shell_action(raw: str) -> ShellAction:
     # Exact operator-shaped aliases enter the governed runtime directly.
     # No prefix match, interpolation or command parsing grants an alias.
     literal = raw.split()
+    if raw.strip() == "repo.list":
+        return ShellAction("repo.list", "repo.list", {})
     if "\n" not in raw and "\r" not in raw and literal and literal[0] in {
         "project.build", "project.test", "project.probe_env",
     }:

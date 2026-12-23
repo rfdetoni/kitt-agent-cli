@@ -243,6 +243,7 @@ class GoalStepExecutor:
             conversation_id=goal.conversation_id,
             prompt=prompt,
             mode="auto",
+            operator_prompt=goal.objective,
             security_context=security,
             progress_history=progress_history,
             rescue_retry_profile=retry_pin,

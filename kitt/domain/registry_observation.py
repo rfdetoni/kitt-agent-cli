@@ -66,7 +66,9 @@ def _query(args: Sequence[str]) -> RegistryQuery | None:
     return None
 
 
-def registry_queries(argv: Sequence[str]) -> tuple[RegistryQuery, ...] | None:
+def registry_queries(
+    argv: Sequence[str], *, progress_only: bool = False,
+) -> tuple[RegistryQuery, ...] | None:
     """Recognize literal metadata queries and bounded display-only shell syntax."""
     if not isinstance(argv, (tuple, list)) or not argv or not all(isinstance(arg, str) for arg in argv):
         return None
@@ -97,7 +99,7 @@ def registry_queries(argv: Sequence[str]) -> tuple[RegistryQuery, ...] | None:
     segment = []
     previous = ";"
     for tok in [*filtered, *([] if filtered and filtered[-1] in {";", "\n"} else [";"])]:
-        if tok in {";", "&&", "\n", "|"}:
+        if tok in {";", "&&", "\n", "|"} or (progress_only and tok == "||"):
             if not segment:
                 return None
             parts = tuple(segment)
@@ -108,20 +110,35 @@ def registry_queries(argv: Sequence[str]) -> tuple[RegistryQuery, ...] | None:
                     return None
             elif query is not None:
                 queries.append(query)
+            elif progress_only and previous == "||" and parts == ("true",) and tok != "|":
+                queries.append(RegistryQuery("shell", "true", "", ()))
+            elif progress_only and tok != "|" and (
+                (len(parts) == 2 and parts[0] in {"node", "npm", "npx", "python", "python3", "pip", "pip3", "cargo", "go"}
+                 and parts[1] in {"-v", "--version"})
+                or (parts[0] == "which" and 2 <= len(parts) <= 8 and all(
+                    tool in {"node", "npm", "npx", "python", "python3", "pip", "pip3", "cargo", "go", "mvn"}
+                    for tool in parts[1:]))
+            ):
+                queries.append(RegistryQuery("environment", parts[0], "", parts[1:]))
             elif (parts[0] == "echo" and len(parts) == 2 and re.fullmatch(r"-{2,12}", parts[1]) and tok != "|"):
                 pass
             else:
                 return None
+            if tok == "||":
+                # Conditional fallback is observable but not interchangeable
+                # with sequential queries, nor is it complete version evidence.
+                queries.append(RegistryQuery("shell", "fallback", "", ()))
             previous, segment = tok, []
         else:
             if tok.startswith((">", "<", "&")) or tok in {"(", ")", "{", "}"}:
                 return None
             segment.append(tok)
-    return tuple(queries) if 0 < len(queries) <= 16 else None
+    return (tuple(queries) if 0 < len(queries) <= (24 if progress_only else 16)
+            and any(query.family in {"npm", "pip", "cargo", "go"} for query in queries) else None)
 
 
 def registry_progress_key(argv: Sequence[str]) -> tuple[str, ...] | None:
-    queries = registry_queries(argv)
+    queries = registry_queries(argv, progress_only=True)
     return ("registry", *(query.key for query in queries)) if queries else None
 
 

@@ -36,6 +36,7 @@ from kitt.core.turn_helpers import (
 from kitt.application.project_budget import PromptTooLargeError
 from kitt.domain.entities import ModelProfile
 from kitt.domain.providers import FinalResponse, ShellResponse
+from kitt.domain.registry_observation import registry_progress_key
 from kitt.domain.shell_facade import (
     SPEC,
     ShellFacadeError,
@@ -56,7 +57,7 @@ from kitt.adapters.providers.client import LLMClient
 from kitt.adapters.providers.http_security import TransportCancelled
 from kitt.domain.providers import ProviderContextOverflowError, ProviderOutputLimitError, ProviderProtocolError, ProviderRecoverableError
 from kitt.security.context import ExecutionSecurityContext
-from kitt.security.capabilities import CAP_REPO_WRITE
+from kitt.security.capabilities import CAP_REPO_READ, CAP_REPO_WRITE
 from kitt.security.workspace_scope import WORKSPACE_SCOPE_REQUIRED
 from kitt.domain.tool_protocol import extract_tool_reasoning_summary, parse_tool_calls, repair_trailing_frame_comma
 from kitt.tools.models import ToolResult
@@ -79,6 +80,7 @@ from kitt.core.turn_tool_helpers import (
     _side_effecting_tool_call,
     _runtime_operation_name,
     _registry_version_feedback,
+    _registry_command,
     _shell_script_from_args,
     _shell_streams_empty,
     _is_environment_discovery,
@@ -99,6 +101,14 @@ from kitt.core.turn_tool_helpers import (
     is_read_only_tool_call,
     rescue_effect_signature,
 )
+
+
+_REGISTRY_CREATION_CHECKPOINT = (
+    "\n[KITT REGISTRY CHECKPOINT] Use the requested-version official scaffolder or manifest. "
+    "Let the package resolver choose dependencies; run install/build/test and inspect real errors. "
+    "Do not enumerate more versions or peer dependency trees."
+)
+_REGISTRY_CREATION_WINDOW = 16
 
 
 _TURN_STALL_REASON = (
@@ -187,6 +197,31 @@ class TurnToolLoopMixin:
                 "File attachments currently require a kitt-reverse-proxy execution profile"
             )
         execution_messages = list(request.messages)
+        from kitt.context_filter.fallback import is_workspace_creation_request
+        from kitt.domain.discovery import inspects_metadata, metadata_only_workspace, requests_metadata
+
+        # The actual operator request (not generated goal history) controls
+        # this relevance policy. It is independent of read permissions.
+        operator_prompt = cmd.operator_prompt if cmd.operator_prompt is not None else cmd.prompt
+        creation_requested = is_workspace_creation_request(operator_prompt)
+        shell_discovery = (
+            shell_wire_enabled(exe_profile)
+            and security_context.has_capability(CAP_REPO_READ)
+            and security_context.has_capability(CAP_REPO_WRITE)
+            and not cmd.dry_run
+            and creation_requested
+            and not requests_metadata(operator_prompt, cmd.explicit_files)
+            and effective_agent_route in {"code-generation", "code-edit"}
+        )
+        empty_project = (
+            shell_discovery and security_context.allows_path(".")
+            and metadata_only_workspace(self.root_path)
+        )
+        if empty_project:
+            execution_messages.append({"role": "user", "content": host_message(
+                "Workspace has no project entries (only internal state or Git metadata). "
+                "Use repo.list for discovery; start scaffolding or writing project files now, not internal reads."
+            )})
         # Text cannot register itself as host evidence. Strong references keep
         # object identities valid through projection and this bounded tool loop.
         host_results = []
@@ -255,10 +290,18 @@ class TurnToolLoopMixin:
                 cmd.conversation_id, cmd.turn_id,
             )
         )
+        bound_registry_discovery = (
+            shell_wire_enabled(exe_profile) and creation_requested
+            and requires_workspace_mutation(self, cmd)
+            and CAP_REPO_WRITE in security_context.capabilities and not cmd.dry_run
+        )
+        registry_creation_outcomes: list[str] = []
+        registry_redirect_sent = False
         mutation_attempted = False
         force_shell_next = small_shell and getattr(request, "require_shell_action", False)
         shell_attempt = 0
         consecutive_shell_errors = 0
+        metadata_redirects = 0
         goal_tool_recoveries = 0
         recent_action_outcomes: list[str] = []
         recent_failure_errors: list[str] = []
@@ -705,6 +748,30 @@ class TurnToolLoopMixin:
                 if isinstance(shell_action, str):
                     full_response = FinalResponse(shell_action)
                 else:
+                    if (
+                        empty_project and shell_action.operation == "process.run"
+                        and inspects_metadata(shell_action.arguments["argv"][2])
+                        and metadata_only_workspace(self.root_path)
+                    ):
+                        metadata_redirects += 1
+                        observation["error_category"] = "irrelevant_metadata_discovery"
+                        if shell_ledger is not None:
+                            shell_ledger.append_event(
+                                cmd.conversation_id, "ShellActionRejected", observation,
+                                turn_id=cmd.turn_id, source="host.shell-parser",
+                            )
+                        trace_event(logger, "tool_loop.metadata_discovery_redirect", turn_id=cmd.turn_id)
+                        if metadata_redirects > 1:
+                            yield TurnBlocked(reason=(
+                                "No progress: repeated inspection of KITT internal state instead of the requested project."
+                            )), None, None
+                            return
+                        execution_messages.append({"role": "user", "content": host_message(
+                            "That internal-state inspection was not run; it is unrelated to project discovery. "
+                            "Use repo.list for project entries, then edit or verify the actual project."
+                        )})
+                        full_response = ""
+                        continue
                     bounded_args = dict(shell_action.arguments)
                     if shell_action.operation == "process.run":
                         script = str(bounded_args["argv"][2]).encode("utf-8")
@@ -1328,6 +1395,14 @@ class TurnToolLoopMixin:
             )
             emit_stall_redirect = False
             emit_read_redirect = False
+            registry_checkpoint = False
+            if bound_registry_discovery and not tool_result.requires_approval:
+                registry_command = _registry_command(tool_name, tool_args)
+                if registry_command and registry_progress_key(registry_command[1]):
+                    registry_checkpoint = tool_result.success
+                elif not _is_environment_discovery(_runtime_operation_name(tool_name, tool_args), tool_args):
+                    registry_creation_outcomes.clear()
+                    registry_redirect_sent = False
             stall_reason = ""
             if (
                 (shell_action is not None
@@ -1338,6 +1413,22 @@ class TurnToolLoopMixin:
                     tool_name, tool_args, success=bool(tool_result.success),
                     output=tool_result.output, error=tool_result.error,
                 )
+                if (registry_checkpoint and fingerprint
+                        and not (tool_result.metadata or {}).get("replayed_execution")):
+                    # Repeated batches can be interleaved with novel metadata
+                    # and bypass the generic four-outcome loop detector.
+                    repeated = fingerprint in registry_creation_outcomes
+                    registry_creation_outcomes.append(fingerprint)
+                    registry_creation_outcomes = registry_creation_outcomes[-_REGISTRY_CREATION_WINDOW:]
+                    if (
+                        repeated and len(registry_creation_outcomes) >= 6
+                        and len(registry_creation_outcomes) - len(set(registry_creation_outcomes)) >= 2
+                    ):
+                        stall_reason = (
+                            "No progress: repeated registry metadata without a project action. "
+                            "Use the requested-version scaffolder or manifest and package resolver; "
+                            "inspect actual install/build/test errors rather than listing more versions."
+                        )
                 if _cross_turn_stalled(cmd, tool_name, tool_args, arguments_digest, tool_result, fingerprint):
                     stall_reason = CROSS_TURN_STALL_REASON
                     cmd.rescue_stalled_call_id = call_id
@@ -1726,6 +1817,9 @@ class TurnToolLoopMixin:
                     "Follow the supplied remediation or use another authorized operation. "
                     "Do not disable sandbox isolation or repeat this action unchanged."
                 )
+            if registry_checkpoint and not registry_redirect_sent:
+                tool_suffix += _REGISTRY_CREATION_CHECKPOINT
+                registry_redirect_sent = True
             if emit_read_redirect:
                 tool_suffix += (
                     "\n[KITT UNCHANGED OBSERVATION] This exact host observation is unchanged. "

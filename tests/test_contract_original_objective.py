@@ -41,3 +41,40 @@ def test_contract_step_keeps_original_objective_for_final_validation():
     prompt = build_contract_prompt(runtime, goal, step, None)
     assert prompt.startswith(item.prompt)
     assert "reimplement/pseudoc" not in prompt.split("[KITT CONTRACT PROGRESS]")[0]
+
+
+def test_current_item_keeps_explicit_short_user_version_on_retry():
+    from dataclasses import replace
+
+    from kitt.goals.contract_execution import ContractStep
+
+    objective = "Crie um projeto estilo Arkanoid em Angular 21."
+    item = SimpleNamespace(
+        local_id="T01", prompt="Scaffold the game using Angular.",
+        check_ids=[], status="RUNNING",
+    )
+    runtime = SimpleNamespace(goals=SimpleNamespace(contract_items=lambda _: [item]))
+    goal = SimpleNamespace(id="goal", objective=objective)
+    step = ContractStep(item, goal, "completion", None)
+    for resume in (None, {"tool_output": "approved"}):
+        prompt = build_contract_prompt(runtime, goal, step, resume)
+        assert prompt.count(objective) == 1
+        assert "current item scope only" in prompt
+        assert "do not substitute newer versions" in prompt
+    step = replace(step, goal=SimpleNamespace(objective="x" * 2000))
+    assert "x" * 2000 not in build_contract_prompt(runtime, goal, step, None)
+    item.prompt = objective
+    step = replace(step, goal=goal)
+    assert build_contract_prompt(runtime, goal, step, None).count(objective) == 1
+
+
+def test_planner_scopes_specialized_guidance_to_applicable_requests():
+    from kitt.goals.contract import ContractPlanner
+
+    regular = ContractPlanner._planning_prompt("Create an Angular 21 game")
+    assert "re.lab.analyze" not in regular
+    assert "Preserve explicit version pins" in regular
+    assert "produce real project files" in regular
+    specialized = ContractPlanner._planning_prompt("Export Ghidra pseudocode from the ELF")
+    assert "re.lab.analyze" in specialized
+    assert "reimplement/pseudoc/manifest.json" in specialized

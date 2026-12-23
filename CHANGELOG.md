@@ -1,5 +1,11 @@
 # Changelog — K.I.T.T. Agent CLI
 
+## 2.9.12 — focused execution on small models
+
+- Preserve short original user objectives, including explicit versions, across contract execution and retries; keep specialized planning guidance out of unrelated projects.
+- Empty-project detection and the exact governed repo.list alias keep internal metadata out of project discovery; redirect irrelevant automatic self-inspection without rewriting shell scripts or restricting explicit reads.
+- Recognize mixed literal registry probes for progress and offer a one-shot scaffolder/resolver checkpoint; bound repeated interleaved observations without limiting new necessary queries or changing evidence, authorization or sandbox policy.
+
 ## 2.9.11 — bounded package registry observations
 
 - Count strict npm, pip, Cargo and Go registry metadata queries as observations for progress only; existing stall guards stop repeated batches without weakening execution policy, authorization, sandboxing or effect receipts. The scripted alternating-batch regression stops after four actions rather than executing twelve redundant queries.

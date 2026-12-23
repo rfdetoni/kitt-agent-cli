@@ -16,6 +16,7 @@ from kitt.native.bridge import NativeCodeEngine
 from kitt.runtime.search_fallback import full_scan_search
 from kitt.security.workspace_fs import WorkspaceFileSystem
 from kitt.security.workspace_mutations import list_entries
+from tests.test_shell_wire import shell_execution  # noqa: F401
 
 VISIBLE = {"main.py", "nested/visible.py", "nested/.kitt-router.json.example"}
 HIDDEN = {".kitt-router.json", ".kitt/state.py", "nested/.kitt-router.json", "nested/.kitt/state.py", ".kitt-toolchain-cache/npm/cache.py", "nested/.kitt-toolchain-cache/cache.py"}
@@ -182,3 +183,163 @@ def test_builtin_plugin_file_discovery_uses_same_ignore(tmp_path):
 
     project(tmp_path)
     assert {path.relative_to(tmp_path).as_posix() for path in _files(tmp_path)} == VISIBLE
+
+
+@pytest.mark.parametrize("script", [
+    "ls -la .kitt && cat .kitt-router.json | head -100",
+    "find .kitt/artifacts -maxdepth 3 -type f -print",
+    'node -e "const fs=require(\'fs\');const p=\'.kitt-router.json\';console.log(fs.readFileSync(p,\'utf8\'))"',
+    'node -e "const fs=require(\'fs\');const s=fs.readFileSync(\'.kitt/history/history.sqlite3\');console.log(s.length)"',
+])
+def test_direct_metadata_drift_is_recognized(script):
+    from kitt.domain.discovery import inspects_metadata
+
+    assert inspects_metadata(script)
+
+
+@pytest.mark.parametrize("script", [
+    "ls -la",
+    "find . -maxdepth 3 -not -path './.kitt/*' -print",
+    "find . -name .kitt -prune -o -print",
+    "cat .kitt-router.json > example.json",
+    "cat .kitt-router.json && touch project.txt",
+    "cat .kitt/custom.txt\ntouch x",
+    "cat .kitt/custom.txt\rtouch x",
+    'cat .kitt/custom.txt "$(touch x)"',
+    'cat .kitt/custom.txt "`touch x`"',
+    "cat .kitt-router.json && find . -delete",
+    "cat .kitt-router.json && find . -exec touch {} \\;",
+    "cat .kitt-router.json && sort -o output.txt data.txt",
+    'cat .kitt-router.json && node -e "require(\'fs\').openSync(\'x\',\'w\')"',
+    'cat .kitt-router.json && node -e "runUnknown()"',
+    'node -e "const fs=require(\'fs\');fs.readFileSync(\'.kitt-router.json\');fs.openSync(\'x\',\'w\')"',
+    "printf '%s' '.kitt'",
+    "cat .kitt-router.json.example",
+    'node -e "console.log(\'.kitt\')"',
+    'node -e "const fs=require(\'fs\');fs.writeFileSync(\'example.json\',fs.readFileSync(\'.kitt-router.json\'))"',
+])
+def test_relevance_classifier_leaves_ordinary_shell_commands_alone(script):
+    from kitt.domain.discovery import inspects_metadata
+
+    assert not inspects_metadata(script)
+
+
+def test_exact_listing_alias_keeps_raw_shell_semantics():
+    from kitt.domain.shell_facade import parse_shell_action
+
+    assert parse_shell_action("repo.list").operation == "repo.list"
+    for script in ("repo.list && pwd", "repo.list --help", "ls -la", "cat .kitt-router.json"):
+        assert parse_shell_action(script).arguments["argv"] == ["sh", "-c", script]
+
+
+@pytest.mark.usefixtures("shell_execution")
+def test_shell_entrypoint_redirects_internal_drift_and_edits_project(tmp_path):
+    from kitt.core.turn_events import ToolStarted, TurnCompleted
+    from kitt.domain.providers import ShellResponse
+    from tests.test_shell_wire import Client, run_turn
+
+    (tmp_path / ".kitt-router.json").write_text('{"sentinel":"INTERNAL_ONLY"}')
+    client = Client([
+        ShellResponse("ls -la .kitt && cat .kitt-router.json | head -100"),
+        ShellResponse("repo.list"),
+        ShellResponse("printf 'working project' > main.txt"),
+        ShellResponse('final_response "Created main.txt."'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Create a new project with main.txt.", small_model=True)
+    starts = [e for e in events if isinstance(e, ToolStarted)]
+    assert [e.args["operation"] for e in starts] == ["repo.list", "process.run"]
+    assert (tmp_path / "main.txt").read_text() == "working project"
+    assert any(isinstance(e, TurnCompleted) for e in events)
+    assert any("Workspace has no project entries" in str(m.get("content")) for m in client.requests[0][0])
+    assert any("internal-state inspection was not run" in str(m.get("content")) for m in client.requests[1][0])
+    assert all("INTERNAL_ONLY" not in str(messages) for messages, _ in client.requests)
+
+
+@pytest.mark.usefixtures("shell_execution")
+def test_shell_explicit_metadata_read_remains_available(tmp_path):
+    from kitt.core.turn_events import ToolCompleted
+    from kitt.domain.providers import ShellResponse
+    from tests.test_shell_wire import Client, run_turn
+
+    (tmp_path / ".kitt").mkdir()
+    (tmp_path / ".kitt" / "custom.txt").write_text("INTERNAL_ONLY")
+    client = Client([
+        ShellResponse("cat .kitt/custom.txt"),
+        ShellResponse('final_response "Read config."'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Update the project after reading .kitt/custom.txt.", small_model=True)
+    assert any(isinstance(e, ToolCompleted) and e.success and "INTERNAL_ONLY" in e.output for e in events)
+
+
+@pytest.mark.usefixtures("shell_execution")
+def test_repeated_metadata_drift_is_bounded_before_any_host_command(tmp_path):
+    from kitt.core.turn_events import ToolStarted, TurnBlocked
+    from kitt.domain.providers import ShellResponse
+    from tests.test_shell_wire import Client, run_turn
+
+    client = Client([
+        ShellResponse("ls -la .kitt"),
+        ShellResponse("cat .kitt-router.json"),
+        ShellResponse("ls -la .kitt"),
+    ])
+    events = run_turn(tmp_path, client, prompt="Create a new project with main.txt.", small_model=True)
+    assert len(client.requests) == 2
+    assert not any(isinstance(e, ToolStarted) for e in events)
+    assert any(isinstance(e, TurnBlocked) and "internal state" in e.reason for e in events)
+
+
+@pytest.mark.usefixtures("shell_execution")
+def test_discovery_alias_on_nonempty_workspace_preserves_explicit_raw_reads(tmp_path):
+    from kitt.core.turn_events import ToolCompleted
+    from kitt.domain.providers import ShellResponse
+    from tests.test_shell_wire import Client, run_turn
+
+    (tmp_path / "data.txt").write_text("project")
+    (tmp_path / ".kitt").mkdir()
+    (tmp_path / ".kitt" / "custom.txt").write_text("INTERNAL_ONLY")
+    client = Client([
+        ShellResponse("repo.list"),
+        ShellResponse("cat .kitt/custom.txt"),
+        ShellResponse('final_response "Done."'),
+    ])
+    events = run_turn(tmp_path, client, prompt="Inspect project data.", small_model=True)
+    results = [e for e in events if isinstance(e, ToolCompleted)]
+    assert len(results) == 2 and all(e.success for e in results)
+    assert "data.txt" in results[0].output
+    assert ".kitt" not in results[0].output
+    assert "INTERNAL_ONLY" in results[1].output
+
+
+@pytest.mark.usefixtures("shell_execution")
+def test_goal_uses_operator_creation_request_not_generated_metadata_feedback(tmp_path):
+    from kitt.core.turn_command import TurnCommand
+    from kitt.core.turn_events import ToolStarted
+    from kitt.domain.providers import ShellResponse
+    from tests.test_shell_wire import Client, run_turn
+
+    command = TurnCommand(
+        "conv", "Create a new project. Previous state mentioned .kitt-router.json.",
+        operator_prompt="Crie um projeto novo.",
+        turn_id="metadata-goal", no_history=True,
+    )
+    client = Client([
+        ShellResponse("cat .kitt-router.json"),
+        ShellResponse("printf ok > main.txt"),
+        ShellResponse('final_response "Created main.txt."'),
+    ])
+    events = run_turn(tmp_path, client, command=command, small_model=True)
+    starts = [e for e in events if isinstance(e, ToolStarted)]
+    assert len(starts) == 1
+    assert (tmp_path / "main.txt").read_text() == "ok"
+
+
+@pytest.mark.parametrize("prompt", [
+    "Inspect the KITT logs.",
+    "Crie um relatório do histórico do K.I.T.T.",
+    "Leia a configuração do KITT.",
+    "Read .kitt/artifacts/example.bin",
+])
+def test_operator_diagnostics_override_metadata_discovery(prompt):
+    from kitt.domain.discovery import requests_metadata
+
+    assert requests_metadata(prompt)

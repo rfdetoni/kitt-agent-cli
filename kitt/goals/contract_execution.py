@@ -63,6 +63,17 @@ def build_contract_prompt(
             "plan.submit/plan.verify for it. The host performs authoritative "
             "post-turn checks and independent validation after your final response."
         )
+        # A planner can omit an explicit version or constraint from its slice.
+        # Keep short original user requests verbatim on every attempt, without
+        # duplicating long specifications or widening the current item's scope.
+        objective = str(getattr(step.goal, "objective", "") or "").strip()
+        if objective and len(objective) <= 1600 and objective not in prompt:
+            prompt += (
+                "\n\n[KITT ORIGINAL USER OBJECTIVE — current item scope only]\n"
+                + objective
+                + "\nPreserve the user's explicit requirements; do not substitute newer versions "
+                "or additional work outside this item."
+            )
         host_checks = list(getattr(step.item, "check_ids", None) or [])
         if host_checks:
             prompt += (
